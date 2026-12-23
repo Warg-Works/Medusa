@@ -7,7 +7,7 @@ The Medusa CLI entry point. Setup exposes the version, not compiler commands.
 - **Path:** `crates/cli`
 - **Language:** Rust
 - **Layer:** Tools
-- **Uses:** nothing in this project
+- **Uses:** [backend](backend.md), [plan](plan.md), [report](report.md)
 - **Used by:** nothing in this project
 - **Overview:** [graph.md](../../tooling/graph.md)
 
@@ -21,4 +21,10 @@ In `crates/cli/src`.
 
 ## Tests and examples
 
+- `tests/abi01.rs`: A native library of another version is refused, and nothing is published. @spec FR-35 (ABI01), NFR-2
+- `tests/abi02.rs`: A dropped guard and a detached access are refused, and nothing is published. @spec FR-35 (ABI02), NFR-2
+- `tests/build.rs`: `medusa build` makes a working program in both profiles. @spec FR-35
+- `tests/cli16.rs`: A crash of the native library is an internal fault that names the function. @spec FR-35 (CLI16), NFR-2
+- `tests/refusals.rs`: A wrong command line and a missing part of the installation are named. @spec FR-35, NFR-2
+- `tests/run.rs`: `medusa run` passes on the exit status and reports a signal. @spec FR-35, NFR-2
 - `tests/startup.rs`: Smoke tests for the headless CLI and its exit status.

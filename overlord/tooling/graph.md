@@ -67,7 +67,7 @@ What the component map does not show.
 | eval | Evaluator over the flow IR, reference for the differential tests | `crates/eval` | Planned |
 | prove | Checks one requested property | `crates/prove` | Planned |
 | plan | Specialization, plans, guards, writes the MLIR text | `crates/plan` | Planned |
-| MedusaNative | C++ library with MLIR and LLVM behind the C ABI | `native` | SDK smoke test only; lowering planned |
+| MedusaNative | C++ library with MLIR and LLVM behind the C ABI | `native` | SDK smoke test and C ABI version checks; lowering planned |
 | backend | Calls the native library in a child process, compares with the plan, links | `crates/backend` | Planned |
 | runtime | Tasks, memory, device queue and drivers, linked into programs | `crates/runtime` | Planned |
 | lsp | Language server | `crates/lsp` | Planned |
@@ -105,8 +105,8 @@ flowchart TB
         n_lsp["lsp"]:::planned
     end
     subgraph layer2["Build"]
-        n_backend["backend"]:::planned
-        n_plan["plan"]:::planned
+        n_backend["backend"]
+        n_plan["plan"]
     end
     subgraph layer3["Properties"]
         n_prove["prove"]:::planned
@@ -117,12 +117,15 @@ flowchart TB
         n_syntax["syntax"]:::planned
     end
     subgraph layer5["Reports"]
-        n_report["report"]:::planned
+        n_report["report"]
     end
     subgraph layer6["Native code"]
         n_MedusaNative["MedusaNative"]
-        n_runtime["runtime"]:::planned
+        n_runtime["runtime"]
     end
+    n_backend --> n_plan
+    n_backend --> n_report
+    n_cli --> n_backend
     classDef planned stroke-dasharray: 5 5
 ```
 
@@ -133,14 +136,14 @@ flowchart TB
 | [cli](../docs/map/cli.md) | The Medusa CLI entry point. Setup exposes the version, not compiler commands. | Tools |
 | conformance | Planned | Tools |
 | lsp | Planned | Tools |
-| backend | Planned | Build |
-| plan | Planned | Build |
+| [backend](../docs/map/backend.md) | Calls the native library in a child process, compares its answer with the plan, and links. | Build |
+| [plan](../docs/map/plan.md) | The plan of a program and the MLIR text that is written from it. | Build |
 | eval | Planned | Properties |
 | prove | Planned | Properties |
 | check | Planned | Front end |
 | syntax | Planned | Front end |
-| report | Planned | Reports |
-| [MedusaNative](../docs/map/MedusaNative.md) | Exercise the installed MLIR and LLVM libraries independently of Rust lowering. | Native code |
-| runtime | Planned | Native code |
+| [report](../docs/map/report.md) | Diagnostics, their codes, and their text and JSON form. | Reports |
+| [MedusaNative](../docs/map/MedusaNative.md) | - | Native code |
+| [runtime](../docs/map/runtime.md) | The runtime that is linked into every compiled program. | Native code |
 
 <!-- /overlord:map -->

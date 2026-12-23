@@ -33,7 +33,7 @@ A fixed small program with one bounds check goes from Rust as MLIR text through 
 Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/specification/cases.md#abi02), [CLI16](../../docs/specification/cases.md#cli16)
 
 - [ ] M1.1 F The native library compiles a module or refuses it
-  - [ ] M1.1.1 T Another ABI or IR version is refused before anything else is read | test: native/tests/versions_test.cpp
+  - [x] M1.1.1 T Another ABI or IR version is refused before anything else is read | test: native/tests/versions_test.cpp | red: 410447d3bc16 | green: 7f8a52385fdd
   - [ ] M1.1.2 T A valid module becomes an object with its metadata | test: native/tests/compile_test.cpp
   - [ ] M1.1.3 T A broken or unsupported module gives a message and no artifact | test: native/tests/refusals_test.cpp
   - [ ] M1.1.4 T An access lists exactly the guards that hold on every path to it | test: native/tests/guards_test.cpp

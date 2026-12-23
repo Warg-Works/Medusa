@@ -21,4 +21,5 @@ target_include_directories(native_sdk_smoke SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} 
 # register some LLVM command-line options a second time at process start.
 target_link_libraries(native_sdk_smoke PRIVATE MLIR LLVM)
 add_test(NAME native_sdk_smoke COMMAND native_sdk_smoke)
+add_subdirectory(lib)
 add_subdirectory(tests)
