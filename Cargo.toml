@@ -3,6 +3,7 @@
 members = [
     "crates/backend",
     "crates/cli",
+    "crates/conformance",
     "crates/plan",
     "crates/report",
     "crates/runtime",

@@ -101,7 +101,7 @@ flowchart TB
         n_vscode["vscode"]:::planned
     end
     subgraph layer1["Tools"]
-        n_conformance["conformance"]:::planned
+        n_conformance["conformance"]
         n_cli["cli"]
         n_lsp["lsp"]:::planned
     end
@@ -137,7 +137,7 @@ flowchart TB
 | site | Planned | Around the toolchain |
 | vscode | Planned | Around the toolchain |
 | [cli](../docs/map/cli.md) | The Medusa CLI entry point for the driver and its isolated compiler child. | Tools |
-| conformance | Planned | Tools |
+| [conformance](../docs/map/conformance.md) | Run the selected Medusa cases in order and report what each invocation proved. | Tools |
 | lsp | Planned | Tools |
 | [backend](../docs/map/backend.md) | Calls the native library in a child process, compares its answer with the plan, and links. | Build |
 | [plan](../docs/map/plan.md) | The plan of a program and the MLIR text that is written from it. | Build |

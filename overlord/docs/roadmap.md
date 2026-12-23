@@ -80,7 +80,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.4.1 T check reports every mistake as text and as JSON, and a wrong command line is named | test: crates/cli/tests/check.rs | red: 79f748f94e33 | green: 348a46a04535
   - [x] M2.4.2 T fmt writes the layout without damaging a file, and fmt --check only reports | test: crates/cli/tests/fmt.rs | red: 658471aeff24 | green: 8912deb174ba
 - [ ] M2.5 F Cases run from files
-  - [ ] M2.5.1 T The runner finds out whether Medusa does what a case asks for | test: crates/conformance/tests/runner.rs
+  - [x] M2.5.1 T The runner finds out whether Medusa does what a case asks for | test: crates/conformance/tests/runner.rs | red: ee5949a21f8b | green: c1f6d38694fb
   - [ ] M2.5.2 T tools/dev.py cases runs the syntax cases and those of M1 | test: tools/cases_test.py
 
 ### [ ] M3 Names and types | depends: M2 | covers: FR-3, FR-4, FR-54, NFR-2
