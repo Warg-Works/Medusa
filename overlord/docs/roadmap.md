@@ -26,7 +26,7 @@ Also written by tools: planned: <date> | was: <its number before v0.7.1>
 
 ## Milestone A CPU programs and NVIDIA compute
 
-### [x] M1 A thin program through the whole compiler | depends: none | covers: FR-35, NFR-2 | deviates: D-26, D-27 | ui: none | path: full | hunts: 2 | failed hunts: 1 | hunted: 2026-12-23 f02a7da0ba43 a87eb237a3d1 | docs: 2026-12-23 | gate: 2bd5a3d33b20
+### [x] M1 A thin program through the whole compiler | depends: none | covers: FR-35, NFR-2 | deviates: D-26, D-27, D-28 | ui: none | path: full | hunts: 2 | failed hunts: 1 | hunted: 2026-12-23 f02a7da0ba43 a87eb237a3d1 | docs: 2026-12-23 | gate: 2bd5a3d33b20 | inspected: 2026-12-23 2a2176059ca0
 
 A fixed small program with one bounds check goes from Rust as MLIR text through C++, LLVM and the linker, and runs. Wrong versions, a dropped check and a crash of LLVM are caught. First, because it is the largest risk. It brings a small `build` and `run` for both profiles, which M9 completes. Its cases are Rust tests until M2 has the runner.
 
@@ -232,3 +232,14 @@ Build on Windows as on Linux, and everything in the specification is done and ch
 - (M1) `crates/backend/src/driver.rs:287` — add a regression for a directory occupying the destination: require M8003, preservation of the directory and contents, and no staging left behind after `build` or `run`. This extends the diagnostic case from the first hunt; the mutation that ignored the rename result survived.
 - (M1) `crates/cli/src/main.rs:119` — test with a stand-in ELF that checks its `argv[0]` against the published path. Omitting the argument survived mutation testing.
 - (M1) `crates/cli/src/main.rs:121–125` — test exec failure on a `noexec` output filesystem and require the published path in text and JSON. Omitting the path survived mutation testing.
+- (M1) `crates/cli/src/main.rs:85` — `medusa build main.med`, `run main.med` and `build .` say only `Invalid argument "main.med"`. D-27 promises that without `--thin` both commands say that source cannot be compiled yet. Exit status 2 is right.
+- (M1) `crates/cli/src/main.rs:58–60` — no production code calls `with_help`, though the brief promises a next step where something can be done. `--help`, `help`, an unknown command and a missing part of the installation give none.
+- (M1) `native/lib/dialect.cpp:46–62` — an unknown `medusa.` attribute on a function argument (`arg_attrs = [{medusa.x = 1 : i32}, {}, {}]`) compiles with `MD_OK` and is lost; the brief makes it `MD_INVALID_IR`. Add the case to `native/tests/refusals_test.cpp`. Rust never writes such an attribute in M1.
+- (M1) `crates/backend/src/driver.rs:202–206` — a build ended by SIGINT or SIGTERM can leave `target/<profile>/x86_64-linux/.thin-<pid>-<n>` behind, and no later build removes it. 14 of 60 interrupted builds did; the published program stayed intact.
+- (M1) `crates/cli/src/main.rs:16,36,46` — when standard output or standard error cannot be written, `println!` and `eprintln!` panic with exit 101, an undocumented status. Seen with `/dev/full`.
+- (M1) `crates/cli/src/main.rs:71–84` — `build --thin --release` and `run --thin --json` blame the valid option instead of the missing index.
+- (M1) `crates/cli/src/main.rs:69–85` — a repeated `--thin`, `--release` or `--json` is called invalid, not repeated.
+- (M1) `crates/backend/src/driver.rs:128`, `crates/cli/src/main.rs:22` — the child's standard error and its own error are dropped, so M9001 cannot show LLVM's last message or a pipe error. Section 10 of the specification wants what a report needs.
+- (M1) `crates/cli/tests/abi01.rs:10` — does not prove that M6001 names both ABI versions: `1` also matches `IR 1`. Compare the whole phrases.
+- (M1) `crates/report/codes.toml` — the examples of M6002, M8001, M8002, M8003 and M9001 are worded differently from the real messages. Correct them before M21 shows the list, best with a test.
+- (M1) `README.md:5,43` — against the README rule it gives a reason ("to prove the path ...") and says what the program shows itself ("It prints nothing when it succeeds").

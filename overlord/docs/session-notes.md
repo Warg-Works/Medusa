@@ -113,3 +113,10 @@ What the next session needs and no other record says. Keep it under a page: dele
 
 - Final check `2bd5a3d33b20` passed on Linux and M1 is gated. `tools/check.py` runs the native and Rust suites (including the ordinary-build fault check), the standalone headless startup script, and the affected style-board checks in one command. The affected Python scripts are standalone checks, not pytest cases.
 - The only changes to compiler source after the follow-up hunt are traceability comments for FR-35 and NFR-2; no behavior changed. M1 is headless. Next: independent M1 review (`3.6-review`, OpenCode Opus high). Nothing was pushed or merged.
+
+## M1, review passed
+
+- An independent agent found no serious defect; each finding was confirmed again and is in the Backlog (`overlord/docs/reviews/M1.md`). No code or tests changed, so no new hunt is due.
+- The one unrecorded deviation is now D-28, decided on auto: `backend::build` is the only call from plan to program. Section 7 of the specification and `M1.md` are corrected. `gate --verify` reports no problems.
+- Tell the user at 3.7: D-26 to D-28 were decided on auto, and the Backlog items they would meet first are `medusa build main.med` saying only `Invalid argument`, no `--help`, and a `.thin-*` folder left behind by an interrupted build.
+- Next is 3.7: sign M1 off (auto), then its merge into `dev`. A push was not agreed to, so merge locally. `main` needs the user's own yes.

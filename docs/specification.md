@@ -401,8 +401,7 @@ flowchart TB
 | `eval::run` | Checked package, function, arguments, step limit | Value or trap with its place | Limit reached, unsupported operation |
 | `prove::check` | Checked package, function name, limits | Verdict with evidence | Unknown or ambiguous name |
 | `plan::plan` | Checked package, targets, profile | Plan: MLIR text and expected contract for each artifact | Unsupported construct or target |
-| `backend::compile` | Plan | Validated object or PTX | Native diagnostics, mismatch, crash of the child |
-| `backend::link` | Objects, images, runtime, host | Program in its place | Missing library or linker |
+| `backend::build` | Plan, profile, place of the installation | Program in its place, and the opened file of exactly this build | Native diagnostics, mismatch, crash of the child, missing library or linker, place that cannot be written |
 
 **The checking core.** A function body becomes a graph of simple statements on places, the flow IR, with explicit edges for `?`, `break`, `defer`, drops and traps. One engine runs analyses over it to a fixed point, forward and backward: initialization and moves, live loans, facts. At loop heads it widens integer intervals, so that it always ends. Every node keeps its source span. The evaluator and the planner read the same graph.
 
@@ -686,6 +685,16 @@ Module: M1. Ask the user: no, no release contains it.
 - Cost: One option that is thrown away.
 - Look at it again when: M5 begins.
 
+### D-28 The backend offers one call from plan to program
+
+Module: M1. Ask the user: no, it is an interface between two crates of the compiler.
+
+- Problem: Section 7 listed `backend::compile` and `backend::link` as two calls. Then a caller could link an object that was never compared with its plan, and FR-35 would rest on every caller doing it right. `run` also needs the file that was linked, not only its name.
+- Choice: `backend::build` lowers in the child, validates, links and publishes. The steps are private. It returns the public path together with the opened file.
+- Rejected, and why: Two public calls with a type that only validation can make: it keeps the rule as well, but nobody needs the steps apart yet.
+- Cost: Whoever needs an object without a program has to add a call.
+- Look at it again when: a kernel is compiled apart from its host program (M20), or the cache keeps single objects (M9).
+
 The structure of the draft follows [arc42](https://arc42.org/overview/) and [C4](https://c4model.com/diagrams). [Rattle](https://github.com/anthropics/rattle/blob/main/rattle/README.md), [TLA+](https://lamport.azurewebsites.net/tla/tools.html) and [Lean](https://lean-lang.org/doc/reference/latest/Tactic-Proofs/) are the sources of the checking approach.
 
 ## 12. Exact contracts
@@ -897,3 +906,4 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2026-12-23 | A guard counts for an access only when it dominates it, each kernel is its own module, runtime functions take only simple values, devices are opened before `main`. | The second look at part 2 |
 | 2026-12-23 | The driver's answer moves an operation to Submitted, and loans of queued work end only after a confirmed removal, also when another operation is lost. Guards count within one function and for every copy of an access. Proposals for raw memory (Q-11) and for the parameters of kernels (Q-12). | A fresh reader of the last corrections |
 | 2026-12-23 | Added D-26 (the child loads the native library) and D-27 (a fixed program until M5). The formats now fix the text of `progress`, the signature in the metadata, the message of a trap, and that IDs stand on operations of the `llvm` dialect. | The plan of M1, after a trial of the whole way with LLVM 23.1.8 |
+| 2026-12-23 | Added D-28: `backend::build` replaces `backend::compile` and `backend::link` in section 7. | The review of M1 found that the code offers one call |
