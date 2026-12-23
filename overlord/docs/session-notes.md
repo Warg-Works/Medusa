@@ -147,3 +147,7 @@ What the next session needs and no other record says. Keep it under a page: dele
 - M2.1 is gated (`3ba9877626f9`), including the existing backend and CLI regressions. M2.2.1 is gated (`e17fed857387`): all 12 character tests passed with those regressions. The native OpenCode check and gate tools worked here.
 - `syntax` is in the Cargo workspace; its only production dependency is `report`. `lex.rs` keeps original byte ranges; `parse.rs` builds node intervals over those tokens; `tree.rs` lays nodes out in preorder with a skip index, not nested owning nodes. The parser only implements the productions needed so far. M2.2.2 owns raw/escaped/interpolated strings; M2.2.3 owns bracket recovery, deeper layout rules and comments.
 - Kept the approved by-value `Diagnostic` and `Failure` interfaces (an explicit contract over shorter source). Adding spans crossed Clippy's large-error threshold; narrowly scoped expectations in the affected modules keep the API intact. `cargo fmt` and Clippy passed for the affected libraries and binary. No tests changed and nothing was pushed.
+
+## M2.2.2, string test dispute
+
+- Before writing the string implementation, filed a dispute in `overlord/docs/reviews/M2.md`. Section 1.11 gives no digit limit for a valid Unicode scalar escape, but `strings.rs` rejects `\u{0000041}`. The test also marks only four bytes of `\u{4g}`, stopping before `g`, although the module plan says to mark the escape. Let the independent reviewer resolve the contract before any implementation or test changes.

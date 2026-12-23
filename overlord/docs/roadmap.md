@@ -65,7 +65,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.1.2 T Messages come in one order, at most 100 of a kind, and the summary counts all | test: crates/report/tests/order.rs | red: deec4e5bb712 | green: 4ed2c43a4b92
 - [ ] M2.2 F Source text becomes a tree that keeps every byte
   - [x] M2.2.1 T Every byte is kept, and what is no Medusa text is named | test: crates/syntax/tests/characters.rs | red: 0842c57dbe6a | green: e17fed857387
-  - [ ] M2.2.2 T Strings, escapes and the fields of interpolated strings | test: crates/syntax/tests/strings.rs
+  - [ ] M2.2.2 T Strings, escapes and the fields of interpolated strings | test: crates/syntax/tests/strings.rs | dispute: open
   - [ ] M2.2.3 T Lines, blocks, brackets, comments and documentation | test: crates/syntax/tests/lines.rs
   - [ ] M2.2.4 T Every operator binds as in 1.9 and every expression has its node | test: crates/syntax/tests/expressions.rs
   - [ ] M2.2.5 T Every declaration and type has its node, and every example parses | test: crates/syntax/tests/declarations.rs
