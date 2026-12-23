@@ -51,7 +51,7 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
   - [x] M1.4.2 T A dropped guard and a detached access are refused | test: crates/cli/tests/abi02.rs | red: 71615e455030 | green: c1e915d30c34
   - [x] M1.4.3 T A crash of the library is an internal fault that names the function | test: crates/cli/tests/cli16.rs | red: 37f3d622e40e | green: 9172a11eee92
   - [x] M1.4.4 T The ordinary build contains no planted faults | test: tools/release_build_test.py | red: d95b0e8291e3 | green: fb46f9a29806
-- [ ] M1.5 F Fix: each concurrent run executes its own build
+- [x] M1.5 F Fix: each concurrent run executes its own build | gate: 28488049d4ad
   - [x] M1.5.1 T medusa run starts the program it built while others build in the same folder | test: crates/cli/tests/overlap.rs | red: 4afa4c2099ed | green: 1c79da8e551f
 
 ### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2

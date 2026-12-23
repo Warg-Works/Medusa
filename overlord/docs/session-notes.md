@@ -93,3 +93,8 @@ What the next session needs and no other record says. Keep it under a page: dele
 - Tried in a scratch copy, since removed: with that repair `overlap` passed nine times in a row, and `run`, `build` and `refusals` passed once. No code of the project was changed.
 - `work.py check` wants the script that it runs (`tools/dev.py`) in `--file` as well.
 - After the gate of M1.5: a second hunt or module check as `resume` says, with `tools/startup_test.py` and the whole suite.
+
+## M1.5, concurrent run fixed
+
+- `backend::build` now opens the staged executable before the atomic rename. `medusa run` executes that file by descriptor on Linux; it keeps the published path for `argv[0]` and diagnostics. No additional artifact is left behind.
+- M1.5.1 (`1c79da8e551f`) and M1.5 (`28488049d4ad`) passed. Lint, affected Rust tests, and the ordinary-build check passed. The regression test is unchanged. Next is the second independent M1 hunt, then the final module check with startup. Nothing was pushed or merged.

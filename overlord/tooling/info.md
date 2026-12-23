@@ -32,11 +32,11 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 
 - Session type: New Project
 - Workflow:
-- Current step and substep: 3.5
-- Step file: overlord/3_development_loop/5_validate_feature/skills.md
+- Current step and substep: 3.6
+- Step file: overlord/3_development_loop/6_validate_module/skills.md
 - Status: Active
-- Last confirmed decision: Gated M1.5.1.
-- Next action: Run feature M1.5 tests, then gate it.
+- Last confirmed decision: Gated M1.5.
+- Next action: Hunt for bugs in module M1: run work.py hunt --id M1 and give what it returns to the agent that hunts.
 - Skipped steps or substeps:
 
 ### Step Checklist
