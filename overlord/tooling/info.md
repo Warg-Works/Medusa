@@ -32,11 +32,11 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 
 - Session type: New Project
 - Workflow:
-- Current step and substep: 2.7
-- Step file: overlord/2_architecture_and_planning/7_set_up_project/skills.md
+- Current step and substep: 3.1
+- Step file: overlord/3_development_loop/1_finalize_module_plan/skills.md
 - Status: Active
-- Last confirmed decision: User approved the design and plan.
-- Next action: Build the launch entry point. Pass a bounded startup check with overlord_check, kind startup, to start Stage 3.
+- Last confirmed decision: Startup check ebb46fbcbbc1 passed; project set up.
+- Next action: Plan module M1: add features, then its UX and UI, then tasks.
 - Skipped steps or substeps:
 
 ### Step Checklist
@@ -47,14 +47,14 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
   - [x] [1.3 Interview, purpose and functional requirements](../1_intake/3_functional_requirements/skills.md)
   - [x] [1.4 Quality requirements, limits and risks](../1_intake/4_nonfunctional_requirements/skills.md)
   - [x] [1.5 Confirm requirements](../1_intake/5_confirm_scope/skills.md)
-- [ ] [Stage 2: Architecture and Planning](../2_architecture_and_planning/skills.md)
-  - [ ] [2.1 Map the main user flows](../2_architecture_and_planning/1_user_flows/skills.md)
-  - [ ] [2.2 Define high-level architecture](../2_architecture_and_planning/2_high_level_architecture/skills.md)
-  - [ ] [2.3 Define modules and interfaces](../2_architecture_and_planning/3_modules_and_interfaces/skills.md)
-  - [ ] [2.4 Define APIs and schemas](../2_architecture_and_planning/4_api_and_schemas/skills.md)
-  - [ ] [2.5 Style guide](../2_architecture_and_planning/5_ui_and_ux/skills.md)
-  - [ ] [2.6 Build the roadmap](../2_architecture_and_planning/6_roadmap/skills.md)
-  - [ ] [2.7 Set up the project](../2_architecture_and_planning/7_set_up_project/skills.md)
+- [x] [Stage 2: Architecture and Planning](../2_architecture_and_planning/skills.md)
+  - [x] [2.1 Map the main user flows](../2_architecture_and_planning/1_user_flows/skills.md)
+  - [x] [2.2 Define high-level architecture](../2_architecture_and_planning/2_high_level_architecture/skills.md)
+  - [x] [2.3 Define modules and interfaces](../2_architecture_and_planning/3_modules_and_interfaces/skills.md)
+  - [x] [2.4 Define APIs and schemas](../2_architecture_and_planning/4_api_and_schemas/skills.md)
+  - [x] [2.5 Style guide](../2_architecture_and_planning/5_ui_and_ux/skills.md)
+  - [x] [2.6 Build the roadmap](../2_architecture_and_planning/6_roadmap/skills.md)
+  - [x] [2.7 Set up the project](../2_architecture_and_planning/7_set_up_project/skills.md)
 - [ ] [Stage 3: Development Loop](../3_development_loop/skills.md)
 - [ ] [Stage 4: Finalization](../4_finalization/skills.md)
   - [ ] [4.1 Run the full test suite](../4_finalization/1_full_test_suite/skills.md)
