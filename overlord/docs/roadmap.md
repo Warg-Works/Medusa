@@ -68,7 +68,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.2.2 T Strings, escapes and the fields of interpolated strings | test: crates/syntax/tests/strings.rs | retest: c94f8f39b81f3a86ffd7be7103106f155efac1c86105df2625afdf3a0ba37fcf | red: b7d60966f82f | green: a18e202d25d8
   - [x] M2.2.3 T Lines, blocks, brackets, comments and documentation | test: crates/syntax/tests/lines.rs | red: 35417b13a1f8 | green: 36b5465eb106
   - [x] M2.2.4 T Every operator binds as in 1.9 and every expression has its node | test: crates/syntax/tests/expressions.rs | red: fd898b6d582c | green: 3e12eed5a5c5
-  - [ ] M2.2.5 T Every declaration and type has its node, and every example parses | test: crates/syntax/tests/declarations.rs | retest: f4dc4de65be8ca94a4b18439a6ae88e30fddd5d67ee491899cf590e4bfe43167
+  - [x] M2.2.5 T Every declaration and type has its node, and every example parses | test: crates/syntax/tests/declarations.rs | retest: f4dc4de65be8ca94a4b18439a6ae88e30fddd5d67ee491899cf590e4bfe43167 | red: 4bdff3903ad7 | green: 76155b4b4984
   - [ ] M2.2.6 T Every statement and pattern has its node | test: crates/syntax/tests/statements.rs | retest: 7a27adec15f297ea0ed25aa281d7b9195d436edbb4cdddbadb6d524a72b2a0de
   - [ ] M2.2.7 T One mistake gives one message, and no input crashes or hangs the parser | test: crates/syntax/tests/recovery.rs
   - [ ] M2.2.8 T The list of codes shows the real messages | test: crates/syntax/tests/codes.rs

@@ -6,7 +6,20 @@ use crate::tree::{Builder, NodeKind, RawToken, TokenKind, Tree};
 use report::{Diagnostic, Source, Span};
 use std::sync::Arc;
 
+mod declaration;
 mod expression;
+mod statement;
+
+/// The grammar selected by the header of the surrounding suite.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Lines {
+    File,
+    Body,
+    Members,
+    Enum,
+    Predicates,
+    Arms,
+}
 
 /// A parser position at which a node may gather the subtrees produced since it.
 #[derive(Clone, Copy)]
@@ -49,7 +62,7 @@ pub(crate) fn parse(
         diagnostics: Vec::new(),
         builder: Builder::default(),
     };
-    parser.lines(true, 0);
+    parser.lines(Lines::File, 0);
     parser
         .builder
         .finish(0, NodeKind::File, 0..parser.raw.len());
@@ -57,7 +70,7 @@ pub(crate) fn parse(
 }
 
 impl Parser<'_> {
-    fn lines(&mut self, file: bool, indent: u32) {
+    fn lines(&mut self, context: Lines, indent: u32) {
         self.skip_lines();
         let mut unexpected = false;
         while self.kind().is_some() {
@@ -69,85 +82,41 @@ impl Parser<'_> {
                 self.indent_error("Unexpected indentation without a block header");
             }
             unexpected = actual > indent;
-            self.line(file, indent);
+            self.line(context, indent);
             self.skip_lines();
         }
     }
 
-    fn line(&mut self, file: bool, indent: u32) {
+    fn line(&mut self, context: Lines, indent: u32) {
         self.failed = false;
         let mark = self.mark();
-        if self.kind() == Some(TokenKind::Doc) && !self.document(file, indent) {
-            return;
+        if self.kind() == Some(TokenKind::Doc) {
+            if context == Lines::Body || context == Lines::Arms {
+                self.expected("a statement");
+                self.bump();
+                self.end_line();
+                self.finish(mark, NodeKind::Error);
+                return;
+            }
+            if !self.document(indent) {
+                return;
+            }
         }
-        let kind = match (file, self.text(), self.peek(1)) {
-            (_, "fn", _) => {
-                self.bump();
-                self.name();
-                self.delimited("(", ")", NodeKind::Parameters);
-                if self.text() == ":" {
-                    self.suite(indent);
-                } else if self.eat("=") {
-                    self.expression(0);
-                    self.end_line();
-                } else {
-                    self.expected("':' or '='");
-                    self.end_line();
-                }
-                NodeKind::Function
-            }
-            (true, "record" | "enum", _) => {
-                let kind = if self.text() == "record" {
-                    NodeKind::Record
-                } else {
-                    NodeKind::Enum
-                };
-                self.bump();
-                self.name();
-                self.header_end(indent);
-                kind
-            }
-            (false, "loop", _) => {
-                self.bump();
-                self.header_end(indent);
-                NodeKind::Loop
-            }
-            (_, _, "=") if self.kind() == Some(TokenKind::Word) => {
-                self.bump();
-                self.bump();
-                self.expression(0);
+        let kind = match context {
+            Lines::Body => self.statement(mark, indent),
+            Lines::Arms => self.arm(indent),
+            Lines::Enum => self.variant(),
+            Lines::Predicates => {
+                self.predicate(indent);
                 self.end_line();
-                if file {
-                    NodeKind::Constant
-                } else {
-                    NodeKind::Assignment
-                }
+                NodeKind::Predicate
             }
-            (false, "pass", _) => {
-                self.bump();
-                self.end_line();
-                NodeKind::Pass
-            }
-            (false, _, _) => {
-                self.expression(0);
-                self.end_line();
-                NodeKind::Expression
-            }
-            (true, _, _) => {
-                self.expected("a declaration");
-                self.end_line();
-                NodeKind::Error
-            }
+            Lines::File | Lines::Members => self.declaration(context, indent),
         };
         self.finish(mark, kind);
     }
 
-    fn document(&mut self, file: bool, indent: u32) -> bool {
-        if !file {
-            self.expected("a statement");
-            self.bump();
-            return false;
-        }
+    fn document(&mut self, indent: u32) -> bool {
         let span = Span::new(self.source, self.token(0).unwrap().range());
         self.bump();
         let mut detached = false;
@@ -166,16 +135,16 @@ impl Parser<'_> {
         attached
     }
 
-    fn header_end(&mut self, indent: u32) {
+    fn header_end(&mut self, context: Lines, indent: u32) {
         if self.text() == ":" {
-            self.suite(indent);
+            self.suite(context, indent);
         } else {
             self.expected("':'");
             self.end_line();
         }
     }
 
-    fn suite(&mut self, parent: u32) {
+    fn suite(&mut self, context: Lines, parent: u32) {
         let mark = self.mark();
         let colon = self.token(0).unwrap().range();
         self.bump();
@@ -200,7 +169,7 @@ impl Parser<'_> {
             if indent != expected {
                 self.indent_error("A block must be indented by 4 spaces");
             }
-            self.lines(false, indent);
+            self.lines(context, indent);
             self.depth -= 1;
         }
         self.finish(mark, NodeKind::Suite);
@@ -343,7 +312,18 @@ impl Parser<'_> {
     }
 
     fn name(&mut self) {
+        self.checked_name(false);
+    }
+
+    fn checked_name(&mut self, allow_to: bool) {
         if self.kind() == Some(TokenKind::Word) {
+            let word = self.text();
+            if (!allow_to || word != "to") && reserved(word) {
+                self.error(
+                    "M1017",
+                    format!("Reserved word {word:?} cannot be used as a name"),
+                );
+            }
             self.bump();
         } else {
             self.expected("a name");
@@ -366,7 +346,36 @@ impl Parser<'_> {
     }
 
     fn eol(&self) -> bool {
-        matches!(self.kind(), None | Some(TokenKind::Newline))
+        self.eol_at(self.cursor)
+    }
+
+    fn eol_at(&self, index: usize) -> bool {
+        self.token_at(index)
+            .is_none_or(|token| token.kind == TokenKind::Newline)
+    }
+
+    // A continuation keyword only belongs to this header at the same indentation.
+    fn continue_line(&mut self, indent: u32, words: &[&str]) -> bool {
+        if self.kind() != Some(TokenKind::Newline) || self.text() == ";" {
+            return false;
+        }
+        let mut at = self.cursor + 1;
+        while let Some(token) = self.token_at(at) {
+            if token.kind != TokenKind::Newline || token.text(self.source.text()) == ";" {
+                let line = &self.significant[at];
+                if words.contains(&token.text(self.source.text()))
+                    && (line.tabbed || line.indent.end - line.indent.start == indent)
+                {
+                    while self.cursor < at {
+                        self.bump();
+                    }
+                    return true;
+                }
+                break;
+            }
+            at += 1;
+        }
+        false
     }
 
     fn end_line(&mut self) {
@@ -414,4 +423,62 @@ impl Parser<'_> {
         self.diagnostics
             .push(Diagnostic::error(code, message).at(Span::new(self.source, range)));
     }
+}
+
+fn reserved(word: &str) -> bool {
+    matches!(
+        word,
+        "alias"
+            | "and"
+            | "as"
+            | "async"
+            | "await"
+            | "borrow"
+            | "break"
+            | "case"
+            | "component"
+            | "comptime"
+            | "continue"
+            | "defer"
+            | "delegate"
+            | "discard"
+            | "dyn"
+            | "elif"
+            | "else"
+            | "enum"
+            | "fn"
+            | "for"
+            | "from"
+            | "if"
+            | "implements"
+            | "import"
+            | "in"
+            | "inherit"
+            | "is"
+            | "launch"
+            | "loop"
+            | "match"
+            | "move"
+            | "not"
+            | "or"
+            | "parallel"
+            | "pass"
+            | "record"
+            | "requires"
+            | "return"
+            | "shared"
+            | "spawn"
+            | "task_group"
+            | "to"
+            | "trait"
+            | "unsafe"
+            | "use"
+            | "weak"
+            | "where"
+            | "while"
+            | "with"
+            | "True"
+            | "False"
+            | "None"
+    )
 }
