@@ -41,7 +41,7 @@ From what the user sees down to the shared basics. A component uses only its own
 
 - **Around the toolchain**: site (planned), vscode (planned)
 - **Tools**: conformance (planned), cli, lsp (planned)
-- **Build**: backend (planned), plan (planned)
+- **Build**: backend (planned), plan
 - **Properties**: prove (planned), eval (planned)
 - **Front end**: check (planned), syntax (planned)
 - **Reports**: report
@@ -66,7 +66,7 @@ What the component map does not show.
 | check | Names, types, shapes, flow IR, ownership, facts, checked interfaces | `crates/check` | Planned |
 | eval | Evaluator over the flow IR, reference for the differential tests | `crates/eval` | Planned |
 | prove | Checks one requested property | `crates/prove` | Planned |
-| plan | Specialization, plans, guards, writes the MLIR text | `crates/plan` | Planned |
+| plan | Specialization, plans, guards, writes the MLIR text | `crates/plan` | Thin program and its contract |
 | MedusaNative | C++ library with MLIR and LLVM behind the C ABI | `native` | C ABI, Linux object emission and native contract evidence |
 | backend | Calls the native library in a child process, compares with the plan, links | `crates/backend` | Planned |
 | runtime | Tasks, memory, device queue and drivers, linked into programs | `crates/runtime` | Planned |

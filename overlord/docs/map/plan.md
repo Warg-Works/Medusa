@@ -17,7 +17,51 @@ In `crates/plan/src`.
 
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
-| `lib.rs` | The plan of a program and the MLIR text that is written from it. | - | - |
+| `lib.rs` | The plan of a program and the MLIR text that is written from it. | Profile, Plan, Contract, Entry, Access, Place, thin | - |
+
+## Main types
+
+The 5 most connected of 6 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
+
+```mermaid
+classDiagram
+    class Access {
+        id: String
+        region: String
+        kind: String
+        guards: String[]
+    }
+    class Contract {
+        triple: String
+        cpu: String
+        entries: Entry[]
+        capabilities: String[]
+        guards: String[]
+        and 1 more
+    }
+    class Entry {
+        symbol: String
+        signature: String
+        mode: String
+    }
+    class Place {
+        file: String
+        line: u32
+        column: u32
+        text: String
+    }
+    class Plan {
+        module: String
+        contract: Contract
+        places: String to Place
+        optimize: u32
+        debug_info: bool
+    }
+    Contract *-- "many" Access : holds
+    Contract *-- "many" Entry : holds
+    Plan *-- Contract : holds
+    Plan *-- "many" Place : holds
+```
 
 ## Tests and examples
 
