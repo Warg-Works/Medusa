@@ -32,11 +32,11 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 
 - Session type: New Project
 - Workflow:
-- Current step and substep: 3.6
-- Step file: overlord/3_development_loop/6_validate_module/skills.md
+- Current step and substep: 3.3
+- Step file: overlord/3_development_loop/3_tasks/skills.md
 - Status: Active
-- Last confirmed decision: Gated M2.7.
-- Next action: Hunt for bugs in module M2: run work.py hunt --id M2 and give what it returns to the agent that hunts.
+- Last confirmed decision: Bug hunt in M2: failed.
+- Next action: Hunts of module M2 failed 2 times, and from 2 on (failed_hunts in overlord/_config/limits.json, one fewer on the light path) the approval of 3.6-hunt is auto, so go on without the user with the recommended choice, which Overlord records: add a task for each bug that the last hunt found (overlord/docs/reviews/M2.md), best in a new feature 'Fix: ...', and hunt again. Only when all that it found is small enough for the Backlog, put it there and record the hunt with hunt --id M2 --outcome passed --markdown WHY.
 - Skipped steps or substeps:
 
 ### Step Checklist

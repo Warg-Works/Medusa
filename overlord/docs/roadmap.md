@@ -54,7 +54,7 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
 - [x] M1.5 F Fix: each concurrent run executes its own build | gate: 28488049d4ad
   - [x] M1.5.1 T medusa run starts the program it built while others build in the same folder | test: crates/cli/tests/overlap.rs | red: 4afa4c2099ed | green: 1c79da8e551f
 
-### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2 | deviates: D-29, D-30, D-31 | ui: none | path: full | hunts: 1 | failed hunts: 1 | hunted: failed 34 13fcade559c0 56344570900d
+### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2 | deviates: D-29, D-30, D-31 | ui: none | path: full | hunts: 2 | failed hunts: 2 | hunted: failed 37 7c23bb2f9f04 d3357b82b7d7
 
 Lexer, tree that keeps everything, recovery after errors, `medusa fmt`, messages as text and JSON, the runner for cases, and a small `check` for one file, which M9 completes. Settles Q-2.
 
@@ -291,3 +291,5 @@ Build on Windows as on Linux, and everything in the specification is done and ch
 - (M2) `crates/syntax/src/parse/declaration.rs`, contract — `where effects borrows a.b` is rejected at `a`, though a parameter can be named `effects`.
 - (M2) `crates/syntax/src/parse/declaration.rs`, associated type — `type A: extern` in a trait is rejected, though `extern` is a contextual word and can name a type.
 - (M2) `crates/syntax/src/parse/statement.rs`, assignment — `(a, b=c) = d` is rejected at `=`, though `target` in Appendix A allows a named target without a path. Decide first whether the grammar should require the path.
+- (M2) `crates/syntax/src/parse/expression.rs:386` — An existing test did not catch a mutation that parsed `a[write fn(int) -> int]` as an outer `Parameter`. The unmutated tree has `FunctionType` with `write` inside it; an outline assertion caught the mutation.
+- (M2) `crates/syntax/src/parse/declaration.rs:332` — The policy tests assert M1012 and its span for a multiline `target=tpu`, but not the expected policy in the message. “Expected a name” survived; asserting “Expected a target policy, found "tpu"” in text and JSON caught it. The unmutated CLI points to `2:12–2:15`.

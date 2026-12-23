@@ -251,3 +251,13 @@ What the next session needs and no other record says. Keep it under a page: dele
 
 - The combined M2.7 check (`a0ed1fe31296`) passed every syntax and CLI integration test target through the protected `tools/dev.py test` launcher, including the policy, binder and on-disk formatter round-trip regressions. This is the feature check, not the fresh M2 module check.
 - Next is the independent second M2 hunt in a fresh OpenCode GPT-6.2 Sol session at `max` effort. Documentation, the M2 module check and review still follow. Nothing pushed or merged.
+
+## M2, second hunt failed
+
+- Recorded [the second hunt](hunts/M2-second.md). The independently repeated blocker is a call to `write` inside an index: `a[write(0)]` and `a[write()]` fail in both `check` and `fmt`, and a place after `on` fails for the same reason. Genuine access modifiers and callable types must still parse, and whitespace must not decide the meaning.
+- Under auto approval, fix this in M2 with a new test-first feature and hunt the fix. Safety and correctness take precedence over finishing sooner. The two test gaps go to the Backlog; the accepted path-index comma was already there.
+- `affected --since e5da588bb420` now also names `tools/core_limit_test.py`; `python3 tools/check.py` runs it first and still covers the affected tests. The non-aborting smoke test, real Podman child limits `(1, 1)` with `podman-init`, and headless startup passed. None is the M2 gate check. Documentation, the fresh module check and review are still open. No product files changed, and nothing was pushed or merged.
+
+## Missed so far
+
+- In an index that can also take type arguments, keyword-as-name tests covered bare references and infix operands but omitted invocation postfixes. Compare the call outline against real access modifiers, not just exit status or spelling.
