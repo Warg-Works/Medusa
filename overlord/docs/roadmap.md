@@ -84,7 +84,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.5.2 T tools/dev.py cases runs the syntax cases and those of M1 | test: tools/cases_test.py | red: 8dcb5cd5b183 | green: dc63f265edb5
 - [x] M2.6 F Fix: Expected test failures do not swamp the host crash reporter | gate: 40cc9806f9d1
   - [x] M2.6.1 T Container and native test children inherit a one-byte core limit | test: tools/core_limit_test.py | red: e3d061877f00 | green: 6d1e04c096f8
-- [ ] M2.7 F Fix: What the first hunt found in check and fmt
+- [x] M2.7 F Fix: What the first hunt found in check and fmt | gate: a0ed1fe31296
   - [x] M2.7.1 T The target policy of main is read the same on one line and on several | test: crates/syntax/tests/policy.rs | red: 49fbf842c42b | green: c99b51bfed8e
   - [x] M2.7.2 T Access words and copy are names where nothing follows that they describe | test: crates/syntax/tests/binders.rs | red: 0c33f8b03902 | green: 9debb3df806a
   - [x] M2.7.3 T check accepts what fmt writes, also where a bracket takes no last comma | test: crates/cli/tests/round_trip.rs | red: 4f969e7cea47 | green: 0fd85a79d4d4

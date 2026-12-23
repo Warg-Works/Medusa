@@ -246,3 +246,8 @@ What the next session needs and no other record says. Keep it under a page: dele
 - M2.7.1 (`c99b51bfed8e`) moves policy lookahead inside the opened signature group, so balanced line breaks are treated the same as spaces. M2.7.2 (`9debb3df806a`) leaves bare access words and `copy` as binders; for a `write` index it uses the expression operator lookup to distinguish a variable from a modifier.
 - M2.7.3 (`0fd85a79d4d4`) avoids adding the trailing comma for target policies and indices of places after `on`, based on the tree. All three CLI round-trip tests passed, alongside `fmt`, `layout`, `comments` and `breaking`. No regression test changed; the separately backlogged parser acceptance of a comma in a path index is untouched.
 - Stopped at the user's safe point after gating M2.7.3. The combined M2.7 feature check and gate are next; rerun the syntax and CLI regressions through the protected launcher before the second hunt. Nothing pushed or merged.
+
+## M2.7, feature gated
+
+- The combined M2.7 check (`a0ed1fe31296`) passed every syntax and CLI integration test target through the protected `tools/dev.py test` launcher, including the policy, binder and on-disk formatter round-trip regressions. This is the feature check, not the fresh M2 module check.
+- Next is the independent second M2 hunt in a fresh OpenCode GPT-6.2 Sol session at `max` effort. Documentation, the M2 module check and review still follow. Nothing pushed or merged.
