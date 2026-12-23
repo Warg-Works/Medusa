@@ -78,10 +78,11 @@ impl Parser<'_> {
         }
     }
 
-    fn pattern_group(&mut self, kind: NodeKind) {
+    fn pattern_group(&mut self, mut kind: NodeKind) {
         let mark = self.mark();
         if let Some((outer, pair)) = self.open_group("(") {
-            if kind == NodeKind::Tuple && self.text() == ")" {
+            let mut tuple = self.text() == ")";
+            if kind == NodeKind::Tuple && tuple {
                 self.expected("a pattern");
             }
             while !self.failed && !self.eol() && self.text() != ")" {
@@ -94,12 +95,17 @@ impl Parser<'_> {
                 self.pattern();
                 if named {
                     self.finish(argument, NodeKind::Argument);
+                    tuple = true;
                 }
                 if !self.eat(",") {
                     break;
                 }
+                tuple = true;
             }
             self.close_group(")", outer, pair);
+            if kind == NodeKind::Tuple && !tuple && !self.failed {
+                kind = NodeKind::Paren;
+            }
         }
         self.finish(mark, kind);
     }
