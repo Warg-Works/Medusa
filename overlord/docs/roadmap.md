@@ -26,11 +26,31 @@ Also written by tools: planned: <date> | was: <its number before v0.7.1>
 
 ## Milestone A CPU programs and NVIDIA compute
 
-### [ ] M1 A thin program through the whole compiler | depends: none | covers: FR-35, NFR-2
+### [ ] M1 A thin program through the whole compiler | depends: none | covers: FR-35, NFR-2 | deviates: D-26, D-27 | ui: none | path: full
 
 A fixed small program with one bounds check goes from Rust as MLIR text through C++, LLVM and the linker, and runs. Wrong versions, a dropped check and a crash of LLVM are caught. First, because it is the largest risk. It brings a small `build` and `run` for both profiles, which M9 completes. Its cases are Rust tests until M2 has the runner.
 
 Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/specification/cases.md#abi02), [CLI16](../../docs/specification/cases.md#cli16)
+
+- [ ] M1.1 F The native library compiles a module or refuses it
+  - [ ] M1.1.1 T Another ABI or IR version is refused before anything else is read | test: native/tests/versions_test.cpp
+  - [ ] M1.1.2 T A valid module becomes an object with its metadata | test: native/tests/compile_test.cpp
+  - [ ] M1.1.3 T A broken or unsupported module gives a message and no artifact | test: native/tests/refusals_test.cpp
+  - [ ] M1.1.4 T An access lists exactly the guards that hold on every path to it | test: native/tests/guards_test.cpp
+- [ ] M1.2 F Rust knows what it asked for
+  - [ ] M1.2.1 T A message without a place in a file is written as text and as JSON | test: crates/report/tests/unplaced.rs
+  - [ ] M1.2.2 T The plan of the thin program holds its contract, places and settings | test: crates/plan/tests/thin.rs
+  - [ ] M1.2.3 T Metadata that differ from the contract or are damaged are rejected | test: crates/backend/tests/validate.rs
+- [ ] M1.3 F medusa builds and runs the program
+  - [ ] M1.3.1 T The runtime writes output, and a trap names check, values and place | test: crates/runtime/tests/runtime.rs
+  - [ ] M1.3.2 T medusa build makes a working program in both profiles | test: crates/cli/tests/build.rs
+  - [ ] M1.3.3 T medusa run passes on the exit status and reports a signal | test: crates/cli/tests/run.rs
+  - [ ] M1.3.4 T A wrong command line and a missing part of the installation are named | test: crates/cli/tests/refusals.rs
+- [ ] M1.4 F A faulty native library is caught
+  - [ ] M1.4.1 T A library of another version is refused | test: crates/cli/tests/abi01.rs
+  - [ ] M1.4.2 T A dropped guard and a detached access are refused | test: crates/cli/tests/abi02.rs
+  - [ ] M1.4.3 T A crash of the library is an internal fault that names the function | test: crates/cli/tests/cli16.rs
+  - [ ] M1.4.4 T The ordinary build contains no planted faults | test: tools/release_build_test.py
 
 ### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2
 

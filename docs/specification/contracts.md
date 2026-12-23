@@ -118,9 +118,9 @@ void      md_output_release(md_output *output);
 ```
 
 - `md_compile` compares both versions before it reads any other field, and gives `MD_VERSION` without an output (ABI01). With another status than `MD_OK` and `MD_VERSION` the output holds diagnostics and an empty artifact.
-- `progress` is called before work on each function and before each pass over the whole module, with the function or pass as `step`. It must not call back into the library, and `step` is valid only during the call.
+- `progress` is called before work on each function and before each pass over the whole module, with `function <symbol>` or `pass <name>` as `step`. It must not call back into the library, and `step` is valid only during the call.
 - Calls from several threads are allowed. Each has its own MLIR context.
-- `medusa` makes this call in a child process that it starts from its own file. The child writes each `step` to a pipe before the work on it starts. A crash or an abort inside LLVM is then an internal fault with exit 3 that names the last function, and the pass if there is one. Nothing is published (CLI16).
+- `medusa` makes this call in a child process that it starts from its own file. The child writes each `step` to a pipe before the work on it starts. A crash or an abort inside LLVM is then an internal fault with exit 3 that names the last function, and the pass if there is one. Nothing is published (CLI16). Only this child opens the native library, at `../lib` from the folder of `medusa` (D-26).
 
 **The module** is MLIR in its generic text form. It uses `builtin`, `func`, `cf`, `arith`, `math`, `memref`, `gpu`, `nvvm` and `llvm`, and the dialect `medusa` for what these cannot say. Rust writes the text at the very end from its own plan, so the text is never the plan. Floating constants are written as hexadecimal bit patterns, because MLIR reads decimals through `f64`. Every operation has a location `file:line:column`.
 
@@ -140,7 +140,7 @@ The attribute `medusa.contract` on the module names the entry points, their acce
 
 ```json
 {"schema": 1, "kind": "object", "triple": "x86_64-unknown-linux-gnu", "llvm": "23.1.8",
- "entries": [{"symbol": "main", "signature": "() -> i32", "mode": "standard"}],
+ "entries": [{"symbol": "main", "signature": "(i32, ptr) -> i32", "mode": "standard"}],
  "capabilities": ["x86-64-v2"],
  "guards": ["Gradebook.average#0/g3", "main#0/g1"],
  "accesses": [{"id": "Gradebook.average#0/a2", "region": "self.student.grades[]", "kind": "read",
@@ -158,11 +158,12 @@ Each kernel is a module and an artifact of its own, with one entry, so `guards`,
 
 A tensor takes one slot for its address on the device and one `i64` for each size, so `x` has slots 0 and 1. The runtime copies it without gaps in row-major order, so there are no strides. A number or `bool` is passed by value, `bool` as one byte. Other parameters have no slots, because the first release does not take them ([row 7.2](first-release.md#later-constructs)). The last slot is always the address of the fault record.
 
+- An entry is a symbol that the linker sees. Its signature is written from the types that LLVM receives, such as `(i32, ptr) -> i32` for the generated `main`. The symbol of a function written in Medusa is its name and specialization, such as `pick#0`.
 - A guard ID is function, number of the specialization, and number of the guard. Access IDs use `a` in place of `g`. Rust keeps the source span of each ID, so the IDs are the source mapping of 12.1.1.
 - Rust removes the checks that it has proven before it writes the module. In the first release MLIR only converts and runs no pass that folds, inlines or removes code. C++ collects guards and accesses from the LLVM IR that these conversions give, before LLVM optimizes it. The two sets of IDs must equal the planned ones. Copies of one ID count once in them.
 - C++ does not repeat what Rust asked for. An access lists every guard that each path from the entry of its function to it has passed on the success edge, no matter which copy of the guard. For a guard without copies this means that its success edge dominates the access. An access with several copies lists only the guards that hold for every copy. When a planned guard is missing there, the validator rejects the artifact, also when the guard itself still exists (ABI02). More guards for an access than planned are allowed.
 - An access relies only on guards of its own function in the module. Rust therefore decides this after it has split bodies, such as those of a `parallel for`, a closure or a task at its `await`. A check outside does not count there, so Rust writes the check again inside, unless it is proven.
-- The IDs travel as attributes `medusa.id` on the branch of a guard and on each load, store or call that is an access. The dialect `medusa` translates them into metadata of the LLVM instructions, for the CPU and for kernels. An attribute that has no such translation would be lost without a message, so a test compares the IDs before and after for every kind of operation.
+- The IDs travel as attributes `medusa.id` on the branch of a guard and on each load, store or call that is an access. The dialect `medusa` translates them into metadata of the LLVM instructions, for the CPU and for kernels. An attribute that has no such translation would be lost without a message, so a test compares the IDs before and after for every kind of operation. Conversions of `memref` in LLVM 23.1 lose it (tried in M1). Rust therefore writes a guarded access as `llvm.load`, `llvm.store` or `llvm.call`, and functions as `llvm.func`, until a module brings its own conversion for another operation.
 - What LLVM does afterwards, for objects and for PTX, is trusted and covered by differential tests ([assumptions](../specification.md#assumptions)).
 
 **The fault record of a kernel** has one unsigned 64-bit number for each entry of `guards`, in that order. The runtime fills it with ones. A failing check lowers its number to its own linear logical index by an atomic minimum. After success the runtime reads the record. The first guard whose number changed gives operation and place, and the number gives the index, which is thus the lowest that failed (7.4). This holds in every numerical mode. A passing check writes nothing.
@@ -194,6 +195,7 @@ The same holds for `@owns(T)` on a component of `std` such as `list[T]`. It says
 The `md_rt_` functions take and return only integers, floating values and addresses, so the C ABI of Linux and Windows needs no rule for structures. Between functions written in Medusa every value with more than one field goes by address, and such a result is written to an address that the caller passes first. Rust writes this into the module, and C++ changes no signature. An `owned` argument belongs to the callee from the call on, any other stays with the caller.
 
 ```c
+/* check is the message, with {} for each value in order, such as "index {} is out of range for length {}" */
 typedef struct { const char *check, *operation, *file; uint32_t line, column; } md_rt_place;
 typedef struct { uint32_t kind; uint64_t bits[2]; } md_rt_value;   /* kind: 0 i64, 1 u64, 2 f64, 3 bool, 4 char, 5 i128, 6 u128 */
 
@@ -208,6 +210,13 @@ int32_t  md_rt_main(int32_t argc, char **argv, int32_t (*entry)(void));    /* ca
 ```
 
 These are enough until the first part of the library (M8). Later modules add a group each and list it here before it is written: files, time and environment (M11), threads and locks (M14), tasks (M18), launches (M19). A failure is a returned code, never an exception or a panic. A panic inside the runtime ends the program like a trap and names itself an internal fault.
+
+A trap writes its message in one piece to standard error, and then aborts:
+
+```text
+trap: index 3 is out of range for length 3, in values[index]
+  --> thin.med:2:12
+```
 
 ## Between runtime and driver
 

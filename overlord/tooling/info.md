@@ -32,11 +32,11 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 
 - Session type: New Project
 - Workflow:
-- Current step and substep: 3.1
-- Step file: overlord/3_development_loop/1_finalize_module_plan/skills.md
+- Current step and substep: 3.4
+- Step file: overlord/3_development_loop/4_build_task/skills.md
 - Status: Active
-- Last confirmed decision: Startup check ebb46fbcbbc1 passed; project set up.
-- Next action: Plan module M1: add features, then its UX and UI, then tasks.
+- Last confirmed decision: Module M1 takes the full path.
+- Next action: Write a failing test for M1.1.1 at native/tests/versions_test.cpp and run check. The planner writes the module's tests from its criteria before any code.
 - Skipped steps or substeps:
 
 ### Step Checklist

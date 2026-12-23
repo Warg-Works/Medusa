@@ -464,7 +464,7 @@ Unsafe and foreign code is trusted as it declares. `inspect` lists these assumpt
 
 ## 11. Decisions
 
-D-1 to D-11 come from the draft (D01 to D11). D-12 to D-17 were made at intake, D-18 to D-25 in the design.
+D-1 to D-11 come from the draft (D01 to D11). D-12 to D-17 were made at intake, D-18 to D-25 in the design. Later ones name their module.
 
 ### D-1 Infer routine facts, keep properties optional
 
@@ -665,6 +665,26 @@ D-1 to D-11 come from the draft (D01 to D11). D-12 to D-17 were made at intake, 
 - Rejected, and why: Waiting for the driver at the call: one hanging driver would stop all tasks.
 - Cost: A program learns of a refusal only when it awaits. A program with a launch opens the device before `main`, which costs time at the start.
 - Look at it again when: never planned, since it is part of the public behavior.
+
+### D-26 The child loads the native library when it starts
+
+Module: M1. Ask the user: no, it is how the parts find each other inside one installation.
+
+- Problem: D-22 puts the call of C++ in a child process, but not how `medusa` finds the library. A linked library would be loaded by every command, also by `check` and the language server.
+- Choice: Only the child opens `libmedusa_backend.so`, by its path relative to `medusa` (`../lib`). The development build puts its files into the same layout as the release archive, so there is one rule. The test build opens `libmedusa_backend_testing.so`, the only one that contains planted faults.
+- Rejected, and why: Linking: measured on the reference machine, loading LLVM and MLIR takes 20 to 28 ms from the disk cache, of 0.5 s for `check`. A setting for the path: a release has no such settings.
+- Cost: A missing library is noticed at the first build, not at the start.
+- Look at it again when: the JIT comes in milestone F.
+
+### D-27 Until source can be compiled, a fixed program is named openly
+
+Module: M1. Ask the user: no, no release contains it.
+
+- Problem: M1 has to prove the whole way before there is a front end, and `build` and `run` need something to build.
+- Choice: `medusa build --thin INDEX` and `medusa run --thin INDEX` build the one program that is written down in `crates/plan/src/thin.med`. Without the option both say that source cannot be compiled yet and exit with 2. M5 removes the option when the front end compiles the same file.
+- Rejected, and why: Building it without an option: a `build` that ignores the package in the folder would mislead. Only tests without a command: the way through the command line, the child and the linker is the risk.
+- Cost: One option that is thrown away.
+- Look at it again when: M5 begins.
 
 The structure of the draft follows [arc42](https://arc42.org/overview/) and [C4](https://c4model.com/diagrams). [Rattle](https://github.com/anthropics/rattle/blob/main/rattle/README.md), [TLA+](https://lamport.azurewebsites.net/tla/tools.html) and [Lean](https://lean-lang.org/doc/reference/latest/Tactic-Proofs/) are the sources of the checking approach.
 
@@ -876,3 +896,4 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2026-12-23 | Added the interface between program and runtime, the fault record of kernels, the test build and more fields for cases. Errors of the driver always come from the event. SAF06 is split from SAF04, and ABI02, ASY02, CLI14 and GPU22 are more exact. | The second reader of part 2 |
 | 2026-12-23 | A guard counts for an access only when it dominates it, each kernel is its own module, runtime functions take only simple values, devices are opened before `main`. | The second look at part 2 |
 | 2026-12-23 | The driver's answer moves an operation to Submitted, and loans of queued work end only after a confirmed removal, also when another operation is lost. Guards count within one function and for every copy of an access. Proposals for raw memory (Q-11) and for the parameters of kernels (Q-12). | A fresh reader of the last corrections |
+| 2026-12-23 | Added D-26 (the child loads the native library) and D-27 (a fixed program until M5). The formats now fix the text of `progress`, the signature in the metadata, the message of a trap, and that IDs stand on operations of the `llvm` dialect. | The plan of M1, after a trial of the whole way with LLVM 23.1.8 |
