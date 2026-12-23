@@ -121,10 +121,8 @@ flowchart TB
     end
     subgraph layer6["Native code"]
         n_MedusaNative["MedusaNative"]
-        n_MedusaNative_lib["MedusaNative/lib"]
         n_runtime["runtime"]
     end
-    n_MedusaNative_lib --> n_MedusaNative
     n_backend --> n_plan
     n_backend --> n_report
     n_cli --> n_backend
@@ -146,7 +144,6 @@ flowchart TB
 | syntax | Planned | Front end |
 | [report](../docs/map/report.md) | Diagnostics, their codes, and their text and JSON form. | Reports |
 | [MedusaNative](../docs/map/MedusaNative.md) | - | Native code |
-| [MedusaNative/lib](../docs/map/MedusaNative-lib.md) | - | Native code |
 | [runtime](../docs/map/runtime.md) | The runtime that is linked into every compiled program. | Native code |
 
 <!-- /overlord:map -->

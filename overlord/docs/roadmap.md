@@ -48,7 +48,7 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
   - [x] M1.3.4 T A wrong command line and a missing part of the installation are named | test: crates/cli/tests/refusals.rs | retest: 8bf278c795c4769328f3932f4a297e01d81ced455af6cda710c8785dc7c3f7e8 | red: 9131c339bf26 | green: c57f003bdf73
 - [ ] M1.4 F A faulty native library is caught
   - [x] M1.4.1 T A library of another version is refused | test: crates/cli/tests/abi01.rs | red: 383f7052b9d3 | green: 365f956fa2f2
-  - [ ] M1.4.2 T A dropped guard and a detached access are refused | test: crates/cli/tests/abi02.rs
+  - [x] M1.4.2 T A dropped guard and a detached access are refused | test: crates/cli/tests/abi02.rs | red: 71615e455030 | green: c1e915d30c34
   - [ ] M1.4.3 T A crash of the library is an internal fault that names the function | test: crates/cli/tests/cli16.rs
   - [ ] M1.4.4 T The ordinary build contains no planted faults | test: tools/release_build_test.py
 

@@ -16,6 +16,12 @@ target_include_directories(medusa_backend_objects SYSTEM PRIVATE ${LLVM_INCLUDE_
 set_target_properties(medusa_backend_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 foreach(backend medusa_backend medusa_backend_testing)
-    add_library(${backend} SHARED)
+    add_library(${backend} SHARED hooks.cpp)
+    target_compile_features(${backend} PRIVATE cxx_std_17)
+    target_include_directories(${backend} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_include_directories(${backend} SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${MLIR_INCLUDE_DIRS})
+    set_target_properties(${backend} PROPERTIES CXX_VISIBILITY_PRESET hidden)
     target_link_libraries(${backend} PRIVATE medusa_backend_objects MLIR LLVM)
 endforeach()
+add_dependencies(medusa_backend_testing medusa_tablegen)
+target_compile_definitions(medusa_backend_testing PRIVATE MEDUSA_BACKEND_TESTING)

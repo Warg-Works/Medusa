@@ -3,6 +3,7 @@
 
 #include "dialect.h"
 #include "evidence.h"
+#include "hooks.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/Transforms/Passes.h"
@@ -209,6 +210,7 @@ md_status compile(const md_request &request, md_output &output) {
   auto module = mlir::translateModuleToLLVMIR(source->getOperation(), llvmContext, "medusa");
   if (!module)
     return invalidIR(output, "module could not be translated to LLVM IR");
+  beforeEvidence(*module);
   auto metadata = evidence(*module, cpu, sites);
   if (!metadata)
     return fail(output, MD_INVALID_IR, llvm::toString(metadata.takeError()));
