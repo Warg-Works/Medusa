@@ -73,7 +73,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.2.7 T One mistake gives one message, and no input crashes or hangs the parser | test: crates/syntax/tests/recovery.rs | red: 848e0e0bf37e | green: 87f6b9fa6ffe
   - [x] M2.2.8 T The list of codes shows the real messages | test: crates/syntax/tests/codes.rs | red: f3edeb975eb8 | green: 030a85ae6803
 - [ ] M2.3 F Formatting gives one layout
-  - [ ] M2.3.1 T Spaces, indentation and empty lines | test: crates/syntax/tests/layout.rs | dispute: open
+  - [ ] M2.3.1 T Spaces, indentation and empty lines | test: crates/syntax/tests/layout.rs
   - [ ] M2.3.2 T A line of more than 100 columns is broken in its brackets | test: crates/syntax/tests/breaking.rs
   - [ ] M2.3.3 T Every comment stays, at its place | test: crates/syntax/tests/comments.rs
 - [ ] M2.4 F medusa check and medusa fmt work on one file

@@ -182,3 +182,8 @@ What the next session needs and no other record says. Keep it under a page: dele
 ## M2.3.1, shared type spacing dispute
 
 - Before implementing the formatter, filed the disagreement in `layout.rs:44`: it removes the space in `list[shared [Node]]`, but that changes the current parser from a prefix expression to a type argument. The reviewer should decide whether the expected text or the parser's adjacency rule is wrong. No formatter code or test changed.
+
+## M2.3.1, dispute decided
+
+- The test is right and unchanged (`overlord/docs/reviews/M2.md`). A space before the bracket does not decide whether `shared` or `weak` begins a type, the place does. Appendix A, 1.N3 and `M2.md` say so now.
+- The parser has to change first, as part of M2.3.1: `shared_type` in `Parser::operand` (`crates/syntax/src/parse/expression.rs:75-78`) drops the comparison of token positions. In a copy with only that change all 79 tests of M2.2 passed. No code was changed in the project, and no formatter exists yet. Nothing was pushed.

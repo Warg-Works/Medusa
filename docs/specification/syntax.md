@@ -394,7 +394,7 @@ There is one layout and no setting ([D-31](../specification.md#d-31-one-layout-w
 | Subject | Rule |
 |---|---|
 | Indentation | Four spaces for each block |
-| Spaces | One around binary operators, `=`, `->` and `=>`, one after `,` and after `:`. None inside brackets, before a call or an index, around `.`, after a sign, or around the `=` of a named argument and of `grid=`. `shared [1, 2]` keeps its space, and `f()? .g` and `f()? ?` keep theirs, because they mean something else without it. |
+| Spaces | One around binary operators, `=`, `->` and `=>`, one after `,` and after `:`. None inside brackets, before a call or an index, around `.`, after a sign, or around the `=` of a named argument and of `grid=`. `shared` and `weak` have a space before a list, as in `shared [1, 2]`, and none as a type, as in `list[shared[Node]]`. Their place decides which one it is (Appendix A), not the space in the source. `f()? .g` and `f()? ?` keep their space, because they mean something else without it. |
 | Empty lines | At most one in a row. None at the beginning of a file or block, at the end, or before `elif` and `else`. Exactly one before and after each declaration at the level of the file that has a block. Its comments, documentation and attributes stay with it. |
 | Contracts | Each `where` of a signature on its own line, as deep as the signature |
 | Line length | 100 characters, without a comment at the end of the line. A bracket that fits on its line is joined, also when it was broken before. |
