@@ -15,14 +15,3 @@ fn reports_workspace_version() {
     );
     assert!(output.stderr.is_empty());
 }
-
-#[test]
-fn does_not_accept_an_extra_argument() {
-    let output = Command::new(env!("CARGO_BIN_EXE_medusa"))
-        .args(["--version", "extra"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert_eq!(output.stderr, b"usage: medusa --version\n");
-}

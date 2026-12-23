@@ -57,10 +57,10 @@ static std::string body(std::string_view operations,
 }
 
 int main() {
-  refuses_module("this is no module", "expected");
+  refuses_module("this is no module", "this");
   refuses_module("", "module");
   refuses_module(body("\"medusa.unknown\"() : () -> ()\n"), "medusa.unknown");
-  refuses_module(body("\"llvm.return\"(%q) : (i32) -> ()\n"), "%q");
+  refuses_module(body("\"llvm.return\"(%q) : (i32) -> ()\n"), "undeclared");
 
   const std::string load =
       "%v = \"llvm.load\"(%p) <{ordering = 0 : i64}> {";
@@ -77,8 +77,8 @@ int main() {
   // An operation carries an ID that nothing announced.
   refuses_module(body(load + "medusa.id = \"f#0/a1\"" + rest), "f#0/a1");
 
-  refuses_module("\"builtin.module\"() ({\n}) : () -> ()\n", "medusa.contract");
-  refuses_module("\"builtin.module\"() ({\n}) {medusa.contract = {entries = "
+  refuses_module("\"builtin.module\"() ({\n^body:\n}) : () -> ()\n", "medusa.contract");
+  refuses_module("\"builtin.module\"() ({\n^body:\n}) {medusa.contract = {entries = "
                  "[\"start\"], capabilities = [\"x86-64-v2\"]}} : () -> ()\n",
                  "start");
 

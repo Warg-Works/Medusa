@@ -33,6 +33,7 @@ Linux cache. The checkout stays on the Windows-formatted drive; artifacts go to
 ```sh
 python3 tools/dev.py run -- --version   # prints medusa 0.0.0
 python3 tools/dev.py test              # native SDK and Rust tests
+python3 tools/dev.py test -- rust report unplaced   # one test
 python3 tools/dev.py lint              # rustfmt and Clippy
 ```
 

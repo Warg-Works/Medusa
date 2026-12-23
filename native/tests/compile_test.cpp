@@ -26,7 +26,7 @@ static const char THIN[] = R"("builtin.module"() ({
     %value = "llvm.load"(%place) <{ordering = 0 : i64}> {medusa.id = "pick#0/a0"} : (!llvm.ptr) -> i32 loc("thin.med":2:12)
     "llvm.return"(%value) : (i32) -> () loc("thin.med":2:5)
   ^bad:
-    "medusa.trap"(%index, %length) <{check = "index {} is out of range for length {}", operation = "values[index]", file = "thin.med", line = 2 : i32, column = 12 : i32, kinds = array<i32: 0, 0>}> : (i64, i64) -> () loc("thin.med":2:12)
+    "medusa.trap"(%index, %length) <{check = "index {} is out of range for length {}", text = "values[index]", file = "thin.med", line = 2 : i32, column = 12 : i32, kinds = array<i32: 0, 0>}> : (i64, i64) -> () loc("thin.med":2:12)
   }) {medusa.mode = "standard"} : () -> () loc("thin.med":1:1)
   "llvm.func"() <{CConv = #llvm.cconv<ccc>, function_type = !llvm.func<i32 ()>, linkage = #llvm.linkage<internal>, sym_name = "main#0", visibility_ = 0 : i64}> ({
     %values = "llvm.mlir.addressof"() <{global_name = @numbers}> : () -> !llvm.ptr loc("thin.med":5:18)
@@ -70,8 +70,9 @@ static void check_object(md_view artifact, bool debug_info) {
   const auto *object =
       llvm::dyn_cast<llvm::object::ELF64LEObjectFile>(parsed->get());
   CHECK(object);
-  CHECK(object->getEType() == llvm::ELF::ET_REL);
-  CHECK(object->getEMachine() == llvm::ELF::EM_X86_64);
+  const auto &header = object->getELFFile().getHeader();
+  CHECK(header.e_type == llvm::ELF::ET_REL);
+  CHECK(header.e_machine == llvm::ELF::EM_X86_64);
 
   std::set<std::string> defined, needed;
   for (const auto &symbol : object->symbols()) {

@@ -44,6 +44,7 @@ and the same as JSON, broken here for reading:
 
 - Lines and columns begin at 1. A column counts Unicode scalars, `offset` counts bytes of the file from 0. `end` is the first place after the span. Files are relative to the package, with `/`.
 - `severity` is `error`, `warning` or `note`. A diagnostic without a place in a file, such as ABI01, has `"span": null` and names its subject in the message.
+- Without a place in a file the text form has no lines between the message and `cause`. Further lines of a cause or a help begin with four spaces. A missing cause is `"cause": null`.
 - `edits` holds `{"span", "text"}`. A tool may apply them only together.
 - The last line is `{"schema": 1, "kind": "summary", "errors": 1, "warnings": 0, "exit": 1}`.
 - Order: by file, then place, then code. At most 100 errors are shown, and the summary counts all.
@@ -217,6 +218,8 @@ A trap writes its message in one piece to standard error, and then aborts:
 trap: index 3 is out of range for length 3, in values[index]
   --> thin.med:2:12
 ```
+
+Each `{}` of the check takes the next value: a number in decimal, `True` or `False`, or the character itself. The first of the two `bits` is the lower half.
 
 ## Between runtime and driver
 

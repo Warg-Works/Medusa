@@ -35,8 +35,8 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 - Current step and substep: 3.4
 - Step file: overlord/3_development_loop/4_build_task/skills.md
 - Status: Active
-- Last confirmed decision: Module M1 takes the full path.
-- Next action: Write a failing test for M1.1.1 at native/tests/versions_test.cpp and run check. The planner writes the module's tests from its criteria before any code.
+- Last confirmed decision: Check d95b0e8291e3 failed for M1.4.4.
+- Next action: Write least code to make M1.1.1 pass, then run check, then gate it.
 - Skipped steps or substeps:
 
 ### Step Checklist
