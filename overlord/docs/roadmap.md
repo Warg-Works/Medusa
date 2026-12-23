@@ -1,0 +1,197 @@
+# Roadmap
+
+Version: 0.0.0
+
+<!--
+Work has names: milestones A to Z, then AA, AB; modules M1, M2; features M1.1; tasks M1.1.1. A name never changes and says nothing about the version.
+Module:  ### [ ] M<N> <title> | depends: <names or none>
+Feature: - [ ] M<N>.F F <title>
+Task:      - [ ] M<N>.F.K T <title> | test: <path>
+Evaluation:  - [ ] M<N>.F.K E <title> | report: <path>   (a comparison ending in a decision the user approves; no test:)
+Optional feature field: look: empty, filled, dark, small window   (what the user sees; the check saves one picture of each, and the agent looks at them)
+Module field, with a specification: covers: FR-1, NFR-2   (the requirements that it builds)
+Optional module field: platforms: win32, linux   (sys.platform names; the module needs a passing check from each)
+Modules tested together stand under one heading `## Milestone <letters> <title>`. The last one, the final checking of everything, is `## Milestone Omega <title>`.
+All milestones stand here from the first design on. One whose turn has not come has only its heading and below it one line: what one can do when it is finished.
+N goes on over milestones. A defect in a module that is signed off becomes a feature of that module, titled `F Fix: <problem>`.
+
+Versions follow Semantic Versioning (semver.org). Each milestone is a release, MAJOR.MINOR.PATCH, given at its handoff. It raises MINOR,
+PATCH with `| fixes` after its title (it only repairs), MAJOR with `| breaks: D-<n>` (that decision changes what users have, and waits for their yes; below 1.0.0 MINOR).
+Omega is 1.0.0. `| release: <version>` is a version that the user chose. Each signed-off module, and each fix after a signoff, is a pre-release
+of the release that it goes into: 0.4.0-1, 0.4.0-2, then 0.4.0. Version is the latest of them, Released the last release. Versions from before v0.13 stay as they are.
+Only `work.py` ticks a box, writes evidence fields and changes the versions.
+Evidence fields: gate: <id> | gate-<platform>: <id> | red: <id> green: <id> | decided: <date> | signoff: <date> | version: <its pre-release>
+Also written by tools: planned: <date> | was: <its number before v0.7.1>
+-->
+
+## Milestone A CPU programs and NVIDIA compute
+
+### [ ] M1 A thin program through the whole compiler | depends: none | covers: FR-35, NFR-2
+
+A fixed small program with one bounds check goes from Rust as MLIR text through C++, LLVM and the linker, and runs. Wrong versions, a dropped check and a crash of LLVM are caught. First, because it is the largest risk. It brings a small `build` and `run` for both profiles, which M9 completes. Its cases are Rust tests until M2 has the runner.
+
+Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/specification/cases.md#abi02), [CLI16](../../docs/specification/cases.md#cli16)
+
+### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2
+
+Lexer, tree that keeps everything, recovery after errors, `medusa fmt`, messages as text and JSON, the runner for cases, and a small `check` for one file, which M9 completes. Settles Q-2.
+
+Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/specification/cases.md#syn02), [SYN06](../../docs/specification/cases.md#syn06), [SYN10](../../docs/specification/cases.md#syn10), [SYN11](../../docs/specification/cases.md#syn11)
+
+### [ ] M3 Names and types | depends: M2 | covers: FR-3, FR-4, FR-54, NFR-2
+
+Names, numbers, inference and function signatures, a broken function does not stop the others, constructs of later releases are named.
+
+Cases: [TYP01](../../docs/specification/cases.md#typ01), [TYP02](../../docs/specification/cases.md#typ02), [TYP06](../../docs/specification/cases.md#typ06), [NUM01](../../docs/specification/cases.md#num01), [NUM04](../../docs/specification/cases.md#num04), [CLI12](../../docs/specification/cases.md#cli12)
+
+### [ ] M4 Ownership checker | depends: M3 | covers: FR-11, FR-12, NFR-1, NFR-2
+
+Flow graph of each function and the engine on it: moves, initialization, loans, cleanup. A growing set of ordinary programs has to pass without annotations. The second large risk, so it comes before most of the language. Until M8 the checker knows the signatures of `list`, `slice`, `str` and `print` as built in.
+
+Cases: [OWN02](../../docs/specification/cases.md#own02), [OWN03](../../docs/specification/cases.md#own03), [OWN06](../../docs/specification/cases.md#own06), [OWN08](../../docs/specification/cases.md#own08), [OWN09](../../docs/specification/cases.md#own09), [OWN15](../../docs/specification/cases.md#own15), [OWN17](../../docs/specification/cases.md#own17), [OWN18](../../docs/specification/cases.md#own18)
+
+### [ ] M5 Numbers, control flow and traps | depends: M1, M4 | covers: FR-1, FR-2, FR-4, FR-38
+
+Functions, loops, ranges and checked arithmetic run, and a trap says what failed and where. The evaluator gives the reference for the differential tests.
+
+Cases: [SYN03](../../docs/specification/cases.md#syn03), [SYN04](../../docs/specification/cases.md#syn04), [SYN07](../../docs/specification/cases.md#syn07), [SYN09](../../docs/specification/cases.md#syn09), [NUM05](../../docs/specification/cases.md#num05), [NUM07](../../docs/specification/cases.md#num07), [NUM13](../../docs/specification/cases.md#num13), [NUM15](../../docs/specification/cases.md#num15), [NUM19](../../docs/specification/cases.md#num19), [NUM20](../../docs/specification/cases.md#num20), [NUM21](../../docs/specification/cases.md#num21), [CLI01](../../docs/specification/cases.md#cli01)
+
+### [ ] M6 Records, components and matching | depends: M5 | covers: FR-1, FR-3, FR-4, FR-12, FR-13, FR-14, NFR-2
+
+Records, enums, unions, refinements, components, options, results, `?`, `defer`, and the arithmetic and conversions that return `Err`. Until M11 the checker knows the signature of `cell` as built in.
+
+Cases: [SYN05](../../docs/specification/cases.md#syn05), [TYP04](../../docs/specification/cases.md#typ04), [TYP05](../../docs/specification/cases.md#typ05), [TYP08](../../docs/specification/cases.md#typ08), [NUM02](../../docs/specification/cases.md#num02), [NUM03](../../docs/specification/cases.md#num03), [NUM06](../../docs/specification/cases.md#num06), [OWN10](../../docs/specification/cases.md#own10), [OWN13](../../docs/specification/cases.md#own13), [OBJ01](../../docs/specification/cases.md#obj01), [ERR01](../../docs/specification/cases.md#err01)
+
+### [ ] M7 Generic types and raw memory | depends: M6 | covers: FR-3, FR-15, FR-36, NFR-2
+
+Generic types and functions, the built-in bounds such as `Numeric` and `Ordered`, `ptr[T]` with the operations for [raw memory](../../docs/specification/standard-library.md#raw-memory), and `unsafe`. The library is written with them.
+
+Cases: [TYP03](../../docs/specification/cases.md#typ03), [TYP07](../../docs/specification/cases.md#typ07), [OBJ14](../../docs/specification/cases.md#obj14), [SAF02](../../docs/specification/cases.md#saf02)
+
+### [ ] M8 Text, lists and statistics | depends: M7 | covers: FR-2, FR-11, FR-13, FR-25, FR-38, FR-41, NFR-1
+
+The first part of the library, written in Medusa. B.1 runs unchanged. Library functions that take a function, such as `map` and `sort_by`, come with M10.
+
+Cases: [SYN08](../../docs/specification/cases.md#syn08), [VAL01](../../docs/specification/cases.md#val01), [VAL04](../../docs/specification/cases.md#val04), [VAL05](../../docs/specification/cases.md#val05), [VAL06](../../docs/specification/cases.md#val06), [VAL07](../../docs/specification/cases.md#val07), [OWN04](../../docs/specification/cases.md#own04), [OWN05](../../docs/specification/cases.md#own05), [LIB01](../../docs/specification/cases.md#lib01), [LIB02](../../docs/specification/cases.md#lib02), [CLI02](../../docs/specification/cases.md#cli02)
+
+### [ ] M9 Packages and commands | depends: M8 | covers: FR-38, FR-39, FR-40, FR-50, FR-56, NFR-2
+
+`Medusa.toml`, modules, `new`, `init`, `check`, `build`, `run`, `test`, `inspect`, single files, the cache. Closes gates 1 and 2.
+
+Cases: [MOD02](../../docs/specification/cases.md#mod02), [MOD03](../../docs/specification/cases.md#mod03), [TGT04](../../docs/specification/cases.md#tgt04), [CLI03](../../docs/specification/cases.md#cli03), [CLI05](../../docs/specification/cases.md#cli05), [CLI06](../../docs/specification/cases.md#cli06), [CLI07](../../docs/specification/cases.md#cli07), [CLI08](../../docs/specification/cases.md#cli08), [CLI15](../../docs/specification/cases.md#cli15)
+
+### [ ] M10 Traits, overloads and closures | depends: M9 | covers: FR-11, FR-12, FR-14, FR-15, NFR-2
+
+Traits, delegation, inheritance, own bounds, operators, `dyn`, closures, and the library functions that take one.
+
+Cases: [OBJ02](../../docs/specification/cases.md#obj02), [OBJ03](../../docs/specification/cases.md#obj03), [OBJ04](../../docs/specification/cases.md#obj04), [OBJ05](../../docs/specification/cases.md#obj05), [OBJ06](../../docs/specification/cases.md#obj06), [OBJ07](../../docs/specification/cases.md#obj07), [OBJ08](../../docs/specification/cases.md#obj08), [OBJ17](../../docs/specification/cases.md#obj17), [OBJ18](../../docs/specification/cases.md#obj18), [OBJ19](../../docs/specification/cases.md#obj19), [OWN11](../../docs/specification/cases.md#own11), [OWN12](../../docs/specification/cases.md#own12), [OWN14](../../docs/specification/cases.md#own14)
+
+### [ ] M11 Collections, memory and files | depends: M10 | covers: FR-11, FR-40, FR-41
+
+Dictionaries, sets, shared ownership, `cell`, arenas, files, time, the environment, the Core profile.
+
+Cases: [VAL02](../../docs/specification/cases.md#val02), [OWN16](../../docs/specification/cases.md#own16), [TGT01](../../docs/specification/cases.md#tgt01)
+
+### [ ] M12 Tensors on the CPU | depends: M10 | covers: FR-4, FR-6, FR-8, FR-11, FR-25, FR-41, NFR-1, NFR-4
+
+Shapes, views, broadcasting, reductions, numerical modes, mathematics. B.2 runs unchanged.
+
+Cases: [TNS01](../../docs/specification/cases.md#tns01), [TNS02](../../docs/specification/cases.md#tns02), [TNS03](../../docs/specification/cases.md#tns03), [TNS04](../../docs/specification/cases.md#tns04), [TNS05](../../docs/specification/cases.md#tns05), [NUM14](../../docs/specification/cases.md#num14), [NUM16](../../docs/specification/cases.md#num16), [NUM17](../../docs/specification/cases.md#num17), [NUM18](../../docs/specification/cases.md#num18), [VAL03](../../docs/specification/cases.md#val03), [LIB03](../../docs/specification/cases.md#lib03), [LIB05](../../docs/specification/cases.md#lib05), [OWN01](../../docs/specification/cases.md#own01)
+
+### [ ] M13 Proven checks and properties | depends: M12 | covers: FR-9, FR-10, NFR-2
+
+Checks that are proven disappear, `inspect --compiler` says why, `check --prove` decides a property. Settles Q-3.
+
+Cases: [VER01](../../docs/specification/cases.md#ver01), [VER02](../../docs/specification/cases.md#ver02), [VER03](../../docs/specification/cases.md#ver03), [VER04](../../docs/specification/cases.md#ver04), [VER05](../../docs/specification/cases.md#ver05), [VER06](../../docs/specification/cases.md#ver06), [VER07](../../docs/specification/cases.md#ver07), [VER08](../../docs/specification/cases.md#ver08), [VER09](../../docs/specification/cases.md#ver09), [VER10](../../docs/specification/cases.md#ver10), [VER11](../../docs/specification/cases.md#ver11)
+
+### [ ] M14 Threads, locks and parallel loops | depends: M11, M12 | covers: FR-13, FR-25, FR-36, NFR-2
+
+Threads, atomics, locks, `parallel for`.
+
+Cases: [SAF01](../../docs/specification/cases.md#saf01), [SAF03](../../docs/specification/cases.md#saf03), [SAF04](../../docs/specification/cases.md#saf04), [LIB06](../../docs/specification/cases.md#lib06), [OWN07](../../docs/specification/cases.md#own07)
+
+### [ ] M15 Programs for Windows | depends: M11, M12 | covers: FR-40
+
+`medusa build` on Linux makes programs that give the same output in the Windows virtual machine. Settles Q-5.
+
+Cases: [TGT03](../../docs/specification/cases.md#tgt03)
+
+### [ ] M16 Editor support | depends: M9 | covers: FR-52, NFR-2, NFR-4, NFR-5
+
+`medusa lsp` and the VS Code extension. Settles Q-6.
+
+Cases: [LSP01](../../docs/specification/cases.md#lsp01), [LSP02](../../docs/specification/cases.md#lsp02), [LSP03](../../docs/specification/cases.md#lsp03), [LSP04](../../docs/specification/cases.md#lsp04), [LSP05](../../docs/specification/cases.md#lsp05)
+
+### [ ] M17 Lint, documentation and benchmarks | depends: M10 | covers: FR-51
+
+`medusa lint`, `doc` and `bench`. Settles Q-7. With M10 to M16 this closes gate 3.
+
+Cases: [CLI09](../../docs/specification/cases.md#cli09), [CLI10](../../docs/specification/cases.md#cli10), [CLI11](../../docs/specification/cases.md#cli11)
+
+### [ ] M18 Tasks and channels | depends: M14 | covers: FR-16, FR-36
+
+`async`, `spawn`, cancellation and channels.
+
+Cases: [ASY02](../../docs/specification/cases.md#asy02), [ASY03](../../docs/specification/cases.md#asy03), [ASY07](../../docs/specification/cases.md#asy07), [SAF05](../../docs/specification/cases.md#saf05), [SAF06](../../docs/specification/cases.md#saf06)
+
+### [ ] M19 Device work on a simulated driver | depends: M18 | covers: FR-17, FR-20, FR-42, NFR-3
+
+The extended TLA+ model first, then queue, cancellation and quarantine against a driver that hangs, refuses and resets on demand, and the records of evidence. Its cases are Rust tests of the runtime, since kernels in source come with M20.
+
+Cases: [ASY04](../../docs/specification/cases.md#asy04), [ASY05](../../docs/specification/cases.md#asy05), [ASY06](../../docs/specification/cases.md#asy06), [ASY09](../../docs/specification/cases.md#asy09), [ASY10](../../docs/specification/cases.md#asy10), [PLN03](../../docs/specification/cases.md#pln03), [GPU22](../../docs/specification/cases.md#gpu22), [EVD01](../../docs/specification/cases.md#evd01), [EVD02](../../docs/specification/cases.md#evd02)
+
+### [ ] M20 NVIDIA kernels | depends: M12, M19 | covers: FR-6, FR-17, FR-18, FR-20, FR-38, FR-54, NFR-2, NFR-3
+
+Kernels as PTX, the real driver, faults with place and index, 1,000 random cancellations on the RTX 3060. ABI02 is repeated with a kernel. Its plan adds a case for a rejected record parameter.
+
+Cases: [ASY01](../../docs/specification/cases.md#asy01), [ASY08](../../docs/specification/cases.md#asy08), [PLN04](../../docs/specification/cases.md#pln04), [GPU01](../../docs/specification/cases.md#gpu01), [GPU02](../../docs/specification/cases.md#gpu02), [GPU20](../../docs/specification/cases.md#gpu20), [GPU21](../../docs/specification/cases.md#gpu21), [GPU23](../../docs/specification/cases.md#gpu23), [GPU24](../../docs/specification/cases.md#gpu24), [CLI04](../../docs/specification/cases.md#cli04), [CLI13](../../docs/specification/cases.md#cli13), [CLI14](../../docs/specification/cases.md#cli14)
+
+### [ ] M21 Website | depends: M17, M20 | covers: FR-53, NFR-5
+
+Guide, reference and examples in the style of the style guide. Every example is checked.
+
+Cases: [WEB01](../../docs/specification/cases.md#web01), [WEB02](../../docs/specification/cases.md#web02), [WEB03](../../docs/specification/cases.md#web03)
+
+### [ ] M22 Installable release | depends: M13, M15, M16, M21 | covers: FR-55, NFR-4, NFR-6
+
+The archive with everything it needs, tried on a fresh Fedora 45, the published speed measurements and the test with newcomers. Settles Q-4 and closes gate 4.
+
+Cases: [INS01](../../docs/specification/cases.md#ins01)
+
+## Milestone B AMD and hybrid planning
+
+The compiler chooses between CPU, NVIDIA and AMD, and shows its plan.
+
+## Milestone C Libraries and bridges
+
+Packages, linear algebra, dataframes, random numbers, differentiation, Python, C and programs without an operating system.
+
+## Milestone D Vulkan and FP8
+
+Shaders and compute through Vulkan on Linux, and FP8 numbers.
+
+## Milestone E Direct3D 12
+
+The same shaders and compute on Windows.
+
+## Milestone F Code at compile time and run time
+
+Macros, evaluation of source and a JIT.
+
+## Milestone G Distributed training
+
+Train a model on several machines.
+
+## Milestone H User interfaces on Linux
+
+Windows, widgets, plots and node graphs.
+
+## Milestone I User interfaces on Windows
+
+The same interfaces on Windows.
+
+## Milestone Omega The toolchain on Windows
+
+Build on Windows as on Linux, and everything in the specification is done and checked.
+
+## Backlog

@@ -1,0 +1,5 @@
+{
+  "merge_into_dev": "auto",
+  "copilot_review": false,
+  "parallel_modules": true
+}

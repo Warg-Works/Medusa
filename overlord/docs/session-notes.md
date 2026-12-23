@@ -1,0 +1,33 @@
+# Session Notes
+
+What the next session needs and no other record says. Keep it under a page: delete what is no longer true.
+
+## Rules from the user
+
+- The project stays in this folder on the Windows-formatted drive. Development happens on Linux only. Build output goes to the Linux file system (D-12).
+- Safety and correctness first, clear error messages second. Nothing is cut from the first release.
+- The biggest worries are the Rust/C++ link and the ownership checker: prove both early.
+
+## Working on this project
+
+- docs/specification.md is made from draft 0.7.5. The chapters in docs/specification/ keep its clause numbers and case IDs. R01 is FR-1, and so on.
+- A Windows 11 virtual machine exists. Ask for its name and access when the cross-build module starts.
+- Rust, Clang, CMake, Ninja, LLVM/MLIR and DXC are not installed yet. Fedora 45 has LLVM and MLIR 23.1.8.
+- `docs/style-guide-original.png` is the user's own picture, renamed with their consent. It is binding for the website: take colors, shapes and states over exactly, add only what it does not show, and list the additions for them.
+- Measured in that picture, light / dark: background #FFFFFF / #101D30, surface #F0F5FA / #172942, text #172942 / #F1FBFF, muted text #415873 / #B3C9DE, action #205C97 / #9CD9FB with text #FFFFFF / #101D30, pointed at #174C80 / #C2E8FF (label underlined), pressed #123A63 / #79BDE9 with an inner line in the background color, focus ring 3 px #0E508D / #F1FBFF at 2 px distance, border #607D9A / #86A5C3, error #A3233A / #FFA9AE, success #00624D / #83E0C1, warning #814600 / #FFD18D. Selected page in the navigation: #DEEEFC with a 3 px bar in the action color, dark value missing. Code: keywords in the action color, strings in the success color. Controls 40 px high. Typefaces look like Segoe UI and Consolas, which are not on Linux and may not be shipped.
+- The reference GPU also drives the display, so the driver stops kernels after some seconds.
+
+## Open questions
+
+## Design review notes
+
+- At 2.6 show both previews and name the additions in `docs/style-guide.md` §12. Dark current page is #203F60. The board uses B.1 because native counter examples belong to H. Both local fallback fonts are installed here. Serve `docs/style-guide.html` over HTTP from the project root; render at 1280×946 and 400×1970. Run `work.py style` after changing token tables and before rendering. The board is not the site.
+- A fresh reader's 8 faults in the last corrections are worked in (specification-reviews.md). The user approved the design on 2026-12-23, with Q-1, Q-11 and Q-12 as proposed. A message of the user's assistant is no approval.
+- For the model of M19: the worker takes an operation from the queue before it calls the driver, and a removal then misses. Two operations on one device are needed to find an early release after a quarantine.
+
+## From 2026-12-23, after the design approval
+
+- The user set all approvals but step 5 to auto, and merges into `dev` too. Do not wait for them at plans, modules, decisions or merges into `dev`: take the recommended option, note it, go on. Anything that goes into `main` needs their own yes, also the setup commit that step 2.7 wants there.
+- So `dev` was made from `main` before the setup, and holds the design. Setup and modules are committed there. Nothing was pushed, and a push was not agreed to.
+- Who runs which section was already asked and answered (assignments.md): do not ask again in 2.7.
+- Name each Cargo package like its folder (`report`, `syntax`, ...): the layers in graph.md and `<crate>::<name>` in the case files use these names.

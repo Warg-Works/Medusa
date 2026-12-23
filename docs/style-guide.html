@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Medusa · Theme samples and Gradebook</title>
+<link rel="icon" href="../assets/favicon.ico">
+<style>
+  * { box-sizing:border-box }
+  body, h1, h2, p, figure, pre, ul { margin:0 }
+  body { font:var(--body); overflow-wrap:anywhere }
+  [data-theme] { color:var(--text); background:var(--background) }
+  h1 { font:var(--heading-l) }
+  h2 { font:var(--heading-s) }
+  img { width:var(--mark); height:var(--mark) }
+  .brand { display:flex; gap:var(--space-2); align-items:center; font:var(--heading-s); color:var(--text); text-decoration:none }
+  .samples, .states, .palette { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .sample { padding:var(--space-6) var(--space-7); font:var(--body-small) }
+  .sample .brand { font:var(--heading-m) }
+  .palette { grid-template-columns:repeat(3,1fr); margin-block:var(--space-5) calc(var(--space-5) + var(--space-1)) }
+  .palette span::before { content:""; display:block; height:var(--space-7); background:var(--swatch); margin-bottom:var(--space-1) }
+  .states { grid-template-columns:repeat(4,1fr); gap:var(--space-4); color:var(--muted) }
+  button, .button, .field {
+    display:inline-flex; align-items:center; justify-content:center; font:var(--label);
+    min-height:var(--control); min-width:var(--control); padding:var(--space-1) var(--space-3);
+    color:var(--text); background:var(--surface); border:var(--rule) solid var(--border);
+    border-radius:var(--radius-control)
+  }
+  button { cursor:pointer }
+  button:hover { text-decoration:underline; border-color:var(--hover) }
+  button:active { box-shadow:inset 0 0 0 var(--inset) var(--pressed) }
+  .button { display:flex; margin-top:var(--space-2) }
+  .primary { color:var(--on-action); background:var(--action); border-color:var(--action) }
+  .hover { background:var(--hover); border-color:var(--hover); text-decoration:underline }
+  .pressed { background:var(--pressed); border-color:var(--pressed); box-shadow:inset 0 0 0 var(--inset) var(--background) }
+  :focus-visible, .focused { outline:var(--indicator) solid var(--focus); outline-offset:var(--inset) }
+  .validation, .messages, .progress, .actions, .top, .top nav {
+    display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-4)
+  }
+  .validation { margin-block:var(--space-5) var(--space-4) }
+  .validation strong { display:flex; align-items:center; gap:var(--space-2); font:var(--label) }
+  .field { background:var(--background); border:var(--inset) solid var(--error); font:var(--body); min-height:calc(var(--control) + var(--inset)) }
+  .error { color:var(--error) }
+  .ok, .string { color:var(--success) }
+  .warning { color:var(--warning) }
+  .progress { gap:var(--space-2); flex:1 1 var(--rail); color:var(--muted) }
+  progress { appearance:none; flex:1; min-width:var(--space-7); width:0; height:var(--track); border:var(--rule) solid var(--border); background:var(--background) }
+  progress::-webkit-progress-bar { background:var(--background) }
+  progress::-webkit-progress-value { background:var(--action) }
+  progress::-moz-progress-bar { background:var(--action) }
+  a, .keyword { color:var(--action) }
+  a { text-underline-offset:var(--space-1); text-decoration-thickness:var(--rule) }
+  a:hover { color:var(--hover); text-decoration-thickness:var(--inset) }
+  a:active { color:var(--pressed) }
+  .page { --gutter:var(--space-7) }
+  .frame { width:min(var(--frame), 100% - 2 * var(--gutter)); margin-inline:auto }
+  header { background:var(--surface) }
+  .top { padding-block:var(--space-4); justify-content:space-between }
+  .top nav { gap:var(--space-5) }
+  .layout { display:grid; grid-template-columns:var(--rail) minmax(0,1fr); gap:var(--space-6); padding-block:var(--space-6) }
+  .rail h2 { margin:var(--space-2) 0 var(--space-4) }
+  ul { list-style:none; padding:0; display:grid; gap:var(--space-1) }
+  .rail a { display:flex; align-items:center; min-height:var(--control); padding-inline:var(--space-3) }
+  [aria-current] { background:var(--selected); border-inline-start:var(--indicator) solid var(--action); font:var(--label) }
+  .rail [aria-current] { padding-inline-start:calc(var(--space-3) - var(--indicator)); color:var(--text) }
+  .intro { max-width:72ch; margin-top:var(--space-2) }
+  .example { display:grid; grid-template-columns:minmax(0,1fr) var(--result); gap:var(--space-5); margin-top:var(--space-5) }
+  .source figcaption { color:var(--muted); font:var(--body-small); margin-bottom:var(--space-2) }
+  pre, code { font:var(--code); letter-spacing:var(--code-spacing); font-variant-ligatures:none }
+  pre { white-space:pre-wrap }
+  .continuation { display:inline-block; max-width:100%; padding-left:6ch; text-indent:-6ch; vertical-align:top }
+  .source pre { padding:var(--space-4); background:var(--surface); border-radius:var(--radius-panel) }
+  .actions { margin-top:var(--space-4); justify-content:space-between }
+  .actions a { display:inline-flex; align-items:center; min-height:var(--target-min) }
+  [role=status] { font:var(--body-small) }
+  .output { border:var(--rule) solid var(--border); border-radius:var(--radius-panel) }
+  .output figcaption {
+    display:flex; align-items:center; min-height:var(--control); padding-inline:var(--space-4);
+    background:var(--surface); font:var(--label);
+    border-radius:var(--radius-panel) var(--radius-panel) 0 0
+  }
+  .output pre { padding:var(--space-5) }
+  .skip:not(:focus), .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+  .skip:focus { display:inline-block; margin:var(--space-2) }
+  .stacked .page { --gutter:var(--space-5) }
+  .stacked .example { grid-template-columns:minmax(0,1fr) }
+  .stacked .samples { grid-template-columns:1fr }
+  .compact .page { --gutter:var(--space-4) }
+  .compact .sample { padding:var(--space-5) var(--space-4) }
+  .compact .states { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .compact .top nav { flex-basis:100%; justify-content:space-between; gap:var(--space-2) }
+  .compact .layout { grid-template-columns:minmax(0,1fr); gap:var(--space-5); padding-block:var(--space-4) }
+  .compact ul { display:flex; flex-wrap:wrap }
+  .compact .rail h2 { margin:0 0 var(--space-2) }
+  @media (any-pointer:coarse) {
+    button, .rail a, .top a, .actions a { min-height:var(--target-touch); display:flex; align-items:center }
+  }
+  @media (forced-colors:active) {
+    [aria-current] { border-color:Highlight }
+    button:active { outline:var(--inset) solid ButtonText; outline-offset:calc(-1 * var(--space-1)) }
+  }
+</style>
+<body>
+<template id="sample">
+  <section class="sample">
+    <h2 class="brand"><img alt=""><span></span></h2>
+    <div class="palette"></div>
+    <div class="states">
+      <div>Default<span class="button primary">Start</span></div>
+      <div>Hover<span class="button primary hover">Start</span></div>
+      <div>Pressed<span class="button primary pressed">Start</span></div>
+      <div>Focused<span class="button focused">Stop</span></div>
+    </div>
+    <div class="validation">
+      <strong>Epochs <span class="field">0</span></strong>
+      <span class="error">Error: Enter a whole number greater than zero.</span>
+    </div>
+    <div class="messages">
+      <span class="ok">✓ Saved</span><span class="warning">Warning: Low memory</span>
+      <label class="progress">Epoch 6 of 10 <progress value="6" max="10"></progress></label>
+    </div>
+  </section>
+</template>
+<div class="samples" role="group" aria-label="Theme and control samples"></div>
+<div class="page" data-theme="light">
+  <a class="skip" href="#article">Skip to content</a>
+  <header>
+    <div class="top frame">
+      <a class="brand" href="specification.md"><img alt="" src="../assets/Medusa-M.svg">Medusa</a>
+      <nav aria-label="Main">
+        <a href="specification.md#install-and-learn">Guide</a>
+        <a href="specification.md#12-exact-contracts">Reference</a>
+        <a href="specification/programs.md">Examples</a>
+      </nav>
+      <button id="theme">Dark theme</button><span class="sr" role="status" id="theme-status"></span>
+    </div>
+  </header>
+  <div class="frame layout">
+    <nav class="rail" aria-labelledby="section">
+      <h2 id="section">First steps</h2>
+      <ul>
+        <li><a href="specification.md#install-and-learn">Install Medusa</a></li>
+        <li><a href="#article" aria-current="page">Gradebook</a></li>
+        <li><a href="specification/types.md#22-refinements">Refinements</a></li>
+        <li><a href="specification/contracts.md#diagnostics">Diagnostics</a></li>
+        <li><a href="specification/tools.md#112-command-contract">Commands</a></li>
+      </ul>
+    </nav>
+    <main id="article" tabindex="-1">
+      <h1>Calculate an average</h1>
+      <p class="intro">Stacy starts with no grades. Add <strong>84</strong> and <strong>96</strong>, then print her report again. The second report shows the average.</p>
+      <div class="example">
+        <figure class="source">
+          <figcaption>Excerpt from <code>b1.med</code></figcaption>
+          <pre><code id="excerpt"><span class="keyword">fn</span> main():
+<span class="continuation">    book = Gradebook(Student(id=7, name=<span class="string">"Stacy"</span>, grades=[]))</span>
+    book.report()
+    book.add(Grade(84.0))
+    book.add(Grade(96.0))
+    book.report()</code></pre>
+          <div class="actions">
+            <a href="specification/programs.md#b1-gradebook">Read the complete program</a>
+            <button id="copy" aria-label="Copy excerpt from b1.med">Copy</button>
+          </div>
+          <p id="feedback" role="status"></p>
+        </figure>
+        <figure class="output">
+          <figcaption>Expected output</figcaption>
+          <pre>Stacy: no grades
+Stacy: 90.00</pre>
+        </figure>
+      </div>
+    </main>
+  </div>
+</div>
+<script type="module">
+  // This review board is served over HTTP. Both samples use the same generated tokens.
+  const {color, text, size} = await (await fetch("style-guide.tokens.json")).json();
+  const root = document.documentElement;
+  const find = selector => document.querySelector(selector);
+  const logo = theme => `../assets/Medusa-M${theme === "dark" ? "-dark" : ""}.svg`;
+  const label = theme => theme === "dark" ? "Dark theme" : "Light theme";
+  const base = text.body.$value.fontSize.value;
+  root.style.setProperty("--code-spacing", `${text.code.$value.letterSpacing.value/base}rem`);
+  for (const [name, token] of Object.entries(size)) {
+    if (token.$value) root.style.setProperty(`--${name}`, `${token.$value.value}px`);
+  }
+  for (const [name, token] of Object.entries(text)) {
+    if (!token.$value) continue;
+    const {fontWeight, fontSize, fontFamily, lineHeight} = token.$value;
+    root.style.setProperty(`--${name}`, `${fontWeight} ${fontSize.value/base}rem/${lineHeight} ${fontFamily.join(",")}`);
+  }
+  for (const theme of ["light", "dark"]) {
+    const sample = find("#sample").content.firstElementChild.cloneNode(true);
+    sample.dataset.theme = theme;
+    sample.querySelector("img").src = logo(theme);
+    sample.querySelector("h2 span").textContent = label(theme);
+    const rule = document.styleSheets[0];
+    const values = Object.entries(color[theme]).filter(([,token]) => token.$value);
+    rule.insertRule(`[data-theme="${theme}"]{${values.map(([key,token]) => `--${key}:${token.$value.hex}`).join(";")}}`);
+    for (const key of ["fold-left","fold-right","fold-center"]) {
+      const swatch = document.createElement("span");
+      swatch.style.setProperty("--swatch", `var(--${key})`);
+      swatch.textContent = color[theme][key].$value.hex.toUpperCase();
+      sample.querySelector(".palette").append(swatch);
+    }
+    find(".samples").append(sample);
+  }
+  for (const [state, token] of [["stacked","split"],["compact","compact"]]) {
+    const media = matchMedia(`(width < ${size[token].$value.value/base}em)`);
+    const update = () => {
+      root.classList.toggle(state, media.matches);
+      if (state === "compact") {
+        const nav = find(".top nav");
+        find(".top").insertBefore(nav, media.matches ? null : find("#theme"));
+      }
+    };
+    media.addEventListener("change", update);
+    update();
+  }
+  // Show the other theme in the narrow review picture, independently of the OS.
+  function show(theme) {
+    document.body.style.backgroundColor = color[theme].background.$value.hex;
+    find(".page").dataset.theme = theme;
+    find(".top img").src = logo(theme);
+    find("#theme").textContent = label(theme === "light" ? "dark" : "light");
+  }
+  show(root.classList.contains("compact") ? "dark" : "light");
+  find("#theme").onclick = () => {
+    show(find(".page").dataset.theme === "light" ? "dark" : "light");
+    find("#theme-status").textContent = label(find(".page").dataset.theme) + " enabled";
+  };
+  find("#copy").onclick = async () => {
+    const feedback = find("#feedback");
+    try {
+      await navigator.clipboard.writeText(find("#excerpt").textContent);
+      feedback.className = "ok";
+      feedback.textContent = "Copied excerpt";
+    } catch {
+      feedback.className = "error";
+      feedback.textContent = "Copy failed. Select the code and use your browser’s Copy command.";
+    }
+  };
+</script>
+</body>
+</html>

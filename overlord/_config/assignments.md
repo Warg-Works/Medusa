@@ -1,0 +1,47 @@
+# Assignments
+
+Who does each role, with which model, and who approves each section. Edit any time, or run `work.py assign --owner "builder=codex gpt-5 high" --approval 3.7=auto`. `--owner preset=standard` sets every role to the models that the user chose; also `max` and `low`, each with `-claude` or `-chatgpt` for one provider.
+
+- **Harness:** one word, such as `claude-code`, `codex` or `opencode`. `any` is whichever is running. They take turns and never run at once. When the next section is not yours, follow [Handoff](../agent.md#handoff).
+- **Model:** optional, and may end with an effort: `gpt-5 high`, or only `high`. Blank is what the harness uses by itself.
+- **Session:** a role that continues keeps its session; `new` starts a fresh session or sub-agent with only the step brief.
+- **Approval:** `user` waits for the user, `auto` goes on without them. `risky` waits only for modules whose plan names something risky (stored data, security, the network, money, deleting, a public interface), for 3-plan, 3.4-decide and 3.7: `work.py assign --approval 3.7=risky`. Only the user decides this. Sections whose tests decide are always `auto`.
+
+| Role | Steps | Harness | Model | Session |
+|---|---|---|---|---|
+| `planner` | 1, 2.1–2.4, 2.6, 3.1–3.3, 3.4 tests, 5 | opencode | claude-agent/opus high | continues; new at each milestone |
+| `designer` | 2.5, 3.2 | opencode | openai/gpt-6.3-astra high | new for each job |
+| `builder` | 2.7, 3.4 code and decide, 3.5, 3.6 test, 3.7, 3.8 | opencode | openai/gpt-6.2-sol xhigh | one for each module |
+| `writer` | 3.6 docs, 5.1 README, changelog, release notes and handoff | opencode | claude-agent/sonnet medium | continues; new at each milestone |
+| `fixer` | 3.4 fix after the builder's tries, 4.2 | opencode | claude-agent/opus high | new for each job |
+| `hunter` | 3.6 hunt, 4.1 | opencode | openai/gpt-6.2-sol max | new for each job |
+| `reviewer` | 3.4 disputes, 3.6 review, 4.3 | opencode | claude-agent/opus high | new for each job |
+
+A section follows its role while its row says `any` and no model; a harness or model there is for that section alone.
+
+| Key | Section | Harness | Model | Approval |
+|---|---|---|---|---|
+| `1` | 1 Requirements | any | | auto |
+| `2-arch` | 2.1–2.4 Architecture and interfaces | any | | auto |
+| `2.5` | 2.5 Style guide: colors, type, shared parts | any | | auto |
+| `2.6` | 2.6 Roadmap, and the whole design | any | | auto |
+| `2.7` | 2.7 Set up the project | any | | auto |
+| `3-plan` | 3.1–3.3 Plan the module | any | | auto |
+| `3-ui` | 3.2 UX and UI of the module | any | | auto |
+| `3.4-test` | 3.4 Write the test | any | | auto |
+| `3.4-code` | 3.4 Write the code | any | | auto |
+| `3.4-decide` | 3.4 Compare and decide | any | | auto |
+| `3.4-fix` | 3.4 Fix after the builder's tries | any | | auto |
+| `3.4-dispute` | 3.4 Decide whether a test is wrong | any | | auto |
+| `3.5` | 3.5 Test the feature | any | | auto |
+| `3.6-hunt` | 3.6 Hunt for bugs | any | | auto |
+| `3.6-docs` | 3.6 Write the documentation | any | | auto |
+| `3.6-test` | 3.6 Test the module | any | | auto |
+| `3.6-review` | 3.6 Review with fresh eyes | any | | auto |
+| `3.7` | 3.7 Finished module | any | | auto |
+| `3-tidy` | 3.8 Tidy up the milestone | any | | auto |
+| `4.1` | 4.1 Test the whole project | any | | auto |
+| `4.2` | 4.2 Repair what fails | any | | auto |
+| `4.3` | 4.3 Check the requirements | any | | auto |
+| `5-docs` | 5.1 README, changelog, release notes and handoff | any | | auto |
+| `5` | 5 Release and handoff | any | | user |

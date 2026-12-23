@@ -1,0 +1,15 @@
+Medusa | Fold
+
+Fold is the primary mark for the Medusa programming language.
+The curled husky remains the project mascot.
+
+Medusa-M.svg        Light backgrounds
+Medusa-M-dark.svg   Dark backgrounds
+Medusa-M-mono.svg   Single-color printing and engraving
+
+The PNG exports have transparent backgrounds. The favicon contains
+16, 32, 48, 64, 128 and 256 pixel icons.
+
+The light version uses midnight navy #172942, steel blue #507FB5
+and ice blue #9CD9FB. Preserve the proportions and clear space
+in the SVG when scaling the mark.

@@ -1,0 +1,155 @@
+# Ownership and memory (3)
+
+Part of the [Medusa specification](../specification.md). Clause numbers are fixed.
+
+### 3. Ownership and memory
+
+Requirements · FR-6 · FR-7 · FR-8 · FR-11 · FR-12 · FR-13 · FR-36
+
+#### 3.1 Assignment
+
+The source type determines assignment. Later uses cannot change it.
+
+| Source | Effect |
+|---|---|
+| Scalar, read reference, copyable aggregate | Copy the value. A copied reference retains the same loan. |
+| Strong or weak shared handle | Retain one handle of the same kind (3.7). |
+| Other values, including owning strings, lists, tensors and exclusive references | Move the value. Reject use of the source until reinitialized. |
+
+A refinement follows its base. A copyable aggregate requires proof that all fields are copyable and no custom cleanup runs. `move` explicitly transfers ownership. `.copy()` requests independent contents when supported. The compiler cannot resolve access conflicts by inserting copies, allocations, reference counting, locks or synchronization.
+
+```medusa
+weights = tensor.zeros[f32]((64, 10))
+backup = weights          # Moves weights
+snapshot = backup.copy()  # Independent storage
+```
+
+#### 3.2 Function parameter access contracts
+
+Check every access contract against all reachable uses of the parameter.
+
+| Parameter | Caller obligation |
+|---|---|
+| `read x: T` | Lend shared read access. |
+| `write x: T` | Lend exclusive access. Writes affect the caller's value. |
+| `copy x: T` | Supply a copyable value. Changes to the local copy stay local. |
+| `owned x: T` | Supply a value by assignment (3.1). A move transfers ownership. |
+
+Never infer `write` for a parameter. Reject a body that modifies an unannotated parameter. Suggest `write` to change the caller's value, `copy` to change a local copy or `owned` to take the value over. For other unannotated parameters, infer `owned` if the body stores or returns the owner (3.1), `copy` for copyable inputs and `read` otherwise.
+
+On a `public` declaration, an unannotated parameter is `copy` for a known copyable type and `read` otherwise. Mark `owned` explicitly. An internal declaration counts as `public` here and in OOP.6 if a public import, delegate or trait implementation exports it. Changing a body can then never change exported access.
+
+Bodyless trait methods use the same defaults as `public` declarations. An implementation takes its access from the trait (OOP.11), or the least access if it serves several traits. Container arithmetic reads operands. Compound assignment writes its destination. Element insertion follows 3.1.
+
+At an owning call, mark an existing move-only argument or receiver explicitly, as in `consume(move data)` or `(move model).into_weights()`. Fresh temporaries require no marker. Borrowing at calls is implicit. Reject conflicting accesses among arguments, the receiver and live loans. Protect each loan through its last use (3.4).
+
+Infer lifetimes, effects and suspension across calls, recursion, captures and escaping references. At opaque boundaries apply the contracts in 3.2.1. Elsewhere require one where no unique safe inference exists. Export access, field effects, lifetime relationships, suspension, target constraints and errors with public signatures (11.4). Callers use these contracts even when bodies are available.
+
+##### 3.2.1 Explicit contracts
+
+A signature may end with several `where` lines. A body must satisfy all of them. A bodyless trait method, foreign declaration or callable type has no body to check, so callers assume the last column for any contract it omits.
+
+| Clause | Contract | Default without a body |
+|---|---|---|
+| `where return borrows a, self.items` | The result borrows only from the listed paths. `borrows none` lists no path. | A result type that holds a reference or view may borrow from the receiver or callable and from every reference argument. Any other result, including a generic or associated type, borrows nothing new. |
+| `where self borrows item` | The named place may keep a loan of the argument. | No argument loan outlives the call. |
+| `where effects none` or `where effects io, device` | The call has at most the listed effects. | It may have any effect. |
+
+Effects are `io` for files, network, console and processes, `clock`, `interior` for writes through `cell`, `sync` for locks, channels and atomics, `device` for launches and transfers, and `foreign` for calls outside Medusa. In parallel loops, `io`, `interior` and `foreign` count as order-dependent (5.2). Reject an implementation or callable that exceeds the contract it is used for.
+
+Callable types carry no `where` lines. Add a bound instead, as in `(fn(T) -> U) + Pure`. `Pure` allows no effects. `Deterministic` accepts only functions in that mode (1.2.7). A parallel loop can call a value whose type names both `Pure` and `Sync` (5.2).
+
+#### 3.3 Borrowing
+
+A loan grants temporary access to storage. `borrow` infers access from use. `borrow read` yields `ref[T]` and forbids upgrades. `borrow write` yields `ref[write T]` and requires exclusivity. Reads may overlap. A reborrow suspends conflicting parent permissions over its region and cannot outlive its parent. A reference never implicitly yields ownership of its referent.
+
+```medusa
+reader = borrow read data
+inspect(reader)
+writer = borrow write data
+normalize(writer)
+view = borrow model.weights
+```
+
+Member access, indexing and calls reach through a reference. Write `r[]` for the whole referent. Reading `r[]` copies a copyable value. Assigning to `r[]` requires `ref[write T]`. Assigning to plain `r` instead rebinds the reference under 1.6.
+
+```medusa
+count = 1
+writer = borrow write count
+writer[] += 4
+print(count)              # Prints 5
+```
+
+#### 3.4 Lifetime inference
+
+Track each loan through its last possible use on each path, including destructor reads, suspended tasks and submitted work (5.3). At joins, take the union of live loans. Iterate loops to a fixed point. Preserve every possible origin through reborrows and returns.
+
+```medusa
+fn prefix(values: list[f32], count: int) -> slice[f32]
+where return borrows values:
+    return values[0 to count]
+```
+
+Infer return relationships when possible. An explicit `where return borrows a, b` protects both sources and must cover all reachable origins. Reject a reference that could outlive any source, including a local or temporary.
+
+#### 3.5 Disjoint access
+
+Prove independence by distinct allocations, disjoint fields or nonoverlapping physical regions. Include offsets, extents, strides and element widths (2.6). Unknown overlap conflicts with exclusive access. Distinct handles or indices alone do not establish disjointness.
+
+```medusa
+left, right = split_at_mut(data, pivot)?
+parallel:
+    normalize(left)
+    normalize(right)
+```
+
+`split_at_mut` returns two exclusive views in a result. `try_borrow_regions` accepts multiple regions. Both return `BorrowError` for invalid bounds, conflicting access or inconclusive checks. A `checked borrow:` block instead traps on failure. It checks its initial contiguous borrow declarations together. Evaluate bounds once, verify all requests against each other and live loans, then grant all or none. Keep storage stable while borrowed. A static proof permits check elimination.
+
+#### 3.6 Partial moves
+
+Track initialization per field (2.11). After `weights = move model.weights`, disjoint fields remain usable. Restore missing fields before whole-value use. A method may use the remainder only if its field contract proves independence. An opaque method needs the entire value.
+
+Reject partial moves that bypass custom destruction, move pinned data or break coupled invariants. A consuming decomposition must discharge every ownership obligation. Extract indexed elements through removal or replacement.
+
+#### 3.7 Shared ownership
+
+`shared expression` initializes a new payload by assignment. `owner.share()` retains a strong handle. `weak owner` retains only the control block. `observer.upgrade()` acquires a strong handle or returns `None`. Cross-thread upgrades must be atomic with respect to the last strong release.
+
+Once the strong count reaches zero, upgrades fail permanently. Destroy the payload exactly once after outstanding accesses complete. Reclaim the control block only after destruction and the last weak release. Strong cycles require explicit teardown or weak back edges.
+
+`shared[T, mode=auto]` selects local counting only with proven thread confinement. Otherwise use atomic counting. Explicit `local` forbids thread transfer. `atomic` protects the counts. Sharing the payload across threads still requires 5.2. Handle layout is opaque. Shared ownership alone grants no write access.
+
+#### 3.8 Rebinding, captures and invariants
+
+Reject replacement that invalidates a loan, captured reference, pinned address or pending device access. A type transition creates a new binding version (1.2.1). Raw pointers retain their original provenance even if the new value occupies the same address. Converting a refinement to its base cannot weaken a fixed storage contract.
+
+```medusa
+num: int = 7
+old = borrow read num
+num = f32(num)            # Rejected because old remains live
+print(old)
+```
+
+#### 3.9 Interior mutation and synchronization
+
+A read loan may modify state only through explicit interior-mutation APIs. `cell[T]` checks single-thread borrows and returns `BorrowError` on conflict. `mutex[T]` and `rwlock[T]` issue guards limited to the protected storage's lifetime. A blocking guard cannot span suspension. `atomic[T]` follows 5.4. Export interior writes as effects even on read receivers. Constant restrictions (1.2) still apply.
+
+#### 3.10 Storage, allocation and pinning
+
+Physical placement must preserve lifetime and observable identity. `box(value)` creates a unique heap owner under 3.2. Check allocation size, power-of-two alignment and matching deallocation. Zero bytes grant no access. The allocator must outlive its allocations. Ordinary allocation failure traps. `try_alloc` and `try_reserve` return an error and preserve existing storage.
+
+Reset an arena only after all dependent views, tasks and device uses end. Drop resources in reverse registration order. `pin(move owner)` fixes the payload address until destruction. The handle may move. Reject payload moves, relocation and unpinned mutable access to address-dependent values. Pinning alone does not lock physical pages for DMA.
+
+#### 3.11 Representation, pointers and unsafe operations
+
+Native layouts are build-specific. `@repr(C)` uses the target C ABI. `@repr(transparent)` preserves one nonzero-sized payload's layout and alignment. `@align(N)` requires a supported power of two. Reject incompatible attributes. Use unaligned operations for misaligned packed fields. Never form an aligned reference to one.
+
+Reject dereferencing a null or one-past `ptr[T]`. Pointer arithmetic must stay within the originating allocation or one past it. Integer conversion alone grants no provenance.
+
+Use `unsafe:` for raw dereferences (`p[]`), unchecked initialization, raw slice construction, manual deallocation and calls to foreign or `unsafe fn` declarations. Check provenance, lifetime, bounds, alignment, permissions, address space and validity before access. Require initialization before reads. Unsafe functions document caller obligations and still mark unsafe regions. Safe wrappers must discharge all obligations. Violating an unsafe precondition voids language guarantees.
+
+#### 3.12 Destruction and outstanding work
+
+On scope exit, return, propagation, loop exit or cooperative cancellation, drop live locals and run `defer` actions in reverse initialization or registration order. Skip moved and uninitialized places. Drop fields in reverse declaration order after custom cleanup (OOP.4), and array elements in reverse index order. Validate a replacement before dropping the previous value. Reject lifetime conflicts instead of reordering observable cleanup.
+
+`drop(value)` consumes its argument without a separate `move` marker. `with resource as handle:` binds the resource until scope exit. Neither may invalidate live loans. Destructors cannot suspend, propagate errors or wait for device completion. Use `async with` or `await handle.close()` for fallible asynchronous cleanup (4.3). Reclaim storage used by submitted work only after finalization under 5.3. Aborting traps provide no cleanup guarantee.

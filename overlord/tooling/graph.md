@@ -18,7 +18,19 @@ What moves through the system.
 
 ```mermaid
 flowchart LR
-    pending["Project architecture pending"]
+    author(["Author"]) -->|".med files, Medusa.toml"| cli["cli"]
+    editor["VS Code extension"] <-->|"Text, messages"| lsp["lsp"]
+    cli -->|Source text| syntax["syntax"]
+    lsp -->|Changed text| syntax
+    syntax -->|Lossless trees| check["check"]
+    std[("std, written in Medusa")] -->|Checked library| check
+    check -->|"Flow IR, conditions"| plan["plan"]
+    check -->|"Flow IR, one property"| prove["prove, with eval"]
+    plan -->|"MLIR text, expected contract"| backend["backend"]
+    backend <-->|"C ABI in a child process: module, object or PTX with metadata"| native["native, C++ and LLVM"]
+    runtime["runtime"] -->|Static library| backend
+    backend -->|Validated and linked| program[("target/: program, kernels")]
+    program -->|"Copies and launches, through the linked runtime"| driver["NVIDIA driver"]
 ```
 
 ## Layers
@@ -27,10 +39,13 @@ From what the user sees down to the shared basics. A component uses only its own
 
 <!-- Group the components in this order, with their exact names. Mark approved designs without code as planned. -->
 
-<!-- Example:
-- **Tools**: editor, exporter (planned)
-- **World**: simulation, economy
--->
+- **Around the toolchain**: site (planned), vscode (planned)
+- **Tools**: conformance (planned), cli (planned), lsp (planned)
+- **Build**: backend (planned), plan (planned)
+- **Properties**: prove (planned), eval (planned)
+- **Front end**: check (planned), syntax (planned)
+- **Reports**: report (planned)
+- **Native code**: native (planned), runtime (planned)
 
 ## Allowed exceptions
 
@@ -46,6 +61,27 @@ What the component map does not show.
 
 | Part | Responsibility | Workspace path | Status |
 | --- | --- | --- | --- |
+| report | Spans, diagnostics, codes, text and JSON output | `crates/report` | Planned |
+| syntax | Lexer, lossless tree with recovery, formatter | `crates/syntax` | Planned |
+| check | Names, types, shapes, flow IR, ownership, facts, checked interfaces | `crates/check` | Planned |
+| eval | Evaluator over the flow IR, reference for the differential tests | `crates/eval` | Planned |
+| prove | Checks one requested property | `crates/prove` | Planned |
+| plan | Specialization, plans, guards, writes the MLIR text | `crates/plan` | Planned |
+| native | C++ library with MLIR and LLVM behind the C ABI | `native` | Planned |
+| backend | Calls the native library in a child process, compares with the plan, links | `crates/backend` | Planned |
+| runtime | Tasks, memory, device queue and drivers, linked into programs | `crates/runtime` | Planned |
+| lsp | Language server | `crates/lsp` | Planned |
+| cli | The program `medusa` | `crates/cli` | Planned |
+| conformance | Runs the cases, keeps the evidence | `crates/conformance` | Planned |
+| vscode | The VS Code extension, starts `medusa lsp` | `editors/vscode` | Planned |
+| site | The documentation website | `site` | Planned |
+| Standard library | Written in Medusa, not read by the map | `std` | Planned |
+| Cases | Acceptance cases as files | `cases` | Planned |
+| Grammar | Coloring rules for extension and website | `grammar` | Planned |
+| Packaging | Archive and sysroot | `packaging` | Planned |
+| Development commands | `tools/dev.py`, sets the output folder of D-12 | `tools` | Planned |
+| NVIDIA driver | External, `libcuda.so.1`, loaded by the runtime | – | External |
+| LLVM and MLIR 23.1, lld | External, from Fedora 45 | – | External |
 
 <!-- overlord:map -->
 <!-- /overlord:map -->
