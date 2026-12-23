@@ -75,7 +75,9 @@ impl Installation {
     pub fn new() -> Self {
         let folder = Folder::new();
         fs::create_dir(folder.path().join("bin")).unwrap();
-        fs::copy(medusa(), folder.path().join("bin/medusa")).unwrap();
+        // Not a copy: a program started by another test meanwhile would hold the
+        // file open for writing, and Linux refuses to run it then (ETXTBSY).
+        fs::hard_link(medusa(), folder.path().join("bin/medusa")).unwrap();
         link_files(&lib(), &folder.path().join("lib"));
         Self { folder }
     }

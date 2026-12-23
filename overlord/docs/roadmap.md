@@ -45,7 +45,7 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
   - [x] M1.3.1 T The runtime writes output, and a trap names check, values and place | test: crates/runtime/tests/runtime.rs | red: 79dc0fa9f236 | green: d36409d878d5
   - [x] M1.3.2 T medusa build makes a working program in both profiles | test: crates/cli/tests/build.rs | red: fce0174f2f97 | green: aa0def9b0ea5
   - [x] M1.3.3 T medusa run passes on the exit status and reports a signal | test: crates/cli/tests/run.rs | red: 1c0bcddad4a8 | green: 17a58d157e75
-  - [ ] M1.3.4 T A wrong command line and a missing part of the installation are named | test: crates/cli/tests/refusals.rs
+  - [ ] M1.3.4 T A wrong command line and a missing part of the installation are named | test: crates/cli/tests/refusals.rs | retest: 8bf278c795c4769328f3932f4a297e01d81ced455af6cda710c8785dc7c3f7e8
 - [ ] M1.4 F A faulty native library is caught
   - [ ] M1.4.1 T A library of another version is refused | test: crates/cli/tests/abi01.rs
   - [ ] M1.4.2 T A dropped guard and a detached access are refused | test: crates/cli/tests/abi02.rs
