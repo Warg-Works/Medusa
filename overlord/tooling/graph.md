@@ -63,7 +63,7 @@ What the component map does not show.
 | Part | Responsibility | Workspace path | Status |
 | --- | --- | --- | --- |
 | report | Spans, diagnostics, codes, text and JSON output | `crates/report` | Diagnostics with optional spans |
-| syntax | Lexer, lossless tree with recovery, formatter | `crates/syntax` | Source decoding and first lossless syntax nodes |
+| syntax | Lexer, lossless tree with recovery, formatter | `crates/syntax` | Lossless parsing and source diagnostics; formatter pending |
 | check | Names, types, shapes, flow IR, ownership, facts, checked interfaces | `crates/check` | Planned |
 | eval | Evaluator over the flow IR, reference for the differential tests | `crates/eval` | Planned |
 | prove | Checks one requested property | `crates/prove` | Planned |

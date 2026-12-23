@@ -172,3 +172,9 @@ What the next session needs and no other record says. Keep it under a page: dele
 - Both tests were wrong in one row and are changed (`overlord/docs/reviews/M2.md`): only a function can be named `to`, and only member access can use that name. A field `to` is M1017 at the word. `step = to` and `to = 1` are M1012 at the word, like every reserved word where an expression is expected. Section 1.1 and the M1017 row in `M2.md` say so. The second dispute was found and decided by the same reviewer, who wrote neither test nor code.
 - New reds, real ones now: `4bdff3903ad7` (declarations, 11 of 11) and `508a0a88164d` (statements, 10 of 10). No implementation has run against the changed rows. No code of M2.2.5 exists. Nothing was pushed.
 - `Parser::name` in `crates/syntax/src/parse.rs` takes every word as a name, so M1017 does not exist yet. `fn to(...)` has to keep working, and `delegate d to e` uses `to` as a separator.
+
+## M2.2, parser feature gated
+
+- Finished and committed M2.2.5–M2.2.8. The feature check `635d5bec28ab` passed all 79 syntax tests, including every specification sample and 20,000 deterministic malformed inputs. Affected report, backend and CLI regressions passed (`030a85ae6803`); syntax library Clippy and the four style-board accessibility states also passed. No tests changed in this build. Nothing was pushed.
+- Declarations, statements, expressions and patterns now live in separate parser modules. Statement assignment checks inspect the pending lossless nodes rather than reparse the target text. Recoverable headers keep their suites, balanced lists synchronize at their mate, and over-deep or unrecognized blocks resynchronize at dedent.
+- The examples of M1019 and M8004 in `crates/report/codes.toml` are for M2.4: emit `Source is not formatted` with formatting help, and `Cannot read source file "main.med"` with the typed path.
