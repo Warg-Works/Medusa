@@ -60,7 +60,7 @@ Lexer, tree that keeps everything, recovery after errors, `medusa fmt`, messages
 
 Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/specification/cases.md#syn02), [SYN06](../../docs/specification/cases.md#syn06), [SYN10](../../docs/specification/cases.md#syn10), [SYN11](../../docs/specification/cases.md#syn11)
 
-- [ ] M2.1 F A message points at its place in the source
+- [x] M2.1 F A message points at its place in the source | gate: 3ba9877626f9
   - [x] M2.1.1 T A message with a place is written as text and as JSON | test: crates/report/tests/placed.rs | red: 44f11815dd5e | green: ed19024b4d4f
   - [x] M2.1.2 T Messages come in one order, at most 100 of a kind, and the summary counts all | test: crates/report/tests/order.rs | red: deec4e5bb712 | green: 4ed2c43a4b92
 - [ ] M2.2 F Source text becomes a tree that keeps every byte
