@@ -261,3 +261,12 @@ What the next session needs and no other record says. Keep it under a page: dele
 ## Missed so far
 
 - In an index that can also take type arguments, keyword-as-name tests covered bare references and infix operands but omitted invocation postfixes. Compare the call outline against real access modifiers, not just exit status or spelling.
+
+## M2.8, repair of the second hunt planned, test written
+
+- One task, M2.8.1, red `ed0c29790680`: six of its seven tests fail for the defect, and `write T` without parentheses already passes. No product code changed.
+- Decided on auto: `write (` in an index is always the call in the tree, and its parentheses also hold types. A text such as `a[write (b)]` has both meanings, so M3 decides, as it already does for `a[b]`. The other choice, a type first, needs the parser to try and go back, and gives `a[write(b).c]` the wrong tree. Appendix A and `M2.md` say so. The outline of `G[write (T)]` changes from `Parameter` to the call, and so does its layout, to `G[write(T)]`.
+- Before planning, 61 forms of an expression with 26 contextual words in 34 places were compared with the same text under an ordinary name. Only this defect was left, and `on is b` as a statement (Backlog). The next hunt need not repeat that.
+- A small fix in a scratch copy, since removed, passed the new test and all other tests of `syntax`: drop the `(` from the condition for the access in `item`, and give the parentheses directly after such a `write` a mode of their own that accepts types.
+- `tools/dev.py lint` failed on a line wrap in `declarations.rs`. It is corrected, no assertion changed, and lint with Clippy passes for the whole workspace. Run lint before each gate: a wrong format stops it before Clippy.
+- The Backlog row about `write fn` in an index is gone, because `write_call.rs` asserts it. Documentation, the third hunt, the module check and the review of M2 are open. Nothing was pushed.

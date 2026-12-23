@@ -187,8 +187,8 @@ fn records_components_and_traits() {
 #[test]
 fn a_contextual_word_can_name_a_field() {
     let words = [
-        "read", "write", "owned", "step", "type", "include", "rename", "static", "target", "public",
-        "effects", "override", "on", "grid",
+        "read", "write", "owned", "step", "type", "include", "rename", "static", "target",
+        "public", "effects", "override", "on", "grid",
     ];
     for word in words {
         assert_eq!(

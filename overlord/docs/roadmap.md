@@ -88,6 +88,8 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.7.1 T The target policy of main is read the same on one line and on several | test: crates/syntax/tests/policy.rs | red: 49fbf842c42b | green: c99b51bfed8e
   - [x] M2.7.2 T Access words and copy are names where nothing follows that they describe | test: crates/syntax/tests/binders.rs | red: 0c33f8b03902 | green: 9debb3df806a
   - [x] M2.7.3 T check accepts what fmt writes, also where a bracket takes no last comma | test: crates/cli/tests/round_trip.rs | red: 4f969e7cea47 | green: 0fd85a79d4d4
+- [ ] M2.8 F Fix: What the second hunt found in check and fmt
+  - [ ] M2.8.1 T An index can call write, and a type in parentheses stays readable | test: crates/syntax/tests/write_call.rs
 
 ### [ ] M3 Names and types | depends: M2 | covers: FR-3, FR-4, FR-54, NFR-2
 
@@ -287,9 +289,9 @@ Build on Windows as on Linux, and everything in the specification is done and ch
 - (M2) `crates/conformance/src/observe.rs:29` — mutation that ignores trailing whitespace survived; add expected `"ready"` vs actual `"ready\n"`. The unmutated runner rejects this exact mismatch.
 - (M2) `crates/syntax/src/format/wrap.rs:60` — mutation permitting a break inside `is not` survived; long-input wrapping coverage does not assert that the two words stay together.
 - (M2) `crates/cli/src/source_file/replace.rs:30–36` — the identity check and atomic rename are separate; do not claim they guarantee an editor's intervening write is preserved. Defensive code inspection only; no race was exercised.
-- (M2) `crates/syntax/src/parse/statement.rs`, path after `on` — `on gpu[0,]:` is accepted though `path_index` in Appendix A has no comma. Require M1012 at the comma.
+- (M2) `crates/syntax/src/parse/statement.rs`, path after `on` — `on gpu[0,]:` is accepted though `path_index` in Appendix A has no comma. Require M1012 at the comma. `on gpu[write T]:` and other types are accepted there too.
 - (M2) `crates/syntax/src/parse/declaration.rs`, contract — `where effects borrows a.b` is rejected at `a`, though a parameter can be named `effects`.
 - (M2) `crates/syntax/src/parse/declaration.rs`, associated type — `type A: extern` in a trait is rejected, though `extern` is a contextual word and can name a type.
 - (M2) `crates/syntax/src/parse/statement.rs`, assignment — `(a, b=c) = d` is rejected at `=`, though `target` in Appendix A allows a named target without a path. Decide first whether the grammar should require the path.
-- (M2) `crates/syntax/src/parse/expression.rs:386` — An existing test did not catch a mutation that parsed `a[write fn(int) -> int]` as an outer `Parameter`. The unmutated tree has `FunctionType` with `write` inside it; an outline assertion caught the mutation.
 - (M2) `crates/syntax/src/parse/declaration.rs:332` — The policy tests assert M1012 and its span for a multiline `target=tpu`, but not the expected policy in the message. “Expected a name” survived; asserting “Expected a target policy, found "tpu"” in text and JSON caught it. The unmutated CLI points to `2:12–2:15`.
+- (M2) `crates/syntax/src/parse/statement.rs`, statement — an expression statement that begins with a variable `on` before an operator that is a word, such as `on is b`, is read as an `on` block and rejected. `(on is b)` works.
