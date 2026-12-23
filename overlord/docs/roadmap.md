@@ -54,7 +54,7 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
 - [x] M1.5 F Fix: each concurrent run executes its own build | gate: 28488049d4ad
   - [x] M1.5.1 T medusa run starts the program it built while others build in the same folder | test: crates/cli/tests/overlap.rs | red: 4afa4c2099ed | green: 1c79da8e551f
 
-### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2 | deviates: D-29, D-30, D-31, D-32 | ui: none | path: full | hunts: 3 | failed hunts: 3 | hunted: 2026-12-23 0394acc88022 671379e666d8 | leftovers: M23
+### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2 | deviates: D-29, D-30, D-31, D-32 | ui: none | path: full | hunts: 3 | failed hunts: 3 | hunted: 2026-12-23 0394acc88022 671379e666d8 | leftovers: M23 | docs: 2026-12-23
 
 Lexer, tree that keeps everything, recovery after errors, `medusa fmt`, messages as text and JSON, the runner for cases, and a small `check` for one file, which M9 completes. Settles Q-2.
 

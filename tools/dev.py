@@ -60,7 +60,7 @@ def native(action, args):
         ).returncode == 0:
             container(action, args)
             return
-        raise RuntimeError(f"missing {', '.join(missing)}; see README.md for the Fedora toolchain")
+        raise RuntimeError(f"missing {', '.join(missing)}; see docs/development.md for the Fedora toolchain")
 
     if sys.platform == "linux" and action in ("test", "cases"):
         import resource
