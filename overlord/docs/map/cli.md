@@ -25,6 +25,7 @@ In `crates/cli/src`.
 - `tests/abi02.rs`: A dropped guard and a detached access are refused, and nothing is published. @spec FR-35 (ABI02), NFR-2
 - `tests/build.rs`: `medusa build` makes a working program in both profiles. @spec FR-35
 - `tests/cli16.rs`: A crash of the native library is an internal fault that names the function. @spec FR-35 (CLI16), NFR-2
+- `tests/overlap.rs`: Each `medusa run` starts its own build, also while others build in the same folder. @spec FR-35
 - `tests/refusals.rs`: A wrong command line and a missing part of the installation are named. @spec FR-35, NFR-2
 - `tests/run.rs`: `medusa run` passes on the exit status and reports a signal. @spec FR-35, NFR-2
 - `tests/startup.rs`: Smoke tests for the headless CLI and its exit status.

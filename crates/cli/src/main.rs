@@ -1,12 +1,12 @@
 //! The Medusa CLI entry point for the driver and its isolated compiler child.
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::process::ExitStatusExt as _;
-use std::path::Path;
+use std::os::fd::AsRawFd as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::process::{Command, ExitCode};
 use std::{env, io};
 
-use backend::Failure;
+use backend::{BuiltProgram, Failure};
 use plan::{Profile, thin};
 use report::{Diagnostic, summary_json};
 
@@ -113,12 +113,19 @@ fn dispatch(args: &[OsString]) -> Result<u8, Failure> {
     if run { run_program(&program) } else { Ok(0) }
 }
 
-fn run_program(program: &Path) -> Result<u8, Failure> {
-    let status = Command::new(program).status().map_err(|error| Failure {
-        diagnostic: Diagnostic::error("M8003", format!("Cannot execute {}", program.display()))
+fn run_program(program: &BuiltProgram) -> Result<u8, Failure> {
+    // Resolve the open file at exec, without inheriting the descriptor after exec.
+    let status = Command::new(format!("/proc/self/fd/{}", program.file.as_raw_fd()))
+        .arg0(&program.path)
+        .status()
+        .map_err(|error| Failure {
+            diagnostic: Diagnostic::error(
+                "M8003",
+                format!("Cannot execute {}", program.path.display()),
+            )
             .with_cause(error.to_string()),
-        exit: 2,
-    })?;
+            exit: 2,
+        })?;
     if let Some(signal) = status.signal() {
         return Err(Failure {
             diagnostic: Diagnostic::error("M8001", format!("Program ended with {status}")),

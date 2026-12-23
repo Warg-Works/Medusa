@@ -32,11 +32,11 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 
 - Session type: New Project
 - Workflow:
-- Current step and substep: 3.4
-- Step file: overlord/3_development_loop/4_build_task/skills.md
+- Current step and substep: 3.5
+- Step file: overlord/3_development_loop/5_validate_feature/skills.md
 - Status: Active
-- Last confirmed decision: Check 4afa4c2099ed failed for M1.5.1.
-- Next action: Write least code to make M1.5.1 pass, then run check, then gate it.
+- Last confirmed decision: Gated M1.5.1.
+- Next action: Run feature M1.5 tests, then gate it.
 - Skipped steps or substeps:
 
 ### Step Checklist

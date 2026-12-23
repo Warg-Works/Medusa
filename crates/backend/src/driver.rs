@@ -1,6 +1,6 @@
 //! Isolates native work in a child and publishes only a validated, fully linked program.
 
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufReader, Read};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -216,7 +216,14 @@ fn required(path: PathBuf) -> Result<PathBuf, Failure> {
     }
 }
 
-fn link(executable: &Path, artifact: &[u8], profile: Profile) -> Result<PathBuf, Failure> {
+/// The published path and the exact file built, even if another build replaces that path.
+#[derive(Debug)]
+pub struct BuiltProgram {
+    pub path: PathBuf,
+    pub file: File,
+}
+
+fn link(executable: &Path, artifact: &[u8], profile: Profile) -> Result<BuiltProgram, Failure> {
     let lib = installation(executable);
     let linker = required(lib.join("ld.lld"))?;
     let runtime = required(lib.join("medusa/libruntime.a"))?;
@@ -269,12 +276,23 @@ fn link(executable: &Path, artifact: &[u8], profile: Profile) -> Result<PathBuf,
         return Err(failed(String::from_utf8_lossy(&linked.stderr).into_owned()));
     }
     let destination = parent.join("thin");
+    let file = File::open(&temporary).map_err(|error| {
+        Failure::new(
+            "M8003",
+            2,
+            format!("Cannot open linked program {}", destination.display()),
+        )
+        .cause(error)
+    })?;
     fs::rename(&temporary, &destination).map_err(cannot_write)?;
-    Ok(destination)
+    Ok(BuiltProgram {
+        path: destination,
+        file,
+    })
 }
 
 /// Lower, validate and atomically replace the program in its profile directory.
-pub fn build(executable: &Path, plan: &Plan, profile: Profile) -> Result<PathBuf, Failure> {
+pub fn build(executable: &Path, plan: &Plan, profile: Profile) -> Result<BuiltProgram, Failure> {
     let artifact = lower(executable, plan)?;
     link(executable, &artifact, profile)
 }

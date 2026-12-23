@@ -18,7 +18,7 @@ In `crates/backend/src`.
 
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
-| `driver.rs` | Isolates native work in a child and publishes only a validated, fully linked program. | Failure, lower_child, build | native, validate, wire |
+| `driver.rs` | Isolates native work in a child and publishes only a validated, fully linked program. | Failure, lower_child, BuiltProgram, build | native, validate, wire |
 | `lib.rs` | Calls the native library in a child process, compares its answer with the plan, and links. | - | - |
 | `native.rs` | Loads the C ABI only inside the native compiler child and owns its output. | lower | validate, wire |
 | `validate.rs` | Validates the native ELF header and metadata against the independent Rust plan. | LLVM_MAJOR, LLVM_MINOR, validate, validate_for_llvm | - |
@@ -26,7 +26,7 @@ In `crates/backend/src`.
 
 ## Main types
 
-The 4 most connected of 14 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
+The 4 most connected of 15 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
 
 ```mermaid
 classDiagram

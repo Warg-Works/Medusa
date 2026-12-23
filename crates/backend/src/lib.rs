@@ -5,5 +5,5 @@ mod native;
 mod validate;
 mod wire;
 
-pub use driver::{Failure, build, lower_child};
+pub use driver::{BuiltProgram, Failure, build, lower_child};
 pub use validate::validate;
