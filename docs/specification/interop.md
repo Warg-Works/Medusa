@@ -44,7 +44,7 @@ public extern "C" fn each_index(count: i32, callback: extern "C" fn(ptr[u8], i32
 
 An `extern "C"` function with a body is a definition that C can call. `public` adds its symbol to the library interface. Restrict its signature to the types in 9.1. `extern "C" fn(...) -> T` is the type of a C function pointer. Calling one is unsafe (3.11).
 
-The `library` setting in 11.1 builds `src/lib.med` as a shared or static library with a generated C header. The header also declares a start and a stop function, prefixed with the package name. The host calls start before any function that uses Host services and stop after the last such call. Stopping cancels and drains outstanding work under 5.1 and 5.3. Both return a status code.
+The `library` setting in 11.1 builds `src/lib.dusa` as a shared or static library with a generated C header. The header also declares a start and a stop function, prefixed with the package name. The host calls start before any function that uses Host services and stop after the last such call. Stopping cancels and drains outstanding work under 5.1 and 5.3. Both return a status code.
 
 A trap inside a library aborts the host process (4.1). Report expected failures through status codes or `Err`.
 

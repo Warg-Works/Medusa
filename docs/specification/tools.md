@@ -8,7 +8,7 @@ Requirements · FR-9 · FR-10 · FR-18 · FR-21 · FR-22 · FR-34 · FR-38 · FR
 
 #### 11.1 Project format
 
-Use `.med` source files, `Medusa.toml` for package configuration and `Medusa.lock` for resolved dependencies. Module paths follow 8.1. Reserve `tests/`, `examples/` and `benches/` for test, example and benchmark sources. Write build artifacts to `target/`.
+Use `.dusa` source files, `Medusa.toml` for package configuration and `Medusa.lock` for resolved dependencies. Module paths follow 8.1. Reserve `tests/`, `examples/` and `benches/` for test, example and benchmark sources. Write build artifacts to `target/`.
 
 ```toml
 [package]
@@ -53,7 +53,7 @@ macros = []
 build_extensions = []
 ```
 
-`host` lists the platforms to build for, using the names in 0.2. Omission selects the build machine. Building for Windows on Linux needs the Windows SDK libraries, a compatible linker and the Medusa runtime for Windows. Report a missing one as a configuration error. The variable `MEDUSA_WINDOWS_SDK` names the folder with the libraries, in the layout that [xwin](https://github.com/Jake-Shadle/xwin) writes: `crt/lib/x86_64` with `libcmt`, `libvcruntime` and `oldnames`, `sdk/lib/ucrt/x86_64` with `libucrt`, `sdk/lib/um/x86_64` with `kernel32`, `ntdll`, `userenv`, `ws2_32`, `dbghelp`, `bcrypt` and `advapi32`. The message names the file that is missing. `cpu` is the lowest x86-64 level the program requires and defaults to `x86-64-v2`. Keep newer instructions behind guards (0.2). `library` under `[package]` builds `src/lib.med` for foreign hosts as `"shared"`, `"static"` or `"python"` (9.1.1 and 9.2).
+`host` lists the platforms to build for, using the names in 0.2. Omission selects the build machine. Building for Windows on Linux needs the Windows SDK libraries, a compatible linker and the Medusa runtime for Windows. Report a missing one as a configuration error. The variable `MEDUSA_WINDOWS_SDK` names the folder with the libraries, in the layout that [xwin](https://github.com/Jake-Shadle/xwin) writes: `crt/lib/x86_64` with `libcmt`, `libvcruntime` and `oldnames`, `sdk/lib/ucrt/x86_64` with `libucrt`, `sdk/lib/um/x86_64` with `kernel32`, `ntdll`, `userenv`, `ws2_32`, `dbghelp`, `bcrypt` and `advapi32`. The message names the file that is missing. `cpu` is the lowest x86-64 level the program requires and defaults to `x86-64-v2`. Keep newer instructions behind guards (0.2). `library` under `[package]` builds `src/lib.dusa` for foreign hosts as `"shared"`, `"static"` or `"python"` (9.1.1 and 9.2).
 
 `compute` lists allowed execution targets. Omission allows every target that the release supports. Report unavailable candidates. A hard requirement must have a legal implementation (6.1). The CLI may narrow the candidate set. `default` applies only when `main` omits its policy. `math` in a profile sets the mode in which the program begins (1.2.7). Omission selects `standard`. Profiles are `[profile.dev]`, the default, and `[profile.release]`, which `--release` selects. `optimize` ranges from 0 to 3 and defaults to 0 for `dev` and 3 for `release`. Overflow checks have no setting, because 1.2.4 applies to every build. Build flags cannot relax explicit source contracts. Development retains debug information. Release retains safety checks. Tests use reproducible seeds and report their target matrix.
 
@@ -84,7 +84,7 @@ The root package sets the `[runtime]` table. `profile` is `host` or `core` (0.4)
 | `lsp` | Run the language server on standard input and output |
 | `--version`, `--help` | Print the release and the versions of 11.2.2, or the commands, and exit with 0 |
 
-`check`, `build`, `run`, `fmt` and `lint` also accept the path of one `.med` file outside of a package. They use the defaults of 11.1 and edition 2026, and write artifacts to the cache of the user instead of `target/`, except that `build` puts the finished program beside the source, prints its path and never replaces a file that it did not make. Such a file imports only `std`.
+`check`, `build`, `run`, `fmt` and `lint` also accept the path of one `.dusa` file outside of a package. They use the defaults of 11.1 and edition 2026, and write artifacts to the cache of the user instead of `target/`, except that `build` puts the finished program beside the source, prints its path and never replaces a file that it did not make. Such a file imports only `std`.
 
 `--compute LIST` narrows the candidate targets of 11.1 for one command, as in `--compute cpu`. A package name begins with a lowercase letter, goes on with lowercase letters, digits and underscores, has at most 64 characters and is neither a reserved word nor `std`. Another name is an invocation error.
 
@@ -92,7 +92,7 @@ Provide human-readable diagnostics and versioned JSON. Include code, severity, s
 
 ##### 11.2.1 Checking a property
 
-Use a regular function and the built-in `assert`. For example, place the declarations in 2.12 and this helper in `tests/percent.med`.
+Use a regular function and the built-in `assert`. For example, place the declarations in 2.12 and this helper in `tests/percent.dusa`.
 
 ```medusa
 fn check_remaining(p: Percent):
@@ -128,7 +128,7 @@ train[N]            mean   guarded   N may be zero
 
 ##### 11.2.3 Declaring tests and benchmarks
 
-Mark a function with `@test` or `@bench`. It takes no parameters, returns `unit` or `result[unit, E]` and can be `async`. The runner finds tests in every `.med` file under `src/` and `tests/`, and benchmarks under `src/` and `benches/`. File and function names carry no special meaning. Files outside `src/` can import the package's modules and use its `internal` declarations, but nothing can import them.
+Mark a function with `@test` or `@bench`. It takes no parameters, returns `unit` or `result[unit, E]` and can be `async`. The runner finds tests in every `.dusa` file under `src/` and `tests/`, and benchmarks under `src/` and `benches/`. File and function names carry no special meaning. Files outside `src/` can import the package's modules and use its `internal` declarations, but nothing can import them.
 
 ```medusa
 @test

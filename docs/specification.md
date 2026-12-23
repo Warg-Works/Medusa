@@ -116,8 +116,8 @@ The first release is public on GitHub under the MIT licence. Its first users are
   - Check: CLI12: `@proc_macro` and `@vertex` are each named as unsupported, exit 1.
 - **FR-55**: A user shall install the toolchain on a fresh supported system from the published download and instructions alone.
   - Check: INS01: on Fedora 45 without LLVM or Rust, B.1 prints its output after the steps.
-- **FR-56**: `check`, `build`, `run`, `fmt` and `lint` shall accept a single `.med` file without a package (provisional, Q-8). Rules: [11.2](specification/tools.md#112-command-contract).
-  - Check: CLI15: `medusa run b1.med` in a folder without a manifest prints the B.1 output.
+- **FR-56**: `check`, `build`, `run`, `fmt` and `lint` shall accept a single `.dusa` file without a package (provisional, Q-8). Rules: [11.2](specification/tools.md#112-command-contract).
+  - Check: CLI15: `medusa run b1.dusa` in a folder without a manifest prints the B.1 output.
 
 ### 3.2 Quality requirements
 
@@ -201,7 +201,7 @@ These belong to later milestones ([section 16](#16-milestones)). FR-43 to FR-49 
 - **Reference machine:** Ryzen 7 5800X (8 cores, 16 threads), 32 GB memory, NVIDIA RTX 3060 with 12 GB and driver 620.85, Fedora 45 with KDE Plasma on Wayland. All figures refer to it.
 - **Lowest machine:** four cores and 8 GB for the toolchain (proposed). A compiled program needs only what its manifest names.
 - **Other machines:** a Windows 11 virtual machine without GPU passthrough exists and runs the Windows cases. An AMD laptop is used from gate 5 on. [12.2.1](specification/gates.md#1221-development-environments-and-evidence) says what each can prove.
-- **Fixed by the draft:** Rust for the front end, planner, tools and runtime, C++ for MLIR and LLVM lowering, LLVM and MLIR 23.1, DXC for shaders, `.med` files, `Medusa.toml` and `Medusa.lock`.
+- **Fixed by the draft:** Rust for the front end, planner, tools and runtime, C++ for MLIR and LLVM lowering, LLVM and MLIR 23.1, DXC for shaders, `Medusa.toml` and `Medusa.lock`. The user fixed `.dusa` as the extension of source files ([D-32](#d-32-source-files-end-in-dusa)).
 - **Licence:** MIT. Record the licences of LLVM, MLIR and every dependency before distribution (11.4).
 - **Place of the project:** the working folder stays on a Windows-formatted drive that Linux mounts (D-12).
 - **Accessibility laws:** the website and the extension are free, open-source and come from a private project. Whether a law applies is a lawyer's question. The measure is WCAG 2.2 AA in any case.
@@ -217,7 +217,7 @@ These belong to later milestones ([section 16](#16-milestones)). FR-43 to FR-49 
 ### Write and run a program
 
 1. `medusa new demo` creates a package that builds as it is (FR-50).
-2. The author writes `.med` files and runs `medusa run`. A single file needs no package (FR-56). The compiler resolves modules, checks everything and builds only when nothing is wrong (FR-3, FR-9, FR-39).
+2. The author writes `.dusa` files and runs `medusa run`. A single file needs no package (FR-56). The compiler resolves modules, checks everything and builds only when nothing is wrong (FR-3, FR-9, FR-39).
 3. The program runs. Its exit status is passed on. A trap says what failed and where, and gives 134 on Linux (FR-38).
 
 A source error ends with exit 1, a wrong command or manifest with 2, a fault of the compiler itself with 3. Nothing is written to `target/` as finished before it was validated (FR-35).
@@ -315,7 +315,7 @@ Medusa owns language checking, artifact validation and runtime coordination. App
 
 ```mermaid
 flowchart TB
-    source[("Project files · .med, manifest, lockfile")]
+    source[("Project files · .dusa, manifest, lockfile")]
     subgraph system["Medusa build and deployed program"]
         cli["medusa · Rust CLI and native compiler"]
         outputs[("target/ · host artifacts and device images")]
@@ -681,7 +681,7 @@ Module: M1. Ask the user: no, it is how the parts find each other inside one ins
 Module: M1. Ask the user: no, no release contains it.
 
 - Problem: M1 has to prove the whole way before there is a front end, and `build` and `run` need something to build.
-- Choice: `medusa build --thin INDEX` and `medusa run --thin INDEX` build the one program that is written down in `crates/plan/src/thin.med`. Without the option both say that source cannot be compiled yet and exit with 2. M5 removes the option when the front end compiles the same file.
+- Choice: `medusa build --thin INDEX` and `medusa run --thin INDEX` build the one program that is written down in `crates/plan/src/thin.dusa`. Without the option both say that source cannot be compiled yet and exit with 2. M5 removes the option when the front end compiles the same file.
 - Rejected, and why: Building it without an option: a `build` that ignores the package in the folder would mislead. Only tests without a command: the way through the command line, the child and the linker is the risk.
 - Cost: One option that is thrown away.
 - Look at it again when: M5 begins.
@@ -726,7 +726,18 @@ Module: M2. Answers Q-2. Ask the user: no, the layout can still change before th
 - Cost: A table that was aligned by hand loses its columns.
 - Look at it again when: the user or the newcomers of FR-55 stumble over it.
 
+### D-32 Source files end in `.dusa`
+
+Module: M2. Ask the user: yes, it changes the name of every source file. The user asked for this change on 2026-12-23, before the signoff of M2.
+
+- Problem: the old draft named source files `.med`. The user wants `.dusa`.
+- Choice: `.dusa`, in lower case, is the only extension of a source file, for every command, for modules and for tests. A file with another extension is refused with M8002 before it is read. No other name changes: `Medusa.toml`, `Medusa.lock` and the names inside programs stay.
+- Rejected, and why: Accepting `.med` as well, or reading it with a warning: nothing was released, so no file of a user has that name, and two extensions would need a rule for `a.med` beside `a.dusa` in one package.
+- Cost: The old draft (`docs/Medusa_Technical_Specification.md`) and the records of finished work still say `.med`.
+- Look at it again when: never planned, since it is part of the public interface.
+
 The structure of the draft follows [arc42](https://arc42.org/overview/) and [C4](https://c4model.com/diagrams). [Rattle](https://github.com/anthropics/rattle/blob/main/rattle/README.md), [TLA+](https://lamport.azurewebsites.net/tla/tools.html) and [Lean](https://lean-lang.org/doc/reference/latest/Tactic-Proofs/) are the sources of the checking approach.
+Approved by the agent on 2026-12-23 (approval of 3-plan is auto): its choice stands. <!-- overlord:agreed 4b7c6bb6 -->
 
 ## 12. Exact contracts
 
@@ -945,3 +956,4 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2026-12-23 | Appendix A says when an access word or `copy` is a name. 1.N3 adds the target policy and the index after `on` to the brackets without a last comma. The grammar is unchanged. | The first bug hunt in M2 |
 | 2026-12-23 | Appendix A says that `write (` in an index has the tree of a call, and that name resolution finds the access before a type in parentheses. The grammar is unchanged. | The second bug hunt in M2 |
 | 2026-12-23 | 1.N3 says which of several equally long brackets breaks, and which empty lines around comments and documentation stay. Appendix A says that `(p)` in a pattern is a group. The grammar is unchanged. | The review of M2 |
+| 2026-12-23 | Added D-32: source files end in `.dusa` instead of `.med`, everywhere and without an alias. This changes FR-56, 8.1, 9.1, 11.1, 11.2, the formats, the cases and the examples. | The user's decision before the signoff of M2 |

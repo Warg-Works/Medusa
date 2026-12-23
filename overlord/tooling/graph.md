@@ -18,7 +18,7 @@ What moves through the system.
 
 ```mermaid
 flowchart LR
-    author(["Author"]) -->|".med files, Medusa.toml"| cli["cli"]
+    author(["Author"]) -->|".dusa files, Medusa.toml"| cli["cli"]
     editor["VS Code extension"] <-->|"Text, messages"| lsp["lsp"]
     cli -->|Source text| syntax["syntax"]
     conformance["conformance"] <-->|"Case arguments, command results"| cli

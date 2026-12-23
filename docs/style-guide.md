@@ -172,7 +172,7 @@ Use em breakpoints relative to 16 px. Let the frame shrink and rows grow with te
 
 ## 7. Content
 
-Use sentence case and direct verbs. “Save the file as `b1.med`. Run `medusa run b1.med`.” Not “Simply execute the above.” Keep case in source, commands, files and product names. Use ISO dates (2026-12-23), tabular digits for comparisons, a decimal point in program values and units with measurements. Never localize literal output.
+Use sentence case and direct verbs. “Save the file as `b1.dusa`. Run `medusa run b1.dusa`.” Not “Simply execute the above.” Keep case in source, commands, files and product names. Use ISO dates (2026-12-23), tabular digits for comparisons, a decimal point in program values and units with measurements. Never localize literal output.
 
 Success says what happened (“Copied excerpt”). A hint gives the next step (“Add a grade before the last report”). A warning states the risk before the action (“Warning: The checksum differs. Do not unpack the archive.”). An error identifies the failed operation and a remedy (“Copy failed. Select the code and use your browser’s Copy command.”). Use the compiler’s own words for compiler errors.
 
