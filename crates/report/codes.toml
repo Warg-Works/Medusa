@@ -6,7 +6,7 @@ example = "Source is not UTF-8 at byte 0xFF"
 
 [M1002]
 meaning = "The source file exceeds the size limit."
-example = 'Source file "a.med" is larger than 16 MiB'
+example = 'Source file "a.dusa" is larger than 16 MiB'
 
 [M1003]
 meaning = "A character is not allowed in this source context."
@@ -86,7 +86,7 @@ example = "The native library has LLVM 22.1, but Medusa needs LLVM 23.1."
 
 [M6002]
 meaning = "The object or the native evidence does not match the compiler plan."
-example = "The native object is missing guard pick#0/g0 at thin.med:2:12."
+example = "The native object is missing guard pick#0/g0 at thin.dusa:2:12."
 
 [M6003]
 meaning = "A required component of the installation could not be found."
@@ -114,7 +114,7 @@ example = "Cannot create target/dev/x86_64-linux."
 
 [M8004]
 meaning = "Medusa could not read the specified source file."
-example = 'Cannot read source file "main.med"'
+example = 'Cannot read source file "main.dusa"'
 
 [M9001]
 meaning = "The native compiler child process ended without a complete response."

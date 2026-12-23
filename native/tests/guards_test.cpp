@@ -59,7 +59,7 @@ static std::string read(std::string_view id, std::string_view value = "v") {
 
 static const std::string RETURN = "\"llvm.return\"() : () -> ()\n";
 static const std::string TRAP =
-    R"("medusa.trap"(%i, %i) <{check = "index {} is out of range for length {}", text = "v[i]", file = "f.med", line = 1 : i32, column = 1 : i32, kinds = array<i32: 0, 0>}> : (i64, i64) -> ()
+    R"("medusa.trap"(%i, %i) <{check = "index {} is out of range for length {}", text = "v[i]", file = "f.dusa", line = 1 : i32, column = 1 : i32, kinds = array<i32: 0, 0>}> : (i64, i64) -> ()
 )";
 static const std::string BAD = "^bad:\n" + TRAP;
 

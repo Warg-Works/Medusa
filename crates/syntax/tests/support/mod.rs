@@ -7,7 +7,7 @@ use std::path::Path;
 use syntax::{Parsed, parse};
 
 pub fn parsed(text: &str) -> Parsed {
-    parse(&Source::new("a.med", text))
+    parse(&Source::new("a.dusa", text))
 }
 
 /// The outline of a file without any message.
@@ -61,7 +61,7 @@ pub fn problems(text: &str) -> Vec<String> {
         .iter()
         .map(|diagnostic| {
             let span = diagnostic.span.as_ref().expect("a place in the file");
-            assert_eq!(span.source.name(), "a.med");
+            assert_eq!(span.source.name(), "a.dusa");
             let [start, end] = [span.start, span.end].map(|offset| span.source.position(offset));
             let mut line = format!(
                 "{} {}:{}-{}:{}",
@@ -98,8 +98,8 @@ pub fn message(text: &str) -> String {
 pub fn samples() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut samples = vec![(
-        "thin.med".to_string(),
-        fs::read_to_string(root.join("crates/plan/src/thin.med")).unwrap(),
+        "thin.dusa".to_string(),
+        fs::read_to_string(root.join("crates/plan/src/thin.dusa")).unwrap(),
     )];
     let mut files: Vec<_> = fs::read_dir(root.join("docs/specification"))
         .unwrap()

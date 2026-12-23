@@ -53,27 +53,27 @@ fn keeps_every_byte() {
 
 #[test]
 fn reads_bytes_as_utf_8() {
-    let source = decode("a.med", "x = 'é'\r\n".into()).unwrap();
-    assert_eq!(source.name(), "a.med");
+    let source = decode("a.dusa", "x = 'é'\r\n".into()).unwrap();
+    assert_eq!(source.name(), "a.dusa");
     assert_eq!(source.text(), "x = 'é'\r\n");
 
-    let error = decode("a.med", b"x = 1\ny = '\xe9'\n".to_vec()).unwrap_err();
+    let error = decode("a.dusa", b"x = 1\ny = '\xe9'\n".to_vec()).unwrap_err();
     assert_eq!(error.code, "M1001");
     assert!(error.message.contains("0xE9"), "{}", error.message);
     let span = error.span.as_ref().unwrap();
     let place = span.source.position(span.start);
     assert_eq!((span.start, place.line, place.column), (11, 2, 6));
-    assert!(error.text().contains("a.med:2:6\n"), "{}", error.text());
+    assert!(error.text().contains("a.dusa:2:6\n"), "{}", error.text());
 }
 
 #[test]
 fn refuses_a_file_larger_than_16_mib() {
     assert_eq!(MAX_BYTES, 16 * 1024 * 1024);
-    assert!(decode("a.med", vec![b' '; MAX_BYTES]).is_ok());
-    let error = decode("a.med", vec![b' '; MAX_BYTES + 1]).unwrap_err();
+    assert!(decode("a.dusa", vec![b' '; MAX_BYTES]).is_ok());
+    let error = decode("a.dusa", vec![b' '; MAX_BYTES + 1]).unwrap_err();
     assert_eq!(error.code, "M1002");
     assert!(error.span.is_none());
-    assert!(error.message.contains("a.med"), "{}", error.message);
+    assert!(error.message.contains("a.dusa"), "{}", error.message);
     assert!(error.message.contains("16 MiB"), "{}", error.message);
 }
 
@@ -183,5 +183,5 @@ fn the_longest_operator_wins() {
 fn a_tree_can_go_to_another_thread() {
     fn check<T: Send + Sync + 'static>(_: &T) {}
     check(&parsed("X = 1\n"));
-    check(&Source::new("a.med", ""));
+    check(&Source::new("a.dusa", ""));
 }

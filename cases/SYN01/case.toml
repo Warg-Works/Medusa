@@ -5,13 +5,13 @@ level = ""
 
 # The four spacings are one program, so all four become the same text.
 [[run]]
-command = ["check", "main.med"]
+command = ["check", "main.dusa"]
 codes = []
 
 [[run]]
-command = ["fmt", "main.med"]
+command = ["fmt", "main.dusa"]
 codes = []
-files = { "main.med" = """
+files = { "main.dusa" = """
 record A:
     id: u32
 

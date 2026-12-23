@@ -4,10 +4,10 @@ gate = 1
 level = ""
 
 [[run]]
-command = ["check", "main.med"]
+command = ["check", "main.dusa"]
 codes = []
 
 # As an index, `shared [1, 2]` would lose its space.
 [[run]]
-command = ["fmt", "--check", "main.med"]
+command = ["fmt", "--check", "main.dusa"]
 codes = []

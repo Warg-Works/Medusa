@@ -9,13 +9,13 @@ use support::{Folder, run, text};
 /// Checks a file, formats it, compares it, checks it again, and expects no second change.
 fn expect_layout(before: &str, after: &str) {
     let folder = Folder::new();
-    let file = folder.path().join("main.med");
+    let file = folder.path().join("main.dusa");
     fs::write(&file, before).unwrap();
     for (command, content) in [
-        (&["check", "main.med"][..], before),
-        (&["fmt", "main.med"], after),
-        (&["check", "main.med"], after),
-        (&["fmt", "--check", "main.med"], after),
+        (&["check", "main.dusa"][..], before),
+        (&["fmt", "main.dusa"], after),
+        (&["check", "main.dusa"], after),
+        (&["fmt", "--check", "main.dusa"], after),
     ] {
         let output = run(&folder, command);
         let errors = text(&output.stderr);

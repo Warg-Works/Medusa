@@ -22,7 +22,7 @@ fn plan() -> Plan {
     let mut plan = thin(1, Profile::Dev);
     plan.contract.guards.push("pick#0/g1".to_string());
     let place = plan::Place {
-        file: "thin.med".to_string(),
+        file: "thin.dusa".to_string(),
         line: 1,
         column: 9,
         text: "values".to_string(),
@@ -88,17 +88,17 @@ fn rejects_another_set_of_guards() {
             m["guards"] = json!(["pick#0/g1"]);
             m["accesses"][0]["guards"] = json!([]);
         },
-        &["pick#0/g0", "thin.med:2:12"],
+        &["pick#0/g0", "thin.dusa:2:12"],
     );
     rejects(
         "a dropped guard that no access needs",
         |m| m["guards"] = json!(["pick#0/g0"]),
-        &["pick#0/g1", "thin.med:1:9"],
+        &["pick#0/g1", "thin.dusa:1:9"],
     );
     rejects(
         "a dropped guard that an access still names",
         |m| m["guards"] = json!(["pick#0/g1"]),
-        &["pick#0/g0", "thin.med:2:12"],
+        &["pick#0/g0", "thin.dusa:2:12"],
     );
     rejects(
         "an unplanned guard",
@@ -112,17 +112,17 @@ fn rejects_another_access() {
     rejects(
         "an access that lost its guard",
         |m| m["accesses"][0]["guards"] = json!([]),
-        &["pick#0/a0", "pick#0/g0", "thin.med:2:12"],
+        &["pick#0/a0", "pick#0/g0", "thin.dusa:2:12"],
     );
     rejects(
         "an access with another guard in place of its own",
         |m| m["accesses"][0]["guards"] = json!(["pick#0/g1"]),
-        &["pick#0/a0", "pick#0/g0", "thin.med:2:12"],
+        &["pick#0/a0", "pick#0/g0", "thin.dusa:2:12"],
     );
     rejects(
         "a missing access",
         |m| m["accesses"] = json!([]),
-        &["pick#0/a0", "thin.med:2:12"],
+        &["pick#0/a0", "thin.dusa:2:12"],
     );
     rejects(
         "an unplanned access",
@@ -136,12 +136,12 @@ fn rejects_another_access() {
     rejects(
         "another kind",
         |m| m["accesses"][0]["kind"] = json!("write"),
-        &["pick#0/a0", "read", "write", "thin.med:2:12"],
+        &["pick#0/a0", "read", "write", "thin.dusa:2:12"],
     );
     rejects(
         "another region",
         |m| m["accesses"][0]["region"] = json!("index"),
-        &["pick#0/a0", "values[]", "index", "thin.med:2:12"],
+        &["pick#0/a0", "values[]", "index", "thin.dusa:2:12"],
     );
     // Whichever of the two a reader takes, the other one would go unseen.
     rejects(

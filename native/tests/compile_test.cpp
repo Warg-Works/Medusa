@@ -13,33 +13,33 @@
 
 /// The thin program of M1 with index 1, written by hand.
 static const char THIN[] = R"("builtin.module"() ({
-  "llvm.mlir.global"() <{addr_space = 0 : i32, constant, global_type = !llvm.array<3 x i32>, linkage = #llvm.linkage<internal>, sym_name = "numbers", value = dense<[7, 42, 9]> : tensor<3xi32>, visibility_ = 0 : i64}> ({}) : () -> () loc("thin.med":5:18)
-  "llvm.func"() <{CConv = #llvm.cconv<ccc>, function_type = !llvm.func<i32 (i32, ptr, ptr)>, linkage = #llvm.linkage<external>, sym_name = "md_rt_main", visibility_ = 0 : i64}> ({}) : () -> () loc("thin.med":4:1)
+  "llvm.mlir.global"() <{addr_space = 0 : i32, constant, global_type = !llvm.array<3 x i32>, linkage = #llvm.linkage<internal>, sym_name = "numbers", value = dense<[7, 42, 9]> : tensor<3xi32>, visibility_ = 0 : i64}> ({}) : () -> () loc("thin.dusa":5:18)
+  "llvm.func"() <{CConv = #llvm.cconv<ccc>, function_type = !llvm.func<i32 (i32, ptr, ptr)>, linkage = #llvm.linkage<external>, sym_name = "md_rt_main", visibility_ = 0 : i64}> ({}) : () -> () loc("thin.dusa":4:1)
   "llvm.func"() <{CConv = #llvm.cconv<ccc>, function_type = !llvm.func<i32 (ptr, i64)>, linkage = #llvm.linkage<internal>, sym_name = "pick#0", visibility_ = 0 : i64}> ({
   ^entry(%values: !llvm.ptr, %index: i64):
-    %length = "llvm.mlir.constant"() <{value = 3 : i64}> : () -> i64 loc("thin.med":2:12)
-    %inside = "llvm.icmp"(%index, %length) <{predicate = 6 : i64}> : (i64, i64) -> i1 loc("thin.med":2:12)
-    "medusa.guard"(%inside)[^ok, ^bad] <{id = "pick#0/g0"}> : (i1) -> () loc("thin.med":2:12)
+    %length = "llvm.mlir.constant"() <{value = 3 : i64}> : () -> i64 loc("thin.dusa":2:12)
+    %inside = "llvm.icmp"(%index, %length) <{predicate = 6 : i64}> : (i64, i64) -> i1 loc("thin.dusa":2:12)
+    "medusa.guard"(%inside)[^ok, ^bad] <{id = "pick#0/g0"}> : (i1) -> () loc("thin.dusa":2:12)
   ^ok:
-    "medusa.access"() <{id = "pick#0/a0", region = "values[]", kind = "read", guards = ["pick#0/g0"]}> : () -> () loc("thin.med":2:12)
-    %place = "llvm.getelementptr"(%values, %index) <{elem_type = i32, noWrapFlags = 0 : i32, rawConstantIndices = array<i32: -2147483648>}> : (!llvm.ptr, i64) -> !llvm.ptr loc("thin.med":2:12)
-    %value = "llvm.load"(%place) <{ordering = 0 : i64}> {medusa.id = "pick#0/a0"} : (!llvm.ptr) -> i32 loc("thin.med":2:12)
-    "llvm.return"(%value) : (i32) -> () loc("thin.med":2:5)
+    "medusa.access"() <{id = "pick#0/a0", region = "values[]", kind = "read", guards = ["pick#0/g0"]}> : () -> () loc("thin.dusa":2:12)
+    %place = "llvm.getelementptr"(%values, %index) <{elem_type = i32, noWrapFlags = 0 : i32, rawConstantIndices = array<i32: -2147483648>}> : (!llvm.ptr, i64) -> !llvm.ptr loc("thin.dusa":2:12)
+    %value = "llvm.load"(%place) <{ordering = 0 : i64}> {medusa.id = "pick#0/a0"} : (!llvm.ptr) -> i32 loc("thin.dusa":2:12)
+    "llvm.return"(%value) : (i32) -> () loc("thin.dusa":2:5)
   ^bad:
-    "medusa.trap"(%index, %length) <{check = "index {} is out of range for length {}", text = "values[index]", file = "thin.med", line = 2 : i32, column = 12 : i32, kinds = array<i32: 0, 0>}> : (i64, i64) -> () loc("thin.med":2:12)
-  }) {medusa.mode = "standard"} : () -> () loc("thin.med":1:1)
+    "medusa.trap"(%index, %length) <{check = "index {} is out of range for length {}", text = "values[index]", file = "thin.dusa", line = 2 : i32, column = 12 : i32, kinds = array<i32: 0, 0>}> : (i64, i64) -> () loc("thin.dusa":2:12)
+  }) {medusa.mode = "standard"} : () -> () loc("thin.dusa":1:1)
   "llvm.func"() <{CConv = #llvm.cconv<ccc>, function_type = !llvm.func<i32 ()>, linkage = #llvm.linkage<internal>, sym_name = "main#0", visibility_ = 0 : i64}> ({
-    %values = "llvm.mlir.addressof"() <{global_name = @numbers}> : () -> !llvm.ptr loc("thin.med":5:18)
-    %index = "llvm.mlir.constant"() <{value = 1 : i64}> : () -> i64 loc("thin.med":5:30)
-    %value = "llvm.call"(%values, %index) <{CConv = #llvm.cconv<ccc>, TailCallKind = #llvm.tailcallkind<none>, callee = @"pick#0", fastmathFlags = #llvm.fastmath<none>, op_bundle_sizes = array<i32>, operandSegmentSizes = array<i32: 2, 0>}> : (!llvm.ptr, i64) -> i32 loc("thin.med":5:13)
-    "llvm.return"(%value) : (i32) -> () loc("thin.med":7:5)
-  }) {medusa.mode = "standard"} : () -> () loc("thin.med":4:1)
+    %values = "llvm.mlir.addressof"() <{global_name = @numbers}> : () -> !llvm.ptr loc("thin.dusa":5:18)
+    %index = "llvm.mlir.constant"() <{value = 1 : i64}> : () -> i64 loc("thin.dusa":5:30)
+    %value = "llvm.call"(%values, %index) <{CConv = #llvm.cconv<ccc>, TailCallKind = #llvm.tailcallkind<none>, callee = @"pick#0", fastmathFlags = #llvm.fastmath<none>, op_bundle_sizes = array<i32>, operandSegmentSizes = array<i32: 2, 0>}> : (!llvm.ptr, i64) -> i32 loc("thin.dusa":5:13)
+    "llvm.return"(%value) : (i32) -> () loc("thin.dusa":7:5)
+  }) {medusa.mode = "standard"} : () -> () loc("thin.dusa":4:1)
   "llvm.func"() <{CConv = #llvm.cconv<ccc>, function_type = !llvm.func<i32 (i32, ptr)>, linkage = #llvm.linkage<external>, sym_name = "main", visibility_ = 0 : i64}> ({
   ^entry(%count: i32, %arguments: !llvm.ptr):
-    %entry = "llvm.mlir.addressof"() <{global_name = @"main#0"}> : () -> !llvm.ptr loc("thin.med":4:1)
-    %status = "llvm.call"(%count, %arguments, %entry) <{CConv = #llvm.cconv<ccc>, TailCallKind = #llvm.tailcallkind<none>, callee = @md_rt_main, fastmathFlags = #llvm.fastmath<none>, op_bundle_sizes = array<i32>, operandSegmentSizes = array<i32: 3, 0>}> : (i32, !llvm.ptr, !llvm.ptr) -> i32 loc("thin.med":4:1)
-    "llvm.return"(%status) : (i32) -> () loc("thin.med":4:1)
-  }) {medusa.mode = "standard"} : () -> () loc("thin.med":4:1)
+    %entry = "llvm.mlir.addressof"() <{global_name = @"main#0"}> : () -> !llvm.ptr loc("thin.dusa":4:1)
+    %status = "llvm.call"(%count, %arguments, %entry) <{CConv = #llvm.cconv<ccc>, TailCallKind = #llvm.tailcallkind<none>, callee = @md_rt_main, fastmathFlags = #llvm.fastmath<none>, op_bundle_sizes = array<i32>, operandSegmentSizes = array<i32: 3, 0>}> : (i32, !llvm.ptr, !llvm.ptr) -> i32 loc("thin.dusa":4:1)
+    "llvm.return"(%status) : (i32) -> () loc("thin.dusa":4:1)
+  }) {medusa.mode = "standard"} : () -> () loc("thin.dusa":4:1)
 }) {medusa.contract = {entries = ["main"], capabilities = ["x86-64-v2"]}} : () -> ()
 )";
 
@@ -90,7 +90,7 @@ static void check_object(md_view artifact, bool debug_info) {
     has_debug_info |= llvm::cantFail(section.getName()) == ".debug_info";
   CHECK(has_debug_info == debug_info);
   if (debug_info)
-    CHECK(text(artifact).find("thin.med") != std::string_view::npos);
+    CHECK(text(artifact).find("thin.dusa") != std::string_view::npos);
 }
 
 static void check_steps(const std::vector<std::string> &steps) {

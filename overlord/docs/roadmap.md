@@ -96,7 +96,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.9.3 T Formatting neither attaches nor detaches documentation | test: crates/syntax/tests/detached.rs | red: 6f2e2df4ec98 | green: 65a06b835add
   - [x] M2.9.4 T A pattern in parentheses is a group and gets no comma | test: crates/syntax/tests/pattern_group.rs | red: d942701b25f5 | green: 74a00c7bda8e
 - [ ] M2.10 F Source files end in .dusa
-  - [ ] M2.10.1 T check and fmt read a .dusa file and refuse every other extension | test: crates/cli/tests/extension.rs
+  - [x] M2.10.1 T check and fmt read a .dusa file and refuse every other extension | test: crates/cli/tests/extension.rs | red: ee8c6dc9ab93 | green: fb8aee09fbd1
 
 ### [ ] M3 Names and types | depends: M2 | covers: FR-3, FR-4, FR-54, NFR-2
 

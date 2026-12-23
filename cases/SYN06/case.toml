@@ -4,11 +4,11 @@ gate = 1
 level = ""
 
 [[run]]
-command = ["check", "reverse.med"]
+command = ["check", "reverse.dusa"]
 codes = []
 
 [[run]]
-command = ["check", "open.med"]
+command = ["check", "open.dusa"]
 exit = 1
 codes = ["M1015"]
-at = ["open.med:3:22"]
+at = ["open.dusa:3:22"]

@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// Two messages as `medusa --json` writes them.
-const MESSAGES: &str = r#"{"schema": 1, "kind": "diagnostic", "code": "M1004", "severity": "error", "message": "A tab", "cause": null, "span": {"file": "main.med", "start": {"line": 2, "column": 1, "offset": 11}, "end": {"line": 2, "column": 2, "offset": 12}}, "related": [], "help": []}
-{"schema": 1, "kind": "diagnostic", "code": "M3102", "severity": "error", "message": "Cannot replace", "cause": null, "span": {"file": "main.med", "start": {"line": 4, "column": 5, "offset": 58}, "end": {"line": 4, "column": 19, "offset": 72}}, "related": [{"label": "loan begins", "span": {"file": "main.med", "start": {"line": 3, "column": 11, "offset": 38}, "end": {"line": 3, "column": 26, "offset": 53}}}], "help": []}
+const MESSAGES: &str = r#"{"schema": 1, "kind": "diagnostic", "code": "M1004", "severity": "error", "message": "A tab", "cause": null, "span": {"file": "main.dusa", "start": {"line": 2, "column": 1, "offset": 11}, "end": {"line": 2, "column": 2, "offset": 12}}, "related": [], "help": []}
+{"schema": 1, "kind": "diagnostic", "code": "M3102", "severity": "error", "message": "Cannot replace", "cause": null, "span": {"file": "main.dusa", "start": {"line": 4, "column": 5, "offset": 58}, "end": {"line": 4, "column": 19, "offset": 72}}, "related": [{"label": "loan begins", "span": {"file": "main.dusa", "start": {"line": 3, "column": 11, "offset": 38}, "end": {"line": 3, "column": 26, "offset": 53}}}], "help": []}
 {"schema": 1, "kind": "summary", "errors": 2, "warnings": 0, "exit": 1}
 "#;
 
@@ -114,8 +114,8 @@ fn compares_codes_places_and_related_places() {
         )
     };
     let codes = "codes = [\"M1004\", \"M3102\"]\n";
-    let at = "at = [\"main.med:2:1\", \"main.med:4:5\"]\n";
-    let related = "related = [[], [\"main.med:3:11\"]]\n";
+    let at = "at = [\"main.dusa:2:1\", \"main.dusa:4:5\"]\n";
+    let related = "related = [[], [\"main.dusa:3:11\"]]\n";
     Cases::passes(&run(&format!("{codes}{at}{related}")));
     Cases::passes(&run(at));
     for (wrong, named) in [
@@ -123,11 +123,11 @@ fn compares_codes_places_and_related_places() {
         ("codes = []\n", "M1004"),
         ("codes = [\"M3102\", \"M1004\"]\n", "M3102"),
         (
-            "at = [\"main.med:2:1\", \"main.med:4:6\"]\n",
-            "main.med:4:5",
+            "at = [\"main.dusa:2:1\", \"main.dusa:4:6\"]\n",
+            "main.dusa:4:5",
         ),
-        ("related = [[], []]\n", "main.med:3:11"),
-        ("related = [[]]\n", "main.med:3:11"),
+        ("related = [[], []]\n", "main.dusa:3:11"),
+        ("related = [[]]\n", "main.dusa:3:11"),
     ] {
         let said = Cases::fails(&run(wrong));
         assert!(said.contains(named), "{wrong} gave {said}");
@@ -164,7 +164,7 @@ fn compares_files_and_keeps_the_case_as_it_is() {
     let cases = Cases::new();
     cases.add(
         "SYN01",
-        "[[run]]\ncommand = [\"-c\", \"cat a.med > b.med; rm messages\"]\nwrite = { \"a.med\" = \"one\", \"new/c.med\" = \"\" }\nfiles = { \"b.med\" = \"one\", \"a.med\" = \"*\", \"new/c.med\" = \"\" }\nabsent = [\"messages\"]\n\n[[run]]\ncommand = [\"-c\", \"cat b.med\"]\nstdout = \"one\"\n",
+        "[[run]]\ncommand = [\"-c\", \"cat a.dusa > b.dusa; rm messages\"]\nwrite = { \"a.dusa\" = \"one\", \"new/c.dusa\" = \"\" }\nfiles = { \"b.dusa\" = \"one\", \"a.dusa\" = \"*\", \"new/c.dusa\" = \"\" }\nabsent = [\"messages\"]\n\n[[run]]\ncommand = [\"-c\", \"cat b.dusa\"]\nstdout = \"one\"\n",
     );
     for _ in 0..2 {
         let output = cases.run(&["SYN01"]);
@@ -179,7 +179,7 @@ fn compares_files_and_keeps_the_case_as_it_is() {
 
     for (expected, named) in [
         ("files = { \"messages\" = \"x\" }", "messages"),
-        ("files = { \"none.med\" = \"*\" }", "none.med"),
+        ("files = { \"none.dusa\" = \"*\" }", "none.dusa"),
         ("absent = [\"messages\"]", "messages"),
     ] {
         let said = Cases::fails(&format!(

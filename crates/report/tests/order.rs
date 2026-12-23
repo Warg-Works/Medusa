@@ -28,8 +28,8 @@ fn json_lines(diagnostics: Vec<Diagnostic>, exit: i32) -> Vec<Value> {
 #[test]
 fn orders_by_file_then_place_then_code() {
     let mixed = || {
-        let a = Source::new("a.med", "0123456789\n0123456789\n");
-        let b = Source::new("b.med", "0123456789\n");
+        let a = Source::new("a.dusa", "0123456789\n0123456789\n");
+        let b = Source::new("b.dusa", "0123456789\n");
         vec![
             at(&b, "M1003", 0),
             at(&a, "M1012", 11),
@@ -63,7 +63,7 @@ fn orders_by_file_then_place_then_code() {
 
 #[test]
 fn the_summary_is_the_last_line_of_json_only() {
-    let source = Source::new("a.med", "0123456789\n");
+    let source = Source::new("a.dusa", "0123456789\n");
     let found = || {
         vec![
             at(&source, "M1012", 3),
@@ -87,7 +87,7 @@ fn the_summary_is_the_last_line_of_json_only() {
 
 #[test]
 fn shows_at_most_100_errors_and_100_warnings_and_counts_all() {
-    let source = Source::new("a.med", "x".repeat(1000));
+    let source = Source::new("a.dusa", "x".repeat(1000));
     let many = || {
         (0..250)
             .flat_map(|offset| {
@@ -115,7 +115,7 @@ fn shows_at_most_100_errors_and_100_warnings_and_counts_all() {
 
 #[test]
 fn says_only_what_was_left_out() {
-    let source = Source::new("a.med", "x".repeat(200));
+    let source = Source::new("a.dusa", "x".repeat(200));
     let errors: Vec<_> = (0..101)
         .map(|offset| at(&source, "M1012", offset))
         .collect();

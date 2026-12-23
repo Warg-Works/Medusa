@@ -10,7 +10,7 @@ const REGION: &str = "values[]";
 const KIND: &str = "read";
 const ENTRY: &str = "main";
 const MODE: &str = "standard";
-const SOURCE: &str = "thin.med";
+const SOURCE: &str = "thin.dusa";
 
 /// The two build profiles supported by the compiler driver.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

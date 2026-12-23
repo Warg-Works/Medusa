@@ -4,7 +4,7 @@ gate = 1
 level = ""
 
 [[run]]
-command = ["check", "main.med"]
+command = ["check", "main.dusa"]
 exit = 1
 codes = ["M1004"]
-at = ["main.med:2:1"]
+at = ["main.dusa:2:1"]

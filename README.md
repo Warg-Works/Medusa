@@ -1,7 +1,7 @@
 # Medusa
 
 Medusa is a statically typed systems language in development. On x86-64 Linux it
-checks the grammar of a `.med` file and formats it. It does not compile your files
+checks the grammar of a `.dusa` file and formats it. It does not compile your files
 yet; it can build and run one built-in program.
 See the [specification](docs/specification.md) for the language and release scope.
 
@@ -20,11 +20,11 @@ medusa=$cache/container/cargo-target/debug/medusa   # host/ instead of container
 directly for your files:
 
 ```sh
-printf 'fn main()->i32:\n    value=[1,2,3]\n    return value[0]\n' > hello.med
-$medusa check hello.med         # no output: no grammar mistakes
-$medusa fmt --check hello.med   # error[M1019], exit status 1
-$medusa fmt hello.med           # rewrites the file
-cat hello.med
+printf 'fn main()->i32:\n    value=[1,2,3]\n    return value[0]\n' > hello.dusa
+$medusa check hello.dusa         # no output: no grammar mistakes
+$medusa fmt --check hello.dusa   # error[M1019], exit status 1
+$medusa fmt hello.dusa           # rewrites the file
+cat hello.dusa
 ```
 
 ```text
@@ -34,8 +34,8 @@ fn main() -> i32:
 ```
 
 ```text
-medusa check FILE.med [--json]
-medusa fmt [--check] FILE.med [--json]
+medusa check FILE.dusa [--json]
+medusa fmt [--check] FILE.dusa [--json]
 ```
 
 - `check` reports every grammar mistake with its line and column. It does not
@@ -60,7 +60,7 @@ python3 tools/dev.py run -- run --thin 1
 ```
 
 It prints `picked` and exits with status 42. The program is
-[`thin.med`](crates/plan/src/thin.med); the number after `--thin` replaces the
+[`thin.dusa`](crates/plan/src/thin.dusa); the number after `--thin` replaces the
 index in `pick([7, 42, 9], 1)`.
 
 | Index | Result |
@@ -71,7 +71,7 @@ index in `pick([7, 42, 9], 1)`.
 
 ```text
 trap: index 3 is out of range for length 3, in values[index]
-  --> thin.med:2:12
+  --> thin.dusa:2:12
 error[M8001]: Program ended with signal: 6 (SIGABRT) (core dumped)
 ```
 

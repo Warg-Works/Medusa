@@ -5,9 +5,9 @@ level = ""
 
 # If the block ended at the first ]$, its last line would be read as code.
 [[run]]
-command = ["check", "main.med"]
+command = ["check", "main.dusa"]
 codes = []
 
 [[run]]
-command = ["fmt", "--check", "main.med"]
+command = ["fmt", "--check", "main.dusa"]
 codes = []

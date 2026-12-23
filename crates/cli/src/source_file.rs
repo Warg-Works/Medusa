@@ -12,7 +12,7 @@ mod replace;
 
 pub(super) fn is_source_path(arg: &OsStr) -> bool {
     !arg.as_encoded_bytes().starts_with(b"-")
-        && Path::new(arg).extension() == Some(OsStr::new("med"))
+        && Path::new(arg).extension() == Some(OsStr::new("dusa"))
 }
 
 pub(super) fn run(args: &[OsString], format: bool) -> Result<(u8, Vec<Diagnostic>), Failure> {
@@ -26,14 +26,14 @@ pub(super) fn run(args: &[OsString], format: bool) -> Result<(u8, Vec<Diagnostic
             _ if path.is_none() && is_source_path(arg) => path = Some(Path::new(arg)),
             _ if path.is_none() && !arg.as_encoded_bytes().starts_with(b"-") => {
                 return Err(usage(format!(
-                    "Expected a .med source file, found {:?}",
+                    "Expected a .dusa source file, found {:?}",
                     arg.to_string_lossy()
                 )));
             }
             _ => return Err(argument(arg)),
         }
     }
-    let path = path.ok_or_else(|| usage("Expected one .med source file"))?;
+    let path = path.ok_or_else(|| usage("Expected one .dusa source file"))?;
     let name = path.to_string_lossy();
     let read_error = |error: io::Error| Failure {
         diagnostic: Diagnostic::error("M8004", format!("Cannot read source file {name:?}"))

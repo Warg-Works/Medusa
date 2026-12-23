@@ -47,14 +47,14 @@ fn every_example_is_a_real_message() {
     for (code, text) in MISTAKES {
         let nested = format!("X = {}1{}\n", "(".repeat(200), ")".repeat(200));
         let text = if text.is_empty() { &nested } else { text };
-        let found = parse(&Source::new("a.med", text)).diagnostics;
+        let found = parse(&Source::new("a.dusa", text)).diagnostics;
         assert_eq!(found.len(), 1, "{code}");
         assert_eq!(found[0].code, code);
         assert_eq!(found[0].message, example(code), "{code}");
     }
-    let broken = decode("a.med", vec![0xff]).unwrap_err();
+    let broken = decode("a.dusa", vec![0xff]).unwrap_err();
     assert_eq!((broken.code, broken.message), ("M1001", example("M1001")));
-    let large = decode("a.med", vec![b' '; MAX_BYTES + 1]).unwrap_err();
+    let large = decode("a.dusa", vec![b' '; MAX_BYTES + 1]).unwrap_err();
     assert_eq!((large.code, large.message), ("M1002", example("M1002")));
 }
 
