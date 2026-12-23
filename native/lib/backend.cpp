@@ -8,6 +8,13 @@
 
 namespace {
 
+// An allocation failure or a throwing callback still gets a complete refusal.
+md_output internalError{
+    {}, {},
+    "{\"schema\":1,\"kind\":\"diagnostic\",\"code\":\"M6005\",\"severity\":\"error\","
+    "\"message\":\"internal failure in md_compile\",\"cause\":null,\"span\":null,"
+    "\"related\":[],\"help\":[]}\n"};
+
 // An older caller may supply only the prefix, without md_request alignment.
 uint32_t read_prefix(const void *address, size_t offset) {
   uint32_t value;
@@ -39,8 +46,11 @@ md_status md_query(md_info *info) {
 }
 
 md_status md_compile(const md_request *request, md_output **output) {
-  if (!request)
+  if (!request) {
+    if (output)
+      *output = &internalError;
     return MD_INTERNAL;
+  }
   if (read_prefix(request, offsetof(md_request, struct_size)) < sizeof(md_request))
     return MD_VERSION;
   if (read_prefix(request, offsetof(md_request, abi_version)) != MD_ABI_VERSION ||
@@ -56,6 +66,7 @@ md_status md_compile(const md_request *request, md_output **output) {
     *output = result.release();
     return status;
   } catch (...) {
+    *output = &internalError;
     return MD_INTERNAL;
   }
 }
@@ -72,4 +83,7 @@ md_view md_output_diagnostics(const md_output *output) {
   return output ? view(output->diagnostics) : md_view{};
 }
 
-void md_output_release(md_output *output) { delete output; }
+void md_output_release(md_output *output) {
+  if (output != &internalError)
+    delete output;
+}

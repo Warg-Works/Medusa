@@ -23,6 +23,72 @@
 namespace medusa {
 namespace {
 
+mlir::LogicalResult verifyContract(mlir::ModuleOp module) {
+  const auto contract = module->getAttrOfType<mlir::DictionaryAttr>(contractAttribute);
+  if (!contract)
+    return module.emitOpError("requires a medusa.contract dictionary");
+  const auto entries = contract.getAs<mlir::ArrayAttr>("entries");
+  const auto capabilities = contract.getAs<mlir::ArrayAttr>("capabilities");
+  const auto isString = [](mlir::Attribute field) { return mlir::isa<mlir::StringAttr>(field); };
+  if (!entries || !capabilities || !llvm::all_of(entries, isString) ||
+      !llvm::all_of(capabilities, isString))
+    return module.emitOpError("medusa.contract entries and capabilities must be string arrays");
+  for (const auto entry : entries) {
+    const auto name = mlir::cast<mlir::StringAttr>(entry).getValue();
+    auto function = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(name);
+    if (!function || function.isExternal())
+      return module.emitOpError("medusa.contract entry is not a defined function: ") << name;
+  }
+  return mlir::success();
+}
+
+mlir::LogicalResult verifyMedusaAttributes(mlir::Operation *op) {
+  for (const auto attribute : op->getAttrs()) {
+    const auto name = attribute.getName().strref();
+    if (!name.starts_with("medusa."))
+      continue;
+    if (name == contractAttribute && mlir::isa<mlir::ModuleOp>(op) && !op->getParentOp())
+      continue;
+    const auto value = mlir::dyn_cast<mlir::StringAttr>(attribute.getValue());
+    if (name == modeAttribute && value && mlir::isa<mlir::LLVM::LLVMFuncOp>(op))
+      continue;
+    if (name == idAttribute && value && !value.getValue().empty() &&
+        mlir::isa<mlir::LLVM::LoadOp, mlir::LLVM::StoreOp, mlir::LLVM::CallOp>(op))
+      continue;
+    return op->emitOpError("unexpected or malformed attribute ") << name;
+  }
+  return mlir::success();
+}
+
+mlir::LogicalResult matchAccesses(mlir::Block &block, AccessSites &sites) {
+  llvm::StringMap<Access> pending;
+  for (auto &op : block) {
+    if (auto access = mlir::dyn_cast<Access>(op)) {
+      const auto id = access.getId();
+      if (id.empty() || access.getRegion().empty() ||
+          (access.getKind() != "read" && access.getKind() != "write"))
+        return access.emitOpError("invalid access ID, region or kind: ") << id;
+      if (!pending.try_emplace(id, access).second)
+        return access.emitOpError("already has an unmatched access for ") << id;
+    } else if (auto id = op.getAttrOfType<mlir::StringAttr>(idAttribute)) {
+      const auto mark = pending.find(id.getValue());
+      if (mark == pending.end())
+        return op.emitOpError("medusa.id has no preceding access in this block: ") << id.getValue();
+      auto access = mark->second;
+      const auto [site, inserted] = sites.try_emplace(
+          id.getValue(), AccessSite{access.getRegion().str(), access.getKind().str()});
+      if (!inserted &&
+          (site->second.region != access.getRegion() || site->second.kind != access.getKind()))
+        return access.emitOpError("access copies disagree on region or kind: ") << id.getValue();
+      pending.erase(mark);
+    }
+  }
+  if (!pending.empty())
+    return pending.begin()->second.emitOpError("no operation carries medusa.id ")
+           << pending.begin()->first();
+  return mlir::success();
+}
+
 mlir::LogicalResult emitTrap(Trap trap, llvm::IRBuilderBase &builder,
                              mlir::LLVM::ModuleTranslation &translation) {
   const auto kinds = trap.getKinds();
@@ -114,15 +180,38 @@ void MedusaDialect::initialize() {
 }
 
 mlir::LogicalResult lower(mlir::ModuleOp module, AccessSites &sites) {
+  if (mlir::failed(verifyContract(module)))
+    return mlir::failure();
   llvm::SmallVector<Guard> guards;
   llvm::SmallVector<Access> accesses;
-  module.walk([&](Guard guard) { guards.push_back(guard); });
-  module.walk([&](Access access) { accesses.push_back(access); });
-  for (auto access : accesses) {
-    sites.try_emplace(access.getId(),
-                      AccessSite{access.getRegion().str(), access.getKind().str()});
+  const auto checked = module.walk([&](mlir::Operation *op) {
+    if (mlir::failed(verifyMedusaAttributes(op)))
+      return mlir::WalkResult::interrupt();
+    if (mlir::isa<Guard, Access, Trap>(op) &&
+        !mlir::isa_and_nonnull<mlir::LLVM::LLVMFuncOp>(op->getParentOp())) {
+      op->emitOpError("requires an llvm.func body");
+      return mlir::WalkResult::interrupt();
+    }
+    if (auto guard = mlir::dyn_cast<Guard>(op)) {
+      if (guard.getId().empty()) {
+        op->emitOpError("guard ID must not be empty");
+        return mlir::WalkResult::interrupt();
+      }
+      guards.push_back(guard);
+    } else if (auto access = mlir::dyn_cast<Access>(op)) {
+      accesses.push_back(access);
+    }
+    return mlir::WalkResult::advance();
+  });
+  if (checked.wasInterrupted() ||
+      module.walk([&](mlir::Block *block) {
+        return mlir::failed(matchAccesses(*block, sites)) ? mlir::WalkResult::interrupt()
+                                                        : mlir::WalkResult::advance();
+      }).wasInterrupted())
+    return mlir::failure();
+
+  for (auto access : accesses)
     access.erase();
-  }
   for (auto guard : guards) {
     mlir::OpBuilder builder(guard);
     auto branch = mlir::LLVM::CondBrOp::create(

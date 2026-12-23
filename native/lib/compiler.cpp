@@ -32,6 +32,8 @@ llvm::StringRef bytes(md_view view) {
   return {reinterpret_cast<const char *>(view.data), view.len};
 }
 
+bool valid(md_view view) { return view.data || view.len == 0; }
+
 void progress(const md_request &request, const llvm::Twine &step) {
   if (!request.progress)
     return;
@@ -49,6 +51,11 @@ md_status fail(md_output &output, md_status status, llvm::StringRef reason) {
       {"related", llvm::json::Array{}}, {"help", llvm::json::Array{}}})
               << '\n';
   return status;
+}
+
+md_status invalidIR(md_output &output, llvm::StringRef reason) {
+  return output.diagnostics.empty() ? fail(output, MD_INVALID_IR, reason)
+                                    : MD_INVALID_IR;
 }
 
 void prepareTarget() {
@@ -125,6 +132,10 @@ char AnnounceFunction::ID = 0;
 } // namespace
 
 md_status compile(const md_request &request, md_output &output) {
+  if (!valid(request.triple) || !valid(request.cpu))
+    return fail(output, MD_UNSUPPORTED, "target or CPU view has no data");
+  if (!valid(request.module) || request.module.len == 0)
+    return fail(output, MD_INVALID_IR, "missing MLIR module");
   const auto tripleName = bytes(request.triple);
   const auto cpu = bytes(request.cpu);
   if (tripleName != "x86_64-unknown-linux-gnu")
@@ -156,20 +167,24 @@ md_status compile(const md_request &request, md_output &output) {
   mlir::registerLLVMDialectTranslation(registry);
   mlir::MLIRContext context(registry, mlir::MLIRContext::Threading::DISABLED);
   mlir::ScopedDiagnosticHandler diagnostics(&context, [&](mlir::Diagnostic &diagnostic) {
+    if (diagnostic.getSeverity() != mlir::DiagnosticSeverity::Error)
+      return;
     std::string message;
     llvm::raw_string_ostream stream(message);
+    diagnostic.getLocation().print(stream);
+    stream << ": ";
     diagnostic.print(stream);
     fail(output, MD_INVALID_IR, message);
   });
   auto source = mlir::parseSourceString<mlir::ModuleOp>(bytes(request.module),
                                                        mlir::ParserConfig(&context));
   if (!source)
-    return MD_INVALID_IR;
+    return invalidIR(output, "could not parse MLIR module");
 
   progress(request, "pass convert");
   AccessSites sites;
   if (mlir::failed(lower(*source, sites)) || mlir::failed(mlir::verify(*source)))
-    return MD_INVALID_IR;
+    return invalidIR(output, "could not lower MLIR module");
   source->getOperation()->setAttr(
       "llvm.target_triple", mlir::StringAttr::get(&context, tripleName));
   source->getOperation()->setAttr("llvm.data_layout", mlir::StringAttr::get(
@@ -178,14 +193,14 @@ md_status compile(const md_request &request, md_output &output) {
     mlir::PassManager debug(&context);
     debug.addPass(mlir::LLVM::createDIScopeForLLVMFuncOpPass());
     if (mlir::failed(debug.run(*source)))
-      return MD_INVALID_IR;
+      return invalidIR(output, "could not add debug scopes to MLIR module");
   }
 
   progress(request, "pass translate");
   llvm::LLVMContext llvmContext;
   auto module = mlir::translateModuleToLLVMIR(source->getOperation(), llvmContext, "medusa");
   if (!module)
-    return fail(output, MD_INVALID_IR, "module could not be translated to LLVM IR");
+    return invalidIR(output, "module could not be translated to LLVM IR");
   auto metadata = evidence(*module, cpu, sites);
   requireRuntimeVersion(*module);
 

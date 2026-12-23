@@ -24,6 +24,7 @@ using AccessSites = llvm::StringMap<AccessSite>;
 
 inline constexpr char idAttribute[] = "medusa.id";
 inline constexpr char modeAttribute[] = "medusa.mode";
+inline constexpr char contractAttribute[] = "medusa.contract";
 
 mlir::LogicalResult lower(mlir::ModuleOp module, AccessSites &sites);
 

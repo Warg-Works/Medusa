@@ -45,7 +45,7 @@ From what the user sees down to the shared basics. A component uses only its own
 - **Properties**: prove (planned), eval (planned)
 - **Front end**: check (planned), syntax (planned)
 - **Reports**: report (planned)
-- **Native code**: MedusaNative, runtime (planned)
+- **Native code**: MedusaNative, MedusaNative/lib, runtime (planned)
 
 ## Allowed exceptions
 
@@ -121,9 +121,9 @@ flowchart TB
     end
     subgraph layer6["Native code"]
         n_MedusaNative["MedusaNative"]
+        n_MedusaNative_lib["MedusaNative/lib"]
         n_runtime["runtime"]
     end
-    n_MedusaNative_lib["MedusaNative/lib"]
     n_MedusaNative_lib --> n_MedusaNative
     n_backend --> n_plan
     n_backend --> n_report
@@ -146,7 +146,7 @@ flowchart TB
 | syntax | Planned | Front end |
 | [report](../docs/map/report.md) | Diagnostics, their codes, and their text and JSON form. | Reports |
 | [MedusaNative](../docs/map/MedusaNative.md) | - | Native code |
+| [MedusaNative/lib](../docs/map/MedusaNative-lib.md) | - | Native code |
 | [runtime](../docs/map/runtime.md) | The runtime that is linked into every compiled program. | Native code |
-| [MedusaNative/lib](../docs/map/MedusaNative-lib.md) | - | - |
 
 <!-- /overlord:map -->

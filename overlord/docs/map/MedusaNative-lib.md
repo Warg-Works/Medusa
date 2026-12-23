@@ -6,6 +6,7 @@ No description yet.
 
 - **Path:** `native/lib`
 - **Language:** C++
+- **Layer:** Native code
 - **Uses:** [MedusaNative](MedusaNative.md)
 - **Used by:** nothing in this project
 - **Overview:** [graph.md](../../tooling/graph.md)
@@ -17,9 +18,9 @@ In `native/lib`.
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
 | `backend.cpp` | Exposes the native compiler through the versioned C ABI. | read_prefix, view, md_query, md_compile, md_output_artifact, md_output_metadata, md_output_diagnostics, md_output_release | compiler.h |
-| `compiler.cpp` | Runs the MLIR-to-LLVM object pipeline with one context per request. | bytes, progress, fail, prepareTarget, requireRuntimeVersion, optimize, AnnounceFunction | compiler.h, dialect.h, evidence.h |
+| `compiler.cpp` | Runs the MLIR-to-LLVM object pipeline with one context per request. | bytes, valid, progress, fail, invalidIR, prepareTarget, requireRuntimeVersion, optimize, AnnounceFunction | compiler.h, dialect.h, evidence.h |
 | `compiler.h` | Native compilation result storage and request implementation behind the C ABI. | md_output, compile | - |
-| `dialect.cpp` | Lowers Medusa operations and preserves their IDs on LLVM instructions. | emitTrap, Translation | dialect.h |
+| `dialect.cpp` | Lowers Medusa operations and preserves their IDs on LLVM instructions. | verifyContract, verifyMedusaAttributes, matchAccesses, emitTrap, Translation | dialect.h |
 | `dialect.h` | Private dialect interface and access declarations carried across lowering. | AccessSite, AccessSites, lower | - |
 | `evidence.cpp` | Collects the LLVM signatures and surviving guard and access IDs. | idOf, signature | evidence.h |
 | `evidence.h` | Reads object metadata from the translated LLVM module before optimization. | evidence | dialect.h |
