@@ -61,3 +61,8 @@ What the next session needs and no other record says. Keep it under a page: dele
 - The production and testing libraries share `medusa_backend_objects`. Both are identical until M1.4 links fault hooks into the testing library only.
 - Serialize evidence before running LLVM optimization: `llvm::json::Value` constructed from `StringRef` borrows strings from functions and metadata that optimization can remove.
 - M1.1 uses `tools/dev.py test -- native versions compile refusals guards` as one feature check. The check tool refuses an inline shell loop.
+
+## M1.3.4, copied-executable fixture
+
+- M1.1 and M1.2 are gated. Runtime, `build` and `run` passed and are committed through M1.3.3. `tools/dev.py lint` passed. The native runtime version is now an external `i8` constant with a retained object relocation, matching Rust's `u8` symbol.
+- M1.3.4 check `9131c339bf26` failed before the CLI ran: `support/mod.rs:125` got `ETXTBSY` spawning a copied executable. The linker and native-refusal cases failed in three parallel runs. The same test binary and all seven assertions passed in the same Podman image with `RUST_TEST_THREADS=1` supplied via `podman run --env`. The likely cause is an open destination from a fixture copy that a concurrently forked child briefly inherits. Review this through `work.py dispute --id M1.3.4`; no test was edited.

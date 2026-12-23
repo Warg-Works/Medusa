@@ -35,8 +35,8 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 - Current step and substep: 3.4
 - Step file: overlord/3_development_loop/4_build_task/skills.md
 - Status: Active
-- Last confirmed decision: Gated M1.3.3.
-- Next action: Write least code to make M1.3.4 pass, then run check, then gate it.
+- Last confirmed decision: Test of M1.3.4: disputed.
+- Next action: Decide the dispute about the test of M1.3.4 (overlord/docs/reviews/M1.md) from the specification: test right (dispute --outcome passed), test wrong (--outcome failed) or the specification unclear (--outcome skipped). You wrote neither the test nor the code.
 - Skipped steps or substeps:
 
 ### Step Checklist
