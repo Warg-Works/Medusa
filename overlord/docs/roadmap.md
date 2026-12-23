@@ -54,7 +54,7 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
 - [x] M1.5 F Fix: each concurrent run executes its own build | gate: 28488049d4ad
   - [x] M1.5.1 T medusa run starts the program it built while others build in the same folder | test: crates/cli/tests/overlap.rs | red: 4afa4c2099ed | green: 1c79da8e551f
 
-### [x] M2 Source text and messages | depends: none | covers: FR-1, NFR-2 | deviates: D-29, D-30, D-31 | ui: none | path: full | hunts: 3 | failed hunts: 3 | hunted: 2026-12-23 0394acc88022 671379e666d8 | leftovers: M23 | docs: 2026-12-23 | gate: f18e931e62a7
+### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2 | deviates: D-29, D-30, D-31 | ui: none | path: full | hunts: 3 | failed hunts: 3 | hunted: 2026-12-23 0394acc88022 671379e666d8 | leftovers: M23
 
 Lexer, tree that keeps everything, recovery after errors, `medusa fmt`, messages as text and JSON, the runner for cases, and a small `check` for one file, which M9 completes. Settles Q-2.
 
@@ -90,6 +90,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.7.3 T check accepts what fmt writes, also where a bracket takes no last comma | test: crates/cli/tests/round_trip.rs | red: 4f969e7cea47 | green: 0fd85a79d4d4
 - [x] M2.8 F Fix: What the second hunt found in check and fmt | gate: 36d29c0c188a
   - [x] M2.8.1 T An index can call write, and a type in parentheses stays readable | test: crates/syntax/tests/write_call.rs | red: ed0c29790680 | green: 9a31e2be0c01
+- [ ] M2.9 F Fix: What the review found in fmt
 
 ### [ ] M3 Names and types | depends: M2 | covers: FR-3, FR-4, FR-54, NFR-2
 
@@ -298,3 +299,16 @@ Build on Windows as on Linux, and everything in the specification is done and ch
 - (M2) `crates/syntax/src/parse/statement.rs`, statement — an expression statement that begins with a variable `on` before an operator that is a word, such as `on is b`, is read as an `on` block and rejected. `(on is b)` works.
 - (M2) `crates/syntax/src/parse/expression.rs:380–407` — `check --json` accepts `a[write(k=dyn T)]` and `a[write(dyn T, 0)]` without a diagnostic, though neither argument list can be a single unnamed type. A bare generic default, `alias A[T=write(dyn Trait)] = T`, is also accepted; the previous parser refused it at `dyn`.
 - (M2) `crates/syntax/src/parse/expression.rs:181` — Removing the first-postfix guard in scratch left all seven existing `write_call` tests green. Require M1012 at `dyn` in `X = a[write(b)(dyn T)]` and `X = a[write.b(dyn T)]`. The unmodified CLI rejects them with JSON spans `1:16–1:19` and `1:15–1:18`, respectively; both were accepted by the mutated parser.
+- (M2) `crates/syntax/tests/layout.rs:15–20,285–309` — the sample and mixture tests ignore commas and compare tokens, not trees; compare the outline before and after `fmt`, and the commas of tuples of one. Best done together with the review's repairs.
+- (M2) `crates/syntax/src/format.rs:340–345` — `# Copyright 2026`, empty line, `fn main():` loses the empty line, so the header of a file sticks to its first function. Before `import a` it stays.
+- (M2) `crates/syntax/src/format/wrap.rs:401` — `alias A = G[write(dyn T  # c` with `)]` on the next line gets a comma after `dyn T`, though a parenthesized type takes none in Appendix A. Belongs with M23.
+- (M2) `crates/syntax/src/parse/expression.rs:514–518` — a function can be named `to`, but `from a import to`, `use Tensor.to` and `rename Tensor.to as move_to` give M1017.
+- (M2) `crates/syntax/src/parse/expression.rs:135` — `x: extern = ...` in a function is rejected at `=` with “Expected an ABI string”, though `extern` can name a type. Another place than `type A: extern`.
+- (M2) `crates/syntax/src/parse/expression.rs:94–102` — `X = a[shared]` gives M1012 at `]`, though `type_name` in Appendix A allows `shared` and `weak` without arguments.
+- (M2) `crates/syntax/src/parse/expression.rs:169–200` — types accept what `type_atom` does not have: `list[int][3]`, `int?[3]`, `a[]`, `(int).x`, `dyn dyn T`, `dyn fn() -> int`.
+- (M2) `crates/syntax/src/parse/expression.rs`, `group` — `a[x for x in y]` is accepted, though `indices` in Appendix A has no comprehension.
+- (M2) `crates/syntax/src/parse.rs:83` — a line with 3 spaces after a body with 4 says “Unexpected indentation without a block header”, though it is less indented.
+- (M2) `crates/syntax/src/parse/declaration.rs:17` — `@a`, `@b`, empty line, end of file marks `4:1`; M1012 should mark the place after `@b`.
+- (M2) `crates/cli/src/main.rs:108` — `medusa` without arguments names `build`, `run` and `--version`, but not `check` or `fmt`.
+- (M2) `crates/cli/src/source_file/replace.rs:25,36` — `fmt` rewrites a file with mode 0444 and exits 0, and a second hard link keeps the old text. Decide both and document them.
+- (M2) `crates/syntax/src/format.rs` — spaces at the end of a `#` comment stay, and `fmt --check` accepts them. 1.N3 does not say which is right.

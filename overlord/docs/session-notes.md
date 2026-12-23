@@ -297,3 +297,16 @@ What the next session needs and no other record says. Keep it under a page: dele
 - Confirmed `tools/check.py` covers the affected backend, CLI, conformance, report and syntax tests, all three named Python checks and the style-board check. Workspace lint passed.
 - Fresh module check `f18e931e62a7` passed: one-byte core-limit preflight, five native tests, Rust workspace suite, ordinary build, eight conformance cases and case selection, headless startup, and four style-board accessibility configurations. The M2 gate accepted the evidence. This does not close the documented formatter defect tracked in M23.
 - Next: independent review in a fresh OpenCode Opus session at `high` effort. M2 has not been signed off, pushed or merged.
+
+## M2, review failed; M2.9 opened
+
+- The independent review of M2 found four serious defects, all in the formatter, recorded in [reviews/M2.md](reviews/M2.md) and each run again with the built `medusa`: an unstable choice between equally wide brackets, the wrong empty line removed between comments, detached documentation attached to the next member, and a comma added to a parenthesized pattern. 13 smaller findings went to the Backlog. The review tool tests nothing: no check was run for a gate here.
+- M2 is reopened and M2.9 has no tasks yet. The planner adds one task with its own regression for each defect, test first. Assert the exact text of the first `fmt`, that a second `fmt` changes nothing, that `fmt --check` passes, and that the outline of the tree and the M1014 warning are the same before and after. Say the rule for a tie in 1.N3, and in Appendix A that `(p)` in a pattern is a group.
+- M23 (call of `write` with several arguments) is untouched. After M2.9: hunt or review of the fixes as `resume` says, documentation, a fresh `tools/check.py` module check, and the review of the fixes.
+- To run the built `medusa` by hand, use the image that `tools/dev.py` names. `localhost/wargworks-check` prints a harmless glibc warning on standard error.
+- No product code or test changed. Nothing pushed or merged.
+
+## Missed so far
+
+- Formatter tests that leave out commas or compare words pass when a comma or an empty line changes the meaning. Compare the outline and the diagnostics before and after `fmt`.
+- Tests of formatting twice had no ties: several equally wide brackets with different numbers of tokens, and several groups of comments at the start of a block or before `else`.
