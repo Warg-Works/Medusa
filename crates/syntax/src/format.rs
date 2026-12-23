@@ -184,13 +184,18 @@ fn collect<'a>(node: Node<'a>, depth: usize, out: &mut Vec<Piece<'a>>) {
                 }
             }
             Element::Token(token) => {
-                out.push(Piece::token(token, kind, nested));
-                if kind == Suite && token.text() == ":" {
+                let mut piece = Piece::token(token, kind, nested);
+                if first_suite_child && token.kind() == TokenKind::Doc {
+                    // A detached document starts the block even without a declaration node.
+                    piece.boundary = Boundary::BlockStart;
+                    first_suite_child = false;
+                } else if kind == Suite && token.text() == ":" {
                     nested = depth + 1;
                 } else if kind == Parameters && token.text() == "=" {
                     // Defaults belong to individual Parameter nodes; the policy owns `=` directly.
                     out[start].allow_trailing = false;
                 }
+                out.push(piece);
             }
         }
     }
