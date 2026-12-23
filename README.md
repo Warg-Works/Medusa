@@ -1,9 +1,55 @@
 # Medusa
 
-Medusa is a statically typed systems language in development. It does not compile
-your `.med` files yet. So far it can build and run one built-in program on x86-64
-Linux, to prove the path from the compiler to a running program.
+Medusa is a statically typed systems language in development. On x86-64 Linux it
+checks the grammar of a `.med` file and formats it. It does not compile your files
+yet; it can build and run one built-in program.
 See the [specification](docs/specification.md) for the language and release scope.
+
+## Check and format a file
+
+After the [setup](#develop-on-fedora-45), from the repository root, build
+`medusa` and name it:
+
+```sh
+python3 tools/dev.py run -- --version
+cache=$(python3 -B -c 'import sys; sys.path.insert(0, "tools"); import dev; print(dev.CACHE)')
+medusa=$cache/container/cargo-target/debug/medusa   # host/ instead of container/ for a host build
+```
+
+`tools/dev.py run` starts `medusa` in its own work folder, so call the program
+directly for your files:
+
+```sh
+printf 'fn main()->i32:\n    value=[1,2,3]\n    return value[0]\n' > hello.med
+$medusa check hello.med         # no output: no grammar mistakes
+$medusa fmt --check hello.med   # error[M1019], exit status 1
+$medusa fmt hello.med           # rewrites the file
+cat hello.med
+```
+
+```text
+fn main() -> i32:
+    value = [1, 2, 3]
+    return value[0]
+```
+
+```text
+medusa check FILE.med [--json]
+medusa fmt [--check] FILE.med [--json]
+```
+
+- `check` reports every grammar mistake with its line and column. It does not
+  check names or types yet, so an unknown name passes.
+- `fmt` rewrites the file in place. A file with errors stays as it was. `fmt
+  --check` changes nothing. There are no layout settings.
+- Indent with four spaces. A tab gives `error[M1004]`.
+- One file per call, 16 MiB at most. Exit status 0 without errors (also with
+  warnings), 1 for errors in the source or a file that is not formatted, 2 for a
+  wrong command line or a file that cannot be read or written.
+- **Known fault:** `fmt` removes a needed space in a call of `write` with more
+  than one argument inside an index: `table[write(shared [1], 0)]` becomes
+  `table[write(shared[1], 0)]`, which means something else, and `check` accepts
+  it.
 
 ## Try the built-in program
 
@@ -44,10 +90,11 @@ medusa --version
 - `run` builds, then runs what it built, and exits with the program's status.
 - `--json` writes messages and a closing summary to standard error, one JSON
   object on each line. The program's own output stays on standard output.
-- `medusa` exits with 2 for a wrong command line, a missing part of the
-  installation or a file it cannot write, with 3 when the compiler or linker
+- `build` and `run` exit with 2 for a wrong command line, a missing part of the
+  installation or a file they cannot write, with 3 when the compiler or linker
   fails, and with 128 plus the signal number when the program is killed.
-  [`codes.toml`](crates/report/codes.toml) lists the message codes.
+- [`codes.toml`](crates/report/codes.toml) lists the message codes. The JSON form
+  is described under [diagnostics](docs/specification/contracts.md#diagnostics).
 
 ## Develop on Fedora 45
 
@@ -77,7 +124,9 @@ Linux cache. The checkout stays on the Windows-formatted drive; artifacts go to
 
 ```sh
 python3 tools/dev.py run -- --version   # prints medusa 0.0.0
-python3 tools/dev.py test              # native, Rust and ordinary-build tests
+python3 tools/dev.py test              # native, Rust, ordinary-build tests and cases
+python3 tools/dev.py cases             # the cases in cases/
+python3 tools/dev.py cases -- SYN02    # one case
 python3 tools/dev.py test -- rust report unplaced   # one Rust test
 python3 tools/dev.py test -- native versions        # one native test
 python3 tools/dev.py test -- release   # no planted test faults in the ordinary build
@@ -87,6 +136,9 @@ python3 tools/dev.py lint              # rustfmt and Clippy
 On the Fedora 45 workstation, the first startup from an empty build directory
 took 3.35 s in rootless Podman with Rust 1.100.0 and LLVM/MLIR 23.1.8 (not
 including image setup).
+
+`python3 tools/check.py` runs the compiler tests, the cases, startup and the
+style-board accessibility test in one command.
 
 Run the full local pipeline on a clean checkout with
 `python3 overlord/tooling/pipeline.py --ci`. The accessibility and dependency

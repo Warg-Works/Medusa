@@ -286,3 +286,8 @@ What the next session needs and no other record says. Keep it under a page: dele
 ## Missed so far
 
 - A call permitted to carry one type spreads type parsing to unmistakable value arguments. Check the outline and exact layout of a multi-argument prefix expression; format/reparse/idempotence alone pass with the wrong tree.
+
+## M2, documentation
+
+- Written in `README.md`: the new "Check and format a file" section (build and name `medusa`, `check`, `fmt`, `fmt --check`, limits, exit statuses), the known `write(` formatter fault from the third hunt (M23; drop the note when M23 repairs it), and the `dev.py cases` and `tools/check.py` commands. No code touched.
+- Run while writing: the README example through the built binary, `check`, `fmt`, `fmt --check`, error cases, the known fault, and `dev.py cases` (8 of 8 passed). `tools/check.py` and the full test command were not run; this is not the module check.
