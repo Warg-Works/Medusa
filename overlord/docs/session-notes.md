@@ -86,3 +86,10 @@ What the next session needs and no other record says. Keep it under a page: dele
 ## Missed so far
 
 - Concurrent run-after-publish: a shared output name can change between publishing and starting a program. Sequential CLI tests did not show it.
+
+## M1.5, fix of the concurrent run, planned
+
+- Task M1.5.1 has its red (`4afa4c2099ed`): both cases of `crates/cli/tests/overlap.rs` start another build's program. The way to repair it is in `M1.md` under M1.5: open the linked file before the rename, start it through `/proc/self/fd/<number>`.
+- Tried in a scratch copy, since removed: with that repair `overlap` passed nine times in a row, and `run`, `build` and `refusals` passed once. No code of the project was changed.
+- `work.py check` wants the script that it runs (`tools/dev.py`) in `--file` as well.
+- After the gate of M1.5: a second hunt or module check as `resume` says, with `tools/startup_test.py` and the whole suite.
