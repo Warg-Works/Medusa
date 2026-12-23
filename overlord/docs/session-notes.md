@@ -76,3 +76,13 @@ What the next session needs and no other record says. Keep it under a page: dele
 - M1.3.4 passed again with all seven tests in parallel. M1.3 and M1.4 are gated. `python3 tools/dev.py test` passed (`df0fbc77ada7`): native and Rust suites, plus a scan and run of the ordinary build with each fault setting. It is feature evidence, not the final M1 check.
 - The CLI's `testing` feature forwards to `backend/testing`; only that child selects the testing library and varies the request ABI. Both native libraries share the pipeline objects. The `hooks.cpp` translation unit is built separately: the ordinary library links hidden no-ops, while the testing one can alter the fixed fixture before evidence collection or abort after progress is flushed.
 - The next step is the independent M1 bug hunt (3.6-hunt, opencode `openai/gpt-6.2-sol`, effort `max`). No push or merge; `main` is untouched.
+
+## M1, first bug hunt
+
+- Fix the concurrent `run` failure now, rather than defer it: correctness comes first. The independent hunt and the follow-up check both observed one invocation executing the other's fixed program in a shared working directory, in both profiles. The shared `target/<profile>/x86_64-linux/thin` pathname changes between publication and spawn.
+- Plan `F Fix: Each concurrent run executes its own build`, with a separate CLI regression test that distinguishes both programs by exit status in one working directory. Preserve the atomic public output, cleanup, and previous output after a failed build. No lock-file or cache work is needed. The other findings are Backlog items in `overlord/docs/reviews/M1.md`.
+- `work.py affected --since a63fe3c06020` found the Rust workspace, native tests, and `tools/startup_test.py`. The startup script passed on the code the hunt saw. Include startup together with the suite in the final M1 check after the fix and documentation; do not reuse the prior feature receipt.
+
+## Missed so far
+
+- Concurrent run-after-publish: a shared output name can change between publishing and starting a program. Sequential CLI tests did not show it.

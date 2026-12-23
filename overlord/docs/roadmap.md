@@ -26,7 +26,7 @@ Also written by tools: planned: <date> | was: <its number before v0.7.1>
 
 ## Milestone A CPU programs and NVIDIA compute
 
-### [ ] M1 A thin program through the whole compiler | depends: none | covers: FR-35, NFR-2 | deviates: D-26, D-27 | ui: none | path: full
+### [ ] M1 A thin program through the whole compiler | depends: none | covers: FR-35, NFR-2 | deviates: D-26, D-27 | ui: none | path: full | hunts: 1 | failed hunts: 1 | hunted: failed 15 a0d22203c998 884422835dba
 
 A fixed small program with one bounds check goes from Rust as MLIR text through C++, LLVM and the linker, and runs. Wrong versions, a dropped check and a crash of LLVM are caught. First, because it is the largest risk. It brings a small `build` and `run` for both profiles, which M9 completes. Its cases are Rust tests until M2 has the runner.
 
@@ -215,3 +215,12 @@ The same interfaces on Windows.
 Build on Windows as on Linux, and everything in the specification is done and checked.
 
 ## Backlog
+
+- (M1) `native/lib/evidence.cpp:134–140` — an optimizer-only definition can be listed as an entry despite not being emitted; use LLVM's declaration-for-linker predicate and compare metadata with defined ELF symbols. Independently checked this distinction in the installed LLVM header; the fixed program does not use that linkage.
+- (M1) `native/lib/evidence.cpp:186` — the capability record repeats the requested CPU. Before broader IR is emitted, verify effective function requirements against the plan or reject unsupported overrides. Code-inspection finding; no discrepant native artifact was established for the fixed program.
+- (M1) `crates/backend/src/validate.rs:146–153,232–234` — parsing a wrongly typed field of a known access discards its ID and place. Assert that both diagnostic formats preserve them while rejecting the malformed record. The artifact is already refused.
+- (M1) `crates/backend/src/driver.rs:240–242,271–272` — if a directory occupies the final output, M8003 names only its parent. Confirmed independently in text and JSON; test that it names `thin` too.
+- (M1) `crates/backend/src/driver.rs:58–60` — test that a dev-profile abort during emission names `emit`. The existing assertion permits `optimize` in both profiles.
+- (M1) `native/lib/evidence.cpp:118–119` — assert the exact signature for a variadic entry with a fixed argument; the fixed fixture uses no variadic entries.
+- (M1) `crates/runtime/src/lib.rs:60–81` — assert that a one-byte write succeeds and emits exactly the byte; the existing runtime cases use empty or longer writes.
+- (M1) `crates/report/src/lib.rs:54–60` — assert that a CRLF-terminated diagnostic has no trailing line break in text; the existing terminal line-break test uses LF in a cause.
