@@ -23,12 +23,13 @@ In `crates/syntax/src`.
 | `parse.rs` | Recognize syntax over the raw tokens, leaving trivia and erroneous bytes in the tree. | parse | layout, tree |
 | `parse/declaration.rs` | Parse file and member declarations, including their signatures and annotations. | access | parse, tree |
 | `parse/expression.rs` | Parse ranked expressions and the forms that only appear in their delimiters. | - | parse, parse/declaration, tree |
+| `parse/pattern.rs` | Parse binding, destructuring, literal and range patterns. | - | parse, tree |
 | `parse/statement.rs` | Parse the executable lines and blocks that can appear inside a declaration. | - | parse, tree |
-| `tree.rs` | Flat syntax storage; node and token handles borrow it rather than owning subtrees. | NodeKind, TokenKind, RawToken, Tree, Node, Token, Element, Builder | - |
+| `tree.rs` | Flat syntax storage; node and token handles borrow it rather than owning subtrees. | NodeKind, TokenKind, RawToken, Tree, Pending, Node, Token, Element, Builder | - |
 
 ## Main types
 
-The 14 most connected of 22 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
+The 14 most connected of 23 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
 
 ```mermaid
 classDiagram
@@ -37,8 +38,10 @@ classDiagram
         children: usize[]
         pending: usize[]
         mark()
+        roots_since()
+        children()
         finish()
-        tree()
+        and 1 more ()
     }
     class Element {
         <<enumeration>>
@@ -72,7 +75,7 @@ classDiagram
         Suite
         Group
         Attribute
-        and 67 more
+        and 75 more
     }
     class Parser {
         source: Source
@@ -85,7 +88,7 @@ classDiagram
         predicate()
         variant()
         abi()
-        and 12 more ()
+        and 15 more ()
     }
     class Pending {
         kind: NodeKind

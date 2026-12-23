@@ -42,12 +42,18 @@ pub enum NodeKind {
     Assignment,
     Expression,
     Return,
+    Break,
+    Continue,
     Pass,
+    Discard,
+    Defer,
     If,
     ElseIf,
     Else,
     Loop,
+    While,
     For,
+    Reduction,
     Match,
     Arm,
     Scope,
@@ -78,6 +84,8 @@ pub enum NodeKind {
     Range,
     Step,
     Launch,
+    Alternatives,
+    Destructure,
 }
 
 /// The kinds of raw tokens, including original whitespace and malformed text.
@@ -144,9 +152,9 @@ pub struct Tree {
 }
 
 /// A completed node before the builder has laid out its subtree.
-struct Pending {
-    kind: NodeKind,
-    tokens: Range<usize>,
+pub(crate) struct Pending {
+    pub kind: NodeKind,
+    pub tokens: Range<usize>,
     children: Range<usize>,
 }
 
@@ -182,6 +190,16 @@ pub(crate) struct Builder {
 impl Builder {
     pub fn mark(&self) -> usize {
         self.pending.len()
+    }
+
+    pub fn roots_since(&self, mark: usize) -> impl Iterator<Item = &Pending> + Clone {
+        self.pending[mark..].iter().map(|&index| &self.nodes[index])
+    }
+
+    pub fn children(&self, node: &Pending) -> impl Iterator<Item = &Pending> + Clone {
+        self.children[node.children.clone()]
+            .iter()
+            .map(|&index| &self.nodes[index])
     }
 
     pub fn finish(&mut self, mark: usize, kind: NodeKind, tokens: Range<usize>) {

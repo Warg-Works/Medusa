@@ -44,11 +44,19 @@ impl Parser<'_> {
     }
 
     fn form(&mut self, minimum: u8, mode: Mode) {
+        self.form_with_closure(minimum, mode, true);
+    }
+
+    pub(super) fn guard(&mut self) {
+        self.form_with_closure(0, Mode::Value, false);
+    }
+
+    fn form_with_closure(&mut self, minimum: u8, mode: Mode, closure: bool) {
         if !self.enter() {
             return;
         }
         let mark = self.mark();
-        if minimum == 0 && mode != Mode::Type && self.starts_closure() {
+        if minimum == 0 && mode != Mode::Type && closure && self.starts_closure() {
             self.closure(mark);
         } else {
             self.operand(mark, minimum, mode);
@@ -56,7 +64,7 @@ impl Parser<'_> {
             if minimum == 0 && mode != Mode::Type && !self.failed && self.eat("if") {
                 self.expression(FALLBACK);
                 if self.require("else") {
-                    self.expression(0);
+                    self.form_with_closure(0, Mode::Value, closure);
                 }
                 self.finish(mark, NodeKind::Conditional);
             }
@@ -381,7 +389,7 @@ impl Parser<'_> {
             let clause = self.mark();
             let parallel = self.eat("parallel");
             self.bump();
-            self.expression(COMPARE + 1);
+            self.pattern();
             if self.require("in") {
                 self.expression(FALLBACK);
             }
@@ -427,7 +435,7 @@ impl Parser<'_> {
         self.eat("async");
         self.eat("move");
         if self.text() == "(" {
-            self.group("(", ")", NodeKind::Parameters, Mode::Binder);
+            self.binders();
         } else {
             self.name();
         }
@@ -435,6 +443,10 @@ impl Parser<'_> {
             self.expression(0);
         }
         self.finish(mark, NodeKind::Closure);
+    }
+
+    pub(super) fn binders(&mut self) {
+        self.group("(", ")", NodeKind::Parameters, Mode::Binder);
     }
 
     fn binder(&mut self) {

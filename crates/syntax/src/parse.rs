@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 mod declaration;
 mod expression;
+mod pattern;
 mod statement;
 
 /// The grammar selected by the header of the surrounding suite.
@@ -18,7 +19,7 @@ enum Lines {
     Members,
     Enum,
     Predicates,
-    Arms,
+    Arms { values: bool },
 }
 
 /// A parser position at which a node may gather the subtrees produced since it.
@@ -91,7 +92,7 @@ impl Parser<'_> {
         self.failed = false;
         let mark = self.mark();
         if self.kind() == Some(TokenKind::Doc) {
-            if context == Lines::Body || context == Lines::Arms {
+            if matches!(context, Lines::Body | Lines::Arms { .. }) {
                 self.expected("a statement");
                 self.bump();
                 self.end_line();
@@ -104,7 +105,7 @@ impl Parser<'_> {
         }
         let kind = match context {
             Lines::Body => self.statement(mark, indent),
-            Lines::Arms => self.arm(indent),
+            Lines::Arms { values } => self.arm(indent, values),
             Lines::Enum => self.variant(),
             Lines::Predicates => {
                 self.predicate(indent);
@@ -405,10 +406,6 @@ impl Parser<'_> {
     }
 
     fn error(&mut self, code: &'static str, message: String) {
-        if self.failed {
-            return;
-        }
-        self.failed = true;
         let range = match self.token(0) {
             Some(token) if token.kind != TokenKind::Newline => token.range(),
             other => {
@@ -420,8 +417,15 @@ impl Parser<'_> {
                 offset..offset
             }
         };
-        self.diagnostics
-            .push(Diagnostic::error(code, message).at(Span::new(self.source, range)));
+        self.error_at(code, message, range);
+    }
+
+    fn error_at(&mut self, code: &'static str, message: String, range: std::ops::Range<u32>) {
+        if !self.failed {
+            self.failed = true;
+            self.diagnostics
+                .push(Diagnostic::error(code, message).at(Span::new(self.source, range)));
+        }
     }
 }
 
