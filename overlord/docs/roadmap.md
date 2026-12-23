@@ -74,7 +74,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.2.8 T The list of codes shows the real messages | test: crates/syntax/tests/codes.rs | red: f3edeb975eb8 | green: 030a85ae6803
 - [ ] M2.3 F Formatting gives one layout
   - [x] M2.3.1 T Spaces, indentation and empty lines | test: crates/syntax/tests/layout.rs | red: 1d1c13fa1ea8 | green: e435b1795cec
-  - [ ] M2.3.2 T A line of more than 100 columns is broken in its brackets | test: crates/syntax/tests/breaking.rs
+  - [x] M2.3.2 T A line of more than 100 columns is broken in its brackets | test: crates/syntax/tests/breaking.rs | red: aa94dbb203c8 | green: 9d55da8135aa
   - [ ] M2.3.3 T Every comment stays, at its place | test: crates/syntax/tests/comments.rs
 - [ ] M2.4 F medusa check and medusa fmt work on one file
   - [ ] M2.4.1 T check reports every mistake as text and as JSON, and a wrong command line is named | test: crates/cli/tests/check.rs

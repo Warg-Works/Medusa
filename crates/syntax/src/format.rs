@@ -2,6 +2,8 @@
 
 use crate::{Element, Node, NodeKind, Parsed, Token, TokenKind};
 
+mod wrap;
+
 /// Print the canonical layout without changing the meaning of the source.
 pub fn format(parsed: &Parsed) -> Option<String> {
     if parsed.has_errors() {
@@ -9,7 +11,7 @@ pub fn format(parsed: &Parsed) -> Option<String> {
     }
     let mut pieces = Vec::new();
     collect(parsed.tree.root(), 0, &mut pieces);
-    Some(Rows::from_pieces(&pieces).print())
+    Some(Rows::from_pieces(&wrap::lines(&pieces)).print())
 }
 
 /// Line boundaries that depend on the syntax tree rather than source whitespace.
@@ -21,6 +23,7 @@ enum Boundary {
     BlockStart,
     Contract,
     Branch,
+    Wrap,
 }
 
 /// A printable token or an opaque literal, with spacing supplied by its owning node.
@@ -31,6 +34,11 @@ struct Piece<'a> {
     depth: usize,
     tight_before: bool,
     tight_after: bool,
+    owner: NodeKind,
+    rank: Option<u8>,
+    signature_parameters: bool,
+    allow_trailing: bool,
+    own_line: bool,
     boundary: Boundary,
 }
 
@@ -42,6 +50,11 @@ impl<'a> Piece<'a> {
             depth,
             tight_before: false,
             tight_after: false,
+            owner: NodeKind::Error,
+            rank: None,
+            signature_parameters: false,
+            allow_trailing: true,
+            own_line: false,
             boundary: Boundary::Source,
         }
     }
@@ -49,6 +62,9 @@ impl<'a> Piece<'a> {
     fn token(token: Token<'a>, owner: NodeKind, depth: usize) -> Self {
         use NodeKind::*;
         let mut piece = Self::new(token.text(), token.kind(), depth);
+        piece.owner = owner;
+        piece.rank = rank(owner, piece.text);
+        piece.allow_trailing = !matches!(owner, Paren | Reduction);
         match piece.text {
             "(" => piece.tight_before = matches!(owner, Arguments | Parameters | Reduction),
             "[" => piece.tight_before = matches!(owner, Brackets | Generics),
@@ -98,6 +114,27 @@ impl<'a> Piece<'a> {
     }
 }
 
+fn rank(owner: NodeKind, text: &str) -> Option<u8> {
+    use NodeKind::*;
+    Some(match (owner, text) {
+        (Clause, "for" | "parallel" | "if") => 0,
+        (Conditional, "if" | "else") => 1,
+        (Binary, "??") => 2,
+        (Binary, "or") => 3,
+        (Binary, "and") => 4,
+        (Comparison, "==" | "!=" | "<" | "<=" | ">" | ">=" | "is" | "in" | "not") => 5,
+        (Range, "to" | "to+") => 6,
+        (Binary | Alternatives, "|") => 7,
+        (Binary, "^") => 8,
+        (Binary, "&") => 9,
+        (Binary, "<<" | ">>") => 10,
+        (Binary, "+" | "-") => 11,
+        (Binary, "*" | "/" | "//" | "%" | "@") => 12,
+        (Binary, "**") => 13,
+        _ => return None,
+    })
+}
+
 fn collect<'a>(node: Node<'a>, depth: usize, out: &mut Vec<Piece<'a>>) {
     use NodeKind::*;
     let kind = node.kind();
@@ -116,6 +153,14 @@ fn collect<'a>(node: Node<'a>, depth: usize, out: &mut Vec<Piece<'a>>) {
                 collect(child, nested, out);
                 if kind == Closure && child.kind() == Parameters {
                     out[from].tight_before = false;
+                }
+                if kind == Function && child.kind() == Parameters {
+                    out[from].signature_parameters = true;
+                }
+                if (kind == FunctionType && child.kind() == Parameters)
+                    || (kind == Launch && child.kind() == Tuple)
+                {
+                    out[from].allow_trailing = false;
                 }
                 if first_suite_child {
                     set_boundary(&mut out[from..], Boundary::BlockStart);
@@ -189,7 +234,9 @@ impl Rows {
                     continue;
                 }
                 Newline => {
-                    if brackets == 0 || previous.is_some_and(|left: Piece<'_>| left.kind == Comment)
+                    if piece.boundary == Boundary::Wrap
+                        || brackets == 0
+                        || previous.is_some_and(|left: Piece<'_>| left.kind == Comment)
                     {
                         writer.end();
                         previous = None;

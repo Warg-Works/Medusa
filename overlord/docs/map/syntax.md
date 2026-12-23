@@ -18,6 +18,7 @@ In `crates/syntax/src`.
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
 | `format.rs` | Format a lossless tree with one layout, preserving tokens and refusing errors. | format | tree |
+| `format/wrap.rs` | Measure delimited groups once and break long logical lines at syntax boundaries. | lines | format, tree |
 | `layout.rs` | Index significant tokens, physical indentation and bracket pairs before parsing. | Significant, Layout, layout | tree |
 | `lex.rs` | Split UTF-8 into lossless raw tokens and name malformed characters and numbers. | lex | tree |
 | `lib.rs` | Read source and parse it into a lossless tree with diagnostics. @spec FR-1, NFR-2 | MAX_BYTES, Parsed, decode, parse | - |
@@ -30,7 +31,7 @@ In `crates/syntax/src`.
 
 ## Main types
 
-The 15 most connected of 28 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
+The 15 most connected of 32 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
 
 ```mermaid
 classDiagram
@@ -41,6 +42,15 @@ classDiagram
         BlockStart
         Contract
         Branch
+        and 1 more
+    }
+    class Bracket {
+        close: usize
+        width: Width
+        trailing: usize?
+        omit_trailing: bool
+        has_comment: bool
+        and 1 more
     }
     class Builder {
         nodes: Pending[]
@@ -57,17 +67,13 @@ classDiagram
         Node
         Token
     }
-    class Layout {
-        significant: Significant[]
-        closes: usize[]
-        diagnostics: Diagnostic[]
-    }
-    class Lexer {
-        source: Source
-        offset: usize
-        line_end: usize
-        tokens: RawToken[]
-        diagnostics: Diagnostic[]
+    class Line {
+        tokens: Piece[]
+        widths: Width[]
+        brackets: Bracket?[]
+        out: Piece[]
+        commas_after: usize[]
+        and 3 more
     }
     class Node {
         tree: Tree
@@ -105,6 +111,14 @@ classDiagram
         tokens: Range
         children: Range
     }
+    class Piece {
+        text: str
+        kind: TokenKind
+        depth: usize
+        tight_before: bool
+        tight_after: bool
+        and 6 more
+    }
     class RawToken {
         kind: TokenKind
         start: u32
@@ -119,13 +133,6 @@ classDiagram
         blank_before: bool
         comment_only: bool
         and 2 more
-    }
-    class Significant {
-        raw: usize
-        line: usize
-        indent: Range
-        tabbed: bool
-        blank: bool
     }
     class Token {
         tree: Tree
@@ -154,13 +161,13 @@ classDiagram
     Builder *-- "many" Pending : holds
     Element *-- Node : one of
     Element *-- Token : one of
-    Layout *-- "many" Significant : holds
-    Lexer *-- "many" RawToken : holds
+    Line *-- "many" Bracket : holds
+    Line *-- "many" Piece : holds
     Node *-- Tree : holds
     Parser *-- Builder : holds
     Parser *-- "many" RawToken : holds
-    Parser *-- "many" Significant : holds
     Pending *-- NodeKind : holds
+    Piece *-- Boundary : holds
     RawToken *-- TokenKind : holds
     Row *-- Boundary : holds
     Token *-- Tree : holds
