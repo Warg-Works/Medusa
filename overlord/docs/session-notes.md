@@ -70,3 +70,9 @@ What the next session needs and no other record says. Keep it under a page: dele
 ## M1.3.4, dispute decided
 
 - The test was wrong in its fixture only. `Installation::new` now makes a hard link of `medusa`, so ETXTBSY cannot come up. In a scratch copy 40 parallel runs passed; check `aed400c368c7` passed in the project with the default threads. This also covers `abi01.rs`. In new fixtures never write or copy an executable that the same test process then starts.
+
+## M1, implementation ready for validation
+
+- M1.3.4 passed again with all seven tests in parallel. M1.3 and M1.4 are gated. `python3 tools/dev.py test` passed (`df0fbc77ada7`): native and Rust suites, plus a scan and run of the ordinary build with each fault setting. It is feature evidence, not the final M1 check.
+- The CLI's `testing` feature forwards to `backend/testing`; only that child selects the testing library and varies the request ABI. Both native libraries share the pipeline objects. The `hooks.cpp` translation unit is built separately: the ordinary library links hidden no-ops, while the testing one can alter the fixed fixture before evidence collection or abort after progress is flushed.
+- The next step is the independent M1 bug hunt (3.6-hunt, opencode `openai/gpt-6.2-sol`, effort `max`). No push or merge; `main` is untouched.

@@ -46,7 +46,7 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
   - [x] M1.3.2 T medusa build makes a working program in both profiles | test: crates/cli/tests/build.rs | red: fce0174f2f97 | green: aa0def9b0ea5
   - [x] M1.3.3 T medusa run passes on the exit status and reports a signal | test: crates/cli/tests/run.rs | red: 1c0bcddad4a8 | green: 17a58d157e75
   - [x] M1.3.4 T A wrong command line and a missing part of the installation are named | test: crates/cli/tests/refusals.rs | retest: 8bf278c795c4769328f3932f4a297e01d81ced455af6cda710c8785dc7c3f7e8 | red: 9131c339bf26 | green: c57f003bdf73
-- [ ] M1.4 F A faulty native library is caught
+- [x] M1.4 F A faulty native library is caught | gate: df0fbc77ada7
   - [x] M1.4.1 T A library of another version is refused | test: crates/cli/tests/abi01.rs | red: 383f7052b9d3 | green: 365f956fa2f2
   - [x] M1.4.2 T A dropped guard and a detached access are refused | test: crates/cli/tests/abi02.rs | red: 71615e455030 | green: c1e915d30c34
   - [x] M1.4.3 T A crash of the library is an internal fault that names the function | test: crates/cli/tests/cli16.rs | red: 37f3d622e40e | green: 9172a11eee92
