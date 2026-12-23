@@ -1,5 +1,6 @@
 //! Split UTF-8 into lossless raw tokens and name malformed characters and numbers.
 
+use crate::MAX_NEST;
 use crate::tree::{RawToken, TokenKind};
 use report::{Diagnostic, Source, Span};
 use std::{ops::Range, sync::Arc};
@@ -8,37 +9,74 @@ use std::{ops::Range, sync::Arc};
 struct Lexer<'a> {
     source: &'a Arc<Source>,
     offset: usize,
+    line_end: usize,
     tokens: Vec<RawToken>,
     diagnostics: Vec<Diagnostic>,
+}
+
+/// The spelling and mode of a string's opening delimiter.
+struct Quote<'a> {
+    delimiter: &'a str,
+    prefix: usize,
+    raw: bool,
+    interpolated: bool,
+}
+
+/// A string that could not be tokenized as a whole.
+enum BadString {
+    Open(Range<usize>),
+    Deep(usize),
 }
 
 pub(crate) fn lex(source: &Arc<Source>) -> (Vec<RawToken>, Vec<Diagnostic>) {
     let mut lexer = Lexer {
         source,
         offset: 0,
+        line_end: 0,
         tokens: Vec::new(),
         diagnostics: Vec::new(),
     };
-    while lexer.offset < source.text().len() {
-        lexer.token();
+    let end = source.text().len();
+    while lexer.offset < end {
+        let start = lexer.offset;
+        let tokens = lexer.tokens.len();
+        let diagnostics = lexer.diagnostics.len();
+        if let Err(error) = lexer.token(end, 0) {
+            lexer.tokens.truncate(tokens);
+            lexer.diagnostics.truncate(diagnostics);
+            match error {
+                BadString::Open(range) => lexer.error("M1007", range, "String is not closed"),
+                BadString::Deep(at) => {
+                    lexer.offset = lexer.end_of_line();
+                    lexer.error(
+                        "M1013",
+                        at..at + 1,
+                        "Syntax nests more than 128 levels deep",
+                    );
+                }
+            }
+            lexer.emit(TokenKind::BrokenString, start..lexer.offset);
+        }
     }
     (lexer.tokens, lexer.diagnostics)
 }
 
 impl Lexer<'_> {
-    fn token(&mut self) {
+    fn token(&mut self, limit: usize, depth: usize) -> Result<(), BadString> {
         use TokenKind::*;
 
         let text = self.source.text();
         let start = self.offset;
-        let rest = &text[start..];
+        let rest = &text[start..limit];
+        if let Some(quote) = Quote::opening(rest) {
+            return self.string(quote, limit, depth);
+        }
         let first = rest.chars().next().unwrap();
         let (len, kind) = match first {
             ' ' | '\t' => (prefix(rest, |ch| matches!(ch, ' ' | '\t')), Space),
             '\n' => (1, Newline),
             '\r' if rest.starts_with("\r\n") => (2, Newline),
             '#' => (rest.find(['\r', '\n']).unwrap_or(rest.len()), Comment),
-            '\'' | '"' => (self.quoted(rest), String),
             '0'..='9' => {
                 let (len, valid) = number(rest);
                 if !valid {
@@ -108,11 +146,22 @@ impl Lexer<'_> {
             },
         };
         self.offset += len;
+        self.emit(kind, start..self.offset);
+        Ok(())
+    }
+
+    fn emit(&mut self, kind: TokenKind, range: Range<usize>) {
         self.tokens.push(RawToken {
             kind,
-            start: start as u32,
-            end: self.offset as u32,
+            start: range.start as u32,
+            end: range.end as u32,
         });
+    }
+
+    fn take(&mut self, kind: TokenKind, len: usize) {
+        let start = self.offset;
+        self.offset += len;
+        self.emit(kind, start..self.offset);
     }
 
     fn after_member_dot(&self) -> bool {
@@ -126,37 +175,199 @@ impl Lexer<'_> {
             })
     }
 
-    fn quoted(&mut self, rest: &str) -> usize {
-        let quote = rest.as_bytes()[0];
-        let delimiter = if rest.as_bytes().get(1..3) == Some(&[quote; 2]) {
-            &rest[..3]
+    fn end_of_line(&mut self) -> usize {
+        let text = self.source.text();
+        if self.offset >= self.line_end {
+            self.line_end = text[self.offset..]
+                .find('\n')
+                .map_or(text.len(), |index| self.offset + index);
+        }
+        if self.line_end < text.len()
+            && self.line_end > self.offset
+            && text.as_bytes()[self.line_end - 1] == b'\r'
+        {
+            self.line_end - 1
         } else {
-            &rest[..1]
+            self.line_end
+        }
+    }
+
+    fn string(&mut self, quote: Quote<'_>, limit: usize, depth: usize) -> Result<(), BadString> {
+        use TokenKind::*;
+
+        let start = self.offset;
+        if depth >= MAX_NEST {
+            return Err(BadString::Deep(start));
+        }
+        let text = self.source.text();
+        let limit = if quote.delimiter.len() == 1 {
+            limit.min(self.end_of_line())
+        } else {
+            limit
         };
-        let mut cursor = delimiter.len();
-        while cursor < rest.len() {
-            let tail = &rest[cursor..];
-            if tail.starts_with(delimiter) {
-                return cursor + delimiter.len();
+        let opening = start..start + quote.prefix + quote.delimiter.len();
+        self.offset = opening.end;
+        if quote.interpolated {
+            self.emit(StringOpen, opening.clone());
+        }
+        let mut segment = self.offset;
+        while self.offset < limit {
+            let rest = &text[self.offset..limit];
+            if rest.starts_with(quote.delimiter) {
+                if quote.interpolated {
+                    self.string_text(segment);
+                    self.take(StringClose, quote.delimiter.len());
+                } else {
+                    self.offset += quote.delimiter.len();
+                    self.emit(String, start..self.offset);
+                }
+                return Ok(());
             }
-            let next = tail.chars().next().unwrap();
-            if delimiter.len() == 1 && matches!(next, '\n' | '\r') {
-                break;
-            }
-            cursor += next.len_utf8();
-            if next == '\\'
-                && let Some(next) = rest[cursor..].chars().next()
-                && !matches!(next, '\n' | '\r')
-            {
-                cursor += next.len_utf8();
+            match rest.as_bytes()[0] {
+                b'\\' if !quote.raw => self.escape(limit),
+                b'{' | b'}' if quote.interpolated => {
+                    if rest.as_bytes().get(1) == rest.as_bytes().first() {
+                        self.offset += 2;
+                    } else if rest.starts_with('{') {
+                        self.string_text(segment);
+                        self.take(FieldOpen, 1);
+                        if !self.field(quote.delimiter, limit, depth + 1)? {
+                            break;
+                        }
+                        segment = self.offset;
+                    } else {
+                        self.error("M1020", self.offset..self.offset + 1, "Unpaired brace '}'");
+                        self.offset += 1;
+                    }
+                }
+                b'\r' if !rest.starts_with("\r\n") => {
+                    self.error(
+                        "M1003",
+                        self.offset..self.offset + 1,
+                        "Unexpected character U+000D",
+                    );
+                    self.offset += 1;
+                }
+                _ => self.offset += rest.chars().next().unwrap().len_utf8(),
             }
         }
-        self.error(
-            "M1007",
-            self.offset..self.offset + delimiter.len(),
-            "String is not closed",
-        );
-        cursor
+        if depth == 0 {
+            self.offset = limit;
+        }
+        Err(BadString::Open(opening))
+    }
+
+    fn string_text(&mut self, start: usize) {
+        if start < self.offset {
+            self.emit(TokenKind::StringText, start..self.offset);
+        }
+    }
+
+    fn field(&mut self, delimiter: &str, limit: usize, depth: usize) -> Result<bool, BadString> {
+        let text = self.source.text();
+        let mut brackets = Vec::new();
+        let mut braces = 0usize;
+        while self.offset < limit {
+            match text.as_bytes()[self.offset] {
+                b'}' if braces == 0 => {
+                    self.take(TokenKind::FieldClose, 1);
+                    return Ok(true);
+                }
+                b':' if brackets.is_empty() => {
+                    return Ok(self.format_suffix(delimiter, limit));
+                }
+                b'(' => brackets.push(b')'),
+                b'[' => brackets.push(b']'),
+                b'{' => {
+                    brackets.push(b'}');
+                    braces += 1;
+                }
+                b'}' => {
+                    while let Some(close) = brackets.pop() {
+                        if close == b'}' {
+                            break;
+                        }
+                    }
+                    braces -= 1;
+                }
+                ch @ (b')' | b']') if brackets.last() == Some(&ch) => {
+                    brackets.pop();
+                }
+                _ => {}
+            }
+            match self.token(limit, depth) {
+                Err(BadString::Open(_)) => return Ok(false),
+                other => other?,
+            }
+        }
+        Ok(false)
+    }
+
+    fn format_suffix(&mut self, delimiter: &str, limit: usize) -> bool {
+        let text = self.source.text();
+        let start = self.offset;
+        let mut braces = 0usize;
+        let mut reported = false;
+        self.offset += 1;
+        while self.offset < limit {
+            let rest = &text[self.offset..limit];
+            if rest.starts_with(delimiter) {
+                break;
+            }
+            match rest.as_bytes()[0] {
+                b'}' if braces == 0 => {
+                    self.emit(TokenKind::FieldFormat, start..self.offset);
+                    self.take(TokenKind::FieldClose, 1);
+                    return true;
+                }
+                b'{' => {
+                    if !reported {
+                        self.error(
+                            "M1012",
+                            self.offset..self.offset + 1,
+                            "Expected a format suffix, found '{'",
+                        );
+                        reported = true;
+                    }
+                    braces += 1;
+                }
+                b'}' => braces -= 1,
+                _ => {}
+            }
+            self.offset += rest.chars().next().unwrap().len_utf8();
+        }
+        false
+    }
+
+    fn escape(&mut self, limit: usize) {
+        let start = self.offset;
+        let text = self.source.text();
+        let rest = &text[start + 1..limit];
+        let (len, valid) = if let Some(hex) = rest.strip_prefix("u{") {
+            unicode_escape(hex)
+        } else {
+            match rest.chars().next() {
+                Some(ch @ ('\\' | '\'' | '"' | 'n' | 'r' | 't')) => (1 + ch.len_utf8(), true),
+                Some(ch) if !matches!(ch, '\r' | '\n') => (1 + ch.len_utf8(), false),
+                _ => (1, false),
+            }
+        };
+        self.offset += len;
+        if !valid {
+            let escape = &text[start..self.offset];
+            // Keep a diagnostic on a long malformed escape small, while retaining its full span.
+            let shown = &escape[..escape.floor_char_boundary(escape.len().min(32))];
+            let suffix = if shown.len() == escape.len() {
+                ""
+            } else {
+                "…"
+            };
+            self.error(
+                "M1008",
+                start..self.offset,
+                format!("Invalid escape {shown:?}{suffix}"),
+            );
+        }
     }
 
     fn error(&mut self, code: &'static str, range: Range<usize>, message: impl Into<String>) {
@@ -164,6 +375,45 @@ impl Lexer<'_> {
         self.diagnostics
             .push(Diagnostic::error(code, message).at(span));
     }
+}
+
+impl<'a> Quote<'a> {
+    fn opening(text: &'a str) -> Option<Self> {
+        let prefix = usize::from(text.starts_with(['r', '$']));
+        let tail = text.get(prefix..)?.as_bytes();
+        let quote = *tail.first()?;
+        if !matches!(quote, b'\'' | b'"') {
+            return None;
+        }
+        let count = if tail.get(1..3) == Some(&[quote; 2]) {
+            3
+        } else {
+            1
+        };
+        Some(Self {
+            delimiter: &text[prefix..prefix + count],
+            prefix,
+            raw: text.starts_with('r'),
+            interpolated: text.starts_with('$'),
+        })
+    }
+}
+
+fn unicode_escape(text: &str) -> (usize, bool) {
+    let end = text
+        .find(['}', '"', '\'', '\\', '{', '\r', '\n'])
+        .unwrap_or(text.len());
+    if text.as_bytes().get(end) != Some(&b'}') {
+        return (3 + prefix(&text[..end], |ch| ch.is_ascii_hexdigit()), false);
+    }
+    let digits = &text[..end];
+    let scalar = digits
+        .chars()
+        .try_fold(0u32, |value, ch| {
+            value.checked_mul(16)?.checked_add(ch.to_digit(16)?)
+        })
+        .and_then(char::from_u32);
+    (4 + end, !digits.is_empty() && scalar.is_some())
 }
 
 fn prefix(text: &str, test: impl Fn(char) -> bool) -> usize {

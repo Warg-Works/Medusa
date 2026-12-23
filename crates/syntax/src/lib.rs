@@ -12,6 +12,7 @@ pub use tree::{Element, Node, NodeKind, Token, TokenKind, Tree};
 
 /// Maximum accepted source size, in bytes.
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_NEST: usize = 128;
 
 /// The tree, including recovered input, and the diagnostics produced by parsing.
 #[derive(Debug)]

@@ -1,10 +1,9 @@
 //! Recognize syntax over the raw tokens, leaving trivia and erroneous bytes in the tree.
 
+use crate::MAX_NEST;
 use crate::tree::{Builder, NodeKind, RawToken, TokenKind, Tree};
 use report::{Diagnostic, Source, Span};
 use std::sync::Arc;
-
-const MAX_NEST: usize = 128;
 
 /// A parser position at which a node may gather the subtrees produced since it.
 #[derive(Clone, Copy)]
@@ -168,17 +167,32 @@ impl Parser<'_> {
                 self.error("M1018", "Parenthesize consecutive ranges".to_string());
             }
         }
+        if minimum == 0 && !self.failed && self.eat("if") {
+            self.expression(1);
+            if self.eat("else") {
+                self.expression(0);
+            } else {
+                self.expected("'else'");
+            }
+            self.finish(mark, NodeKind::Conditional);
+        }
         self.depth -= 1;
     }
 
     fn atom(&mut self) {
         let mark = self.mark();
         let kind = match (self.kind(), self.text()) {
+            (Some(TokenKind::BrokenString), _) => {
+                self.failed = true;
+                NodeKind::Error
+            }
             (Some(TokenKind::Word), "True" | "False" | "None")
             | (Some(TokenKind::Number | TokenKind::String), _) => NodeKind::Literal,
+            (Some(TokenKind::StringOpen), _) => return self.interpolated(),
             (Some(TokenKind::Word), _) => NodeKind::Name,
             (_, "(") => return self.delimited("(", ")", NodeKind::Paren),
             (_, "[") => return self.delimited("[", "]", NodeKind::List),
+            (_, "{") => return self.delimited("{", "}", NodeKind::Set),
             _ => {
                 self.expected("an expression");
                 return;
@@ -186,6 +200,54 @@ impl Parser<'_> {
         };
         self.bump();
         self.finish(mark, kind);
+    }
+
+    fn interpolated(&mut self) {
+        let mark = self.mark();
+        self.bump();
+        loop {
+            match self.kind() {
+                Some(TokenKind::StringText) => self.bump(),
+                Some(TokenKind::FieldOpen) => self.placeholder(),
+                Some(TokenKind::StringClose) => {
+                    self.bump();
+                    break;
+                }
+                _ => {
+                    self.expected("the end of the string");
+                    break;
+                }
+            }
+        }
+        self.finish(mark, NodeKind::Interpolated);
+    }
+
+    fn placeholder(&mut self) {
+        let mark = self.mark();
+        let outer = self.join_until;
+        let close = self.closes[self.cursor];
+        debug_assert!(close > self.cursor, "the lexer emits only complete fields");
+        self.join_until = outer.max(close);
+        self.bump();
+        if !self.failed {
+            self.expression(0);
+        }
+        if self.kind() == Some(TokenKind::FieldFormat) {
+            self.bump();
+        }
+        if self.cursor < close {
+            let tail = self.mark();
+            self.expected("the end of the field");
+            while self.cursor < close {
+                self.bump();
+            }
+            self.finish(tail, NodeKind::Error);
+        }
+        self.join_until = outer;
+        if self.cursor == close {
+            self.bump();
+        }
+        self.finish(mark, NodeKind::Placeholder);
     }
 
     fn postfix(&mut self, base: Mark) {
@@ -222,7 +284,17 @@ impl Parser<'_> {
         let empty = self.text() == close;
         while !self.failed && !self.eol() && self.text() != close {
             let before = self.cursor;
+            let item = self.mark();
             self.expression(0);
+            if matches!(kind, NodeKind::Set | NodeKind::Dict) {
+                if self.eat(":") {
+                    kind = NodeKind::Dict;
+                    self.expression(0);
+                    self.finish(item, NodeKind::Pair);
+                } else if kind == NodeKind::Dict {
+                    self.expected("':'");
+                }
+            }
             if self.cursor == before || !self.eat(",") {
                 break;
             }
@@ -234,6 +306,8 @@ impl Parser<'_> {
         }
         if kind == NodeKind::Paren && (comma || empty) {
             kind = NodeKind::Tuple;
+        } else if kind == NodeKind::Set && empty {
+            kind = NodeKind::Dict;
         }
         self.finish(start, kind);
     }
@@ -396,14 +470,34 @@ fn significant(text: &str, tokens: &[RawToken]) -> Vec<Significant> {
 fn closing_brackets(text: &str, raw: &[RawToken], significant: &[Significant]) -> Vec<usize> {
     let mut paired = vec![0; significant.len()];
     let mut opened = Vec::new();
+    let mut fields = Vec::new();
     for (index, item) in significant.iter().enumerate() {
-        let token = token_text(text, &raw[item.raw]);
+        let raw = &raw[item.raw];
+        match raw.kind {
+            TokenKind::FieldOpen => {
+                fields.push(opened.len());
+                opened.push((index, "}"));
+                continue;
+            }
+            TokenKind::FieldClose => {
+                if let Some(floor) = fields.pop() {
+                    paired[opened[floor].0] = index;
+                    opened.truncate(floor);
+                }
+                continue;
+            }
+            TokenKind::Punctuation => {}
+            _ => continue,
+        }
+        let token = token_text(text, raw);
         match token {
             "(" => opened.push((index, ")")),
             "[" => opened.push((index, "]")),
             "{" => opened.push((index, "}")),
             ")" | "]" | "}" => {
-                if let Some((open, close)) = opened.pop()
+                let floor = fields.last().map_or(0, |&field| field + 1);
+                if opened.len() > floor
+                    && let Some((open, close)) = opened.pop()
                     && token == close
                 {
                     paired[open] = index;

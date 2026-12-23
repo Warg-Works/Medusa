@@ -24,7 +24,7 @@ In `crates/syntax/src`.
 
 ## Main types
 
-The 13 most connected of 15 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
+The 13 most connected of 17 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
 
 ```mermaid
 classDiagram
@@ -44,6 +44,7 @@ classDiagram
     class Lexer {
         source: Source
         offset: usize
+        line_end: usize
         tokens: RawToken[]
         diagnostics: Diagnostic[]
     }
@@ -62,7 +63,7 @@ classDiagram
         Suite
         Constant
         Function
-        and 17 more
+        and 23 more
     }
     class Parser {
         source: Source
@@ -106,7 +107,7 @@ classDiagram
         Comment
         Continuation
         Word
-        and 4 more
+        and 11 more
         trivia()
     }
     class Tree {
