@@ -1,6 +1,11 @@
 //! Diagnostics, their codes, and their text and JSON form.
 
 use serde_json::json;
+use std::fmt::Write as _;
+
+mod source;
+
+pub use source::{Position, Source, Span};
 
 /// A diagnostic's severity, shared by text and JSON output.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -20,7 +25,7 @@ impl Severity {
     }
 }
 
-/// One diagnostic without a source span.
+/// One diagnostic, optionally pointing at the primary and related places.
 #[derive(Debug)]
 pub struct Diagnostic {
     pub code: &'static str,
@@ -28,17 +33,49 @@ pub struct Diagnostic {
     pub message: String,
     pub cause: Option<String>,
     pub help: Vec<String>,
+    pub span: Option<Span>,
+    pub related: Vec<Related>,
+}
+
+/// A secondary source place and its role in the diagnostic.
+#[derive(Debug)]
+pub struct Related {
+    pub label: String,
+    pub span: Span,
 }
 
 impl Diagnostic {
     pub fn error(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(Severity::Error, code, message.into())
+    }
+
+    pub fn warning(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(Severity::Warning, code, message.into())
+    }
+
+    fn new(severity: Severity, code: &'static str, message: String) -> Self {
         Self {
             code,
-            severity: Severity::Error,
-            message: message.into(),
+            severity,
+            message,
             cause: None,
             help: Vec::new(),
+            span: None,
+            related: Vec::new(),
         }
+    }
+
+    pub fn at(mut self, span: Span) -> Self {
+        self.span = Some(span);
+        self
+    }
+
+    pub fn with_related(mut self, label: impl Into<String>, span: Span) -> Self {
+        self.related.push(Related {
+            label: label.into(),
+            span,
+        });
+        self
     }
 
     pub fn with_cause(mut self, text: impl Into<String>) -> Self {
@@ -58,6 +95,10 @@ impl Diagnostic {
             self.code,
             self.message.trim_end_matches(['\r', '\n'])
         );
+        if let Some(span) = &self.span {
+            append_span(&mut text, span);
+        }
+        append_related(&mut text, &self.related);
         if let Some(cause) = &self.cause {
             append_detail(&mut text, "cause", cause);
         }
@@ -73,12 +114,80 @@ impl Diagnostic {
             .iter()
             .map(|message| json!({"message": message, "edits": []}))
             .collect();
+        let related: Vec<_> = self
+            .related
+            .iter()
+            .map(|item| json!({"label": item.label, "span": item.span.json()}))
+            .collect();
         json!({
             "schema": 1, "kind": "diagnostic", "code": self.code,
             "severity": self.severity.name(), "message": self.message, "cause": self.cause,
-            "span": null, "related": [], "help": help
+            "span": self.span.as_ref().map(Span::json), "related": related, "help": help
         })
         .to_string()
+    }
+}
+
+fn visible(text: &str) -> String {
+    text.chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect()
+}
+
+fn location(source: &Source, position: Position) -> String {
+    format!(
+        "{}:{}:{}",
+        visible(source.name()),
+        position.line,
+        position.column
+    )
+}
+
+fn append_span(text: &mut String, span: &Span) {
+    let source = &span.source;
+    let start = source.position(span.start);
+    let end = source.position(span.end);
+    let line = source.line(start.line);
+    let indent = start.column as usize - 1;
+    let stop = if start.line == end.line {
+        end.column as usize - 1
+    } else {
+        line.chars().count()
+    };
+    let marker = "^".repeat(stop.saturating_sub(indent).max(1));
+    let padding = " ".repeat(start.line.to_string().len() + 2);
+    let place = location(source, start);
+    let number = start.line;
+    write!(text, "\n  --> {place}\n{padding}|\n {number} |").unwrap();
+    if !line.is_empty() {
+        write!(text, " {}", visible(line)).unwrap();
+    }
+    write!(text, "\n{padding}| {:indent$}{marker}", "").unwrap();
+}
+
+fn append_related(text: &mut String, related: &[Related]) {
+    let mut labels = 0;
+    let mut places = 0;
+    let rows: Vec<_> = related
+        .iter()
+        .map(|item| {
+            let source = &item.span.source;
+            let start = source.position(item.span.start);
+            let label = visible(&item.label);
+            let place = location(source, start);
+            let excerpt = visible(source.line(start.line));
+            labels = labels.max(label.chars().count());
+            places = places.max(place.chars().count());
+            (label, place, excerpt)
+        })
+        .collect();
+    for (label, place, excerpt) in rows {
+        let excerpt = excerpt.trim_start_matches(' ');
+        if excerpt.is_empty() {
+            write!(text, "\n  {label:labels$}  {place}").unwrap();
+        } else {
+            write!(text, "\n  {label:labels$}  {place:places$}  {excerpt}").unwrap();
+        }
     }
 }
 
@@ -97,6 +206,7 @@ fn append_detail(text: &mut String, label: &str, detail: &str) {
     }
 }
 
+/// Write the counts and process status as one JSON Lines summary record.
 pub fn summary_json(errors: usize, warnings: usize, exit: i32) -> String {
     json!({"schema": 1, "kind": "summary", "errors": errors, "warnings": warnings, "exit": exit})
         .to_string()
