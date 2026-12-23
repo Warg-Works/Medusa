@@ -162,3 +162,7 @@ What the next session needs and no other record says. Keep it under a page: dele
 
 - M2.2.2 (`a18e202d25d8`), M2.2.3 (`36b5465eb106`) and M2.2.4 (`3e12eed5a5c5`) passed and were gated. The last check ran 46 tests across `expressions`, `lines`, `strings` and `characters`. Syntax formatting and library Clippy passed. The revised Unicode tests passed unchanged.
 - `layout.rs` indexes physical indentation and balanced delimiter mates before parsing, and reports tabs and unmatched/mismatched brackets. `parse/expression.rs` handles precedence, closures, generators, launches and bracket items; it keeps repetitions flat except for the right-associative power and conditional nodes. M2.2.5 must extend declarations, parameter/type contexts and name rules; M2.2.7 still owns broad malformed-input recovery, including resuming after unbalanced multi-line constructs. No tests changed during this build and nothing was pushed.
+
+## M2.2.5, contextual name dispute
+
+- `declarations.rs:184–193` accepts a field declaration named `to`, but §1.1 limits the exception for `to` to function names and member access. Filed the dispute before editing the test or starting M2.2.5 code. The other contextual-word cases do not have that conflict.
