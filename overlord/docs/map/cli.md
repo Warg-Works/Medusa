@@ -2,7 +2,7 @@
 
 # cli
 
-The Medusa CLI entry point. Setup exposes the version, not compiler commands.
+The Medusa CLI entry point for the driver and its isolated compiler child.
 
 - **Path:** `crates/cli`
 - **Language:** Rust
@@ -17,7 +17,7 @@ In `crates/cli/src`.
 
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
-| `main.rs` | The Medusa CLI entry point. Setup exposes the version, not compiler commands. | - | - |
+| `main.rs` | The Medusa CLI entry point for the driver and its isolated compiler child. | - | - |
 
 ## Tests and examples
 

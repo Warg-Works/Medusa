@@ -49,12 +49,23 @@ struct AccessRecord {
 
 /// Check an object and evidence before the driver can link or publish them.
 pub fn validate(plan: &Plan, artifact: &[u8], metadata: &[u8]) -> Checked<()> {
+    validate_for_llvm(plan, artifact, metadata, None)
+}
+
+pub(crate) fn validate_for_llvm(
+    plan: &Plan,
+    artifact: &[u8],
+    metadata: &[u8],
+    negotiated: Option<&str>,
+) -> Checked<()> {
     if artifact.len() < 64
         || artifact[..7] != *b"\x7fELF\x02\x01\x01"
         || artifact[16..24] != [1, 0, 62, 0, 1, 0, 0, 0]
         || artifact[52..54] != [64, 0]
     {
-        return Err(invalid("Expected a 64-bit, little-endian x86-64 ELF relocatable object"));
+        return Err(invalid(
+            "Expected a 64-bit, little-endian x86-64 ELF relocatable object",
+        ));
     }
 
     let text = std::str::from_utf8(metadata)
@@ -65,11 +76,23 @@ pub fn validate(plan: &Plan, artifact: &[u8], metadata: &[u8]) -> Checked<()> {
         return Err(invalid(format!("Expected metadata schema 1, got {schema}")));
     }
     same_text(&metadata.kind, "kind", "object", "Metadata")?;
-    same_text(&metadata.triple, "triple", &plan.contract.triple, "Metadata")?;
+    same_text(
+        &metadata.triple,
+        "triple",
+        &plan.contract.triple,
+        "Metadata",
+    )?;
     let version: String = read(&metadata.llvm, "llvm")?;
     if !compatible_llvm(&version) {
         return Err(invalid(format!(
             "Metadata llvm version {version:?} is not {LLVM_MAJOR}.{LLVM_MINOR}.x"
+        )));
+    }
+    if let Some(negotiated) = negotiated
+        && version != negotiated
+    {
+        return Err(invalid(format!(
+            "Metadata llvm version {version:?} differs from the negotiated {negotiated:?}"
         )));
     }
     let bindings: Vec<Raw> = read(&metadata.bindings, "bindings")?;
@@ -224,7 +247,10 @@ fn check_accesses(plan: &Plan, raw: &RawValue, guards: &BTreeSet<&str>) -> Check
         }
     }
     if let Some((id, _)) = found.first_key_value() {
-        return Err(invalid(format!("Unexpected {}", subject(plan, "access", id))));
+        return Err(invalid(format!(
+            "Unexpected {}",
+            subject(plan, "access", id)
+        )));
     }
     Ok(())
 }

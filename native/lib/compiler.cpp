@@ -69,15 +69,23 @@ void prepareTarget() {
   (void)initialized;
 }
 
-void requireRuntimeVersion(llvm::Module &module) {
-  auto *type = llvm::FunctionType::get(llvm::Type::getVoidTy(module.getContext()), false);
-  auto *symbol = llvm::cast<llvm::Constant>(
-      module.getOrInsertFunction("md_rt_version_1", type).getCallee());
+bool requireRuntimeVersion(llvm::Module &module) {
+  constexpr llvm::StringLiteral name("md_rt_version_1");
+  auto *type = llvm::Type::getInt8Ty(module.getContext());
+  auto *existing = module.getNamedValue(name);
+  auto *symbol = llvm::dyn_cast_if_present<llvm::GlobalVariable>(existing);
+  if (existing && (!symbol || !symbol->isDeclaration() || !symbol->isConstant() ||
+                   symbol->getValueType() != type || !symbol->hasExternalLinkage()))
+    return false;
+  if (!symbol)
+    symbol = new llvm::GlobalVariable(module, type, true,
+                                      llvm::GlobalValue::ExternalLinkage, nullptr, name);
   // Retain a section with a real relocation, even when the linker discards unused code.
   auto *reference = new llvm::GlobalVariable(
       module, symbol->getType(), true, llvm::GlobalValue::InternalLinkage, symbol,
       ".medusa.runtime_version");
   llvm::appendToUsed(module, {reference});
+  return true;
 }
 
 void optimize(llvm::Module &module, llvm::TargetMachine &target,
@@ -207,7 +215,8 @@ md_status compile(const md_request &request, md_output &output) {
   // The JSON contains borrowed strings pointing into the unoptimized module.
   std::string serialized;
   llvm::raw_string_ostream(serialized) << llvm::json::Value(std::move(*metadata));
-  requireRuntimeVersion(*module);
+  if (!requireRuntimeVersion(*module))
+    return fail(output, MD_INVALID_IR, "md_rt_version_1 must be an external i8 constant");
 
   progress(request, "pass optimize");
   optimize(*module, *machine, request);

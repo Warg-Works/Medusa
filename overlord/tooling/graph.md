@@ -68,10 +68,10 @@ What the component map does not show.
 | prove | Checks one requested property | `crates/prove` | Planned |
 | plan | Specialization, plans, guards, writes the MLIR text | `crates/plan` | Thin program and its contract |
 | MedusaNative | C++ library with MLIR and LLVM behind the C ABI | `native` | C ABI, Linux object emission and native contract evidence |
-| backend | Calls the native library in a child process, compares with the plan, links | `crates/backend` | Object and metadata validation; child and linker planned |
+| backend | Calls the native library in a child process, compares with the plan, links | `crates/backend` | Isolated native compilation, evidence validation and Linux linking |
 | runtime | Tasks, memory, device queue and drivers, linked into programs | `crates/runtime` | Entry, writes and traps for the thin program |
 | lsp | Language server | `crates/lsp` | Planned |
-| cli | The program `medusa` | `crates/cli` | Headless version command only |
+| cli | The program `medusa` | `crates/cli` | Version and thin-program build |
 | conformance | Runs the cases, keeps the evidence | `crates/conformance` | Planned |
 | vscode | The VS Code extension, starts `medusa lsp` | `editors/vscode` | Planned |
 | site | The documentation website | `site` | Planned |
@@ -135,7 +135,7 @@ flowchart TB
 | --- | --- | --- |
 | site | Planned | Around the toolchain |
 | vscode | Planned | Around the toolchain |
-| [cli](../docs/map/cli.md) | The Medusa CLI entry point. Setup exposes the version, not compiler commands. | Tools |
+| [cli](../docs/map/cli.md) | The Medusa CLI entry point for the driver and its isolated compiler child. | Tools |
 | conformance | Planned | Tools |
 | lsp | Planned | Tools |
 | [backend](../docs/map/backend.md) | Calls the native library in a child process, compares its answer with the plan, and links. | Build |

@@ -2,7 +2,7 @@
 "builtin.module"() ({
   "llvm.mlir.global"() <{addr_space = 0 : i32, constant, global_type = !llvm.array<3 x i32>, linkage = #llvm.linkage<internal>, sym_name = "numbers", value = dense<[7, 42, 9]> : tensor<3xi32>, visibility_ = 0 : i64}> ({}) : () -> () loc("$FILE":5:18)
   "llvm.mlir.global"() <{addr_space = 0 : i32, constant, global_type = !llvm.array<7 x i8>, linkage = #llvm.linkage<internal>, sym_name = "message", value = "picked\0A", visibility_ = 0 : i64}> ({}) : () -> () loc("$FILE":6:11)
-  "llvm.func"() <{CConv = #llvm.cconv<ccc>, function_type = !llvm.func<void ()>, linkage = #llvm.linkage<external>, sym_name = "md_rt_version_1", visibility_ = 0 : i64}> ({}) : () -> () loc("$FILE":4:1)
+  "llvm.mlir.global"() <{addr_space = 0 : i32, constant, global_type = i8, linkage = #llvm.linkage<external>, sym_name = "md_rt_version_1", visibility_ = 0 : i64}> ({}) : () -> () loc("$FILE":4:1)
   "llvm.func"() <{CConv = #llvm.cconv<ccc>, function_type = !llvm.func<i32 (i32, ptr, ptr)>, linkage = #llvm.linkage<external>, sym_name = "md_rt_main", visibility_ = 0 : i64}> ({}) : () -> () loc("$FILE":4:1)
   "llvm.func"() <{CConv = #llvm.cconv<ccc>, function_type = !llvm.func<i32 (i32, ptr, i64)>, linkage = #llvm.linkage<external>, sym_name = "md_rt_write", visibility_ = 0 : i64}> ({}) : () -> () loc("$FILE":6:5)
   "llvm.func"() <{CConv = #llvm.cconv<ccc>, function_type = !llvm.func<i32 (ptr, i64)>, linkage = #llvm.linkage<internal>, sym_name = "pick#0", visibility_ = 0 : i64}> ({

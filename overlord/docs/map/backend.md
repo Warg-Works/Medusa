@@ -18,8 +18,39 @@ In `crates/backend/src`.
 
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
+| `driver.rs` | Isolates native work in a child and publishes only a validated, fully linked program. | Failure, lower_child, build | native, validate, wire |
 | `lib.rs` | Calls the native library in a child process, compares its answer with the plan, and links. | - | - |
-| `validate.rs` | Validates the native ELF header and metadata against the independent Rust plan. | LLVM_MAJOR, LLVM_MINOR, validate | - |
+| `native.rs` | Loads the C ABI only inside the native compiler child and owns its output. | lower | validate, wire |
+| `validate.rs` | Validates the native ELF header and metadata against the independent Rust plan. | LLVM_MAJOR, LLVM_MINOR, validate, validate_for_llvm | - |
+| `wire.rs` | The private, length-delimited pipe protocol of the native compiler child. | MAX_BLOB, STEP, Request, Reply, read_tag, write_blob, read_text | - |
+
+## Main types
+
+The 4 most connected of 14 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
+
+```mermaid
+classDiagram
+    class Library
+    class NativeOutput {
+        _library: Library
+        pointer: NonNull
+        release: Release
+    }
+    class NativeRequest {
+        size: u32
+        abi: u32
+        ir: u32
+        triple: View
+        cpu: View
+        and 5 more
+    }
+    class View {
+        data: other
+        len: usize
+    }
+    NativeOutput *-- Library : holds
+    NativeRequest *-- View : holds
+```
 
 ## Tests and examples
 

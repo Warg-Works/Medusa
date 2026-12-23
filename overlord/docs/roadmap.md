@@ -43,7 +43,7 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
   - [x] M1.2.3 T Metadata that differ from the contract or are damaged are rejected | test: crates/backend/tests/validate.rs | red: 3cef0d82dc69 | green: 9fa65ee56273
 - [ ] M1.3 F medusa builds and runs the program
   - [x] M1.3.1 T The runtime writes output, and a trap names check, values and place | test: crates/runtime/tests/runtime.rs | red: 79dc0fa9f236 | green: d36409d878d5
-  - [ ] M1.3.2 T medusa build makes a working program in both profiles | test: crates/cli/tests/build.rs
+  - [x] M1.3.2 T medusa build makes a working program in both profiles | test: crates/cli/tests/build.rs | red: fce0174f2f97 | green: aa0def9b0ea5
   - [ ] M1.3.3 T medusa run passes on the exit status and reports a signal | test: crates/cli/tests/run.rs
   - [ ] M1.3.4 T A wrong command line and a missing part of the installation are named | test: crates/cli/tests/refusals.rs
 - [ ] M1.4 F A faulty native library is caught
