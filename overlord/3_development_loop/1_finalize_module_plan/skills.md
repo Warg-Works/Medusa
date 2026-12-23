@@ -1,0 +1,28 @@
+# 3.1 Finalize module plan
+
+## Inputs
+
+- **ref**: [principles.md](../../_config/principles.md).
+- **work**: [roadmap](../../docs/roadmap.md), [feedback](../../docs/feedback.md), [architecture graph](../../tooling/graph.md).
+
+## Process
+
+When `resume` returns `branch`, first go to the module's own branch ([Branches](../../agent.md#branches)).
+
+Parallel modules are off unless the user turns them on (`"parallel_modules": true` in [branches.json](../../_config/branches.json)). Then a module that keeps to its own files declares them: `| owns: src/print, tests/print`. `work.py parallel` lists the modules that can be built at the same time: they wait for nothing unfinished and own different files, so no two edit one file. Each gets its own worktree and branch (the `start` it gives) and its own builder session; on a module's branch `resume` works on that module only. Files another of them owns are refused. They pass the same gates and merge in any order, each after `work.py merge` and through its own reviewed pull request. Modules get their version in the order in which they reach `dev`, so put their tags on after that.
+
+When the user wants a limit, put `| budget: <minutes>` into the module's heading in the roadmap. Once its work reaches it, `resume` stops and asks them whether to go on. `work.py metrics` shows for each module the minutes of work and of tests, the checks and the hunts, failed or not.
+
+Run `python3 overlord/tooling/work.py gate --verify` (tool: `overlord_work` with `action:"gate"`, `verify:true`). Read the module from the `roadmap_slice` (`python3 overlord/tooling/work.py roadmap`, tool: `overlord_work` with `action:"roadmap"`). With a specification, `requirements` in the result of `resume` are what this module has to meet. Read the sections of `docs/specification.md` that they touch, and decide open questions that are due with this module. Pull Backlog items targeting this module (or file them under a later one). `resume` names a wrong `depends:`; reorder the roadmap then. Renumber only unstarted modules; never change a started or signed-off ID.
+
+If order or scope changed, run `gate --verify` again (same command), show the roadmap diff, and wait for approval. Otherwise continue.
+
+**Does the module leave the design?** Ask it every time, also on the light path: does it need something that the design does not cover, or that contradicts the specification, the design record or a decision? `resume` waits for the answer.
+
+- No: `python3 overlord/tooling/work.py deviate --id=M<n> --outcome passed` records `deviates: none`.
+- Yes: write a decision, correct what it changes, then run the same command ([how, and when it waits for the user](../../guides/specification.md#5-while-it-is-being-built)). No code before that.
+- Found later, by whoever builds, repairs or reviews: `deviate --id=M<n> --markdown "<what>"`. `resume` then brings the planner back here.
+
+## Outputs
+
+Updated [roadmap](../../docs/roadmap.md). Next: [3.2](../2_features/skills.md).

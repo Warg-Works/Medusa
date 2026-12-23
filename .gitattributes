@@ -1,0 +1,6 @@
+# Overlord helps to build this project and is no part of it: it stays out of git archive and the source downloads of a release.
+/overlord export-ignore
+/.claude/agents/overlord.md export-ignore
+/.agents/skills/overlord export-ignore
+/.opencode/opencode.jsonc export-ignore
+/.opencode/plugins/overlord-* export-ignore

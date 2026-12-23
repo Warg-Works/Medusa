@@ -1,0 +1,67 @@
+# 3.6 Validate module
+
+## Inputs
+
+- **ref**: [principles.md](../../_config/principles.md), `docs/specification.md` (without one: [Scope and Acceptance](../../docs/scope-and-acceptance.md)).
+- **work**: the module's ticked features, [roadmap](../../docs/roadmap.md).
+
+## Process
+
+### What blocks
+
+Only a serious problem fails a hunt or a review: lost data, a skipped or wrong approval, a crash, or something that breaks in normal use. A missing test, a finding in test code or one that needs rare input is not. Each of these is a line `- Backlog: <place and what>` in the report, which the tool adds to the Backlog of the roadmap.
+
+### Hunt for bugs
+
+When all features are done, `python3 overlord/tooling/work.py hunt --id=<module>` returns what the hunt needs. Start a sub-agent and give it exactly that, with the instruction to follow the named `read` file. When `3.6-hunt` in [assignments.md](../../_config/assignments.md) belongs to another harness or model, hand it over: that one follows the named file itself.
+
+Check each finding yourself before you believe it. Save the report, with what became of each finding, as text in a file:
+
+- Nothing serious found: `python3 overlord/tooling/work.py hunt --id=<module> --outcome=passed --markdown-file=PATH`.
+- Serious bugs: the same with `--outcome=failed`. `resume` then goes back to planning. Put a task for each into a new feature `F Fix: ...`, worded as the defect and its regression test, and the kind into `## Missed so far`, and build them test first. `resume` asks for the next hunt by itself, which only gets the fixes.
+- What can go is no bug and needs no task: take out what you agree with before you record the hunt, run the tests of the affected components, and let the hunter look at the change. Say in the report what stays and why.
+- A module gets at most two hunts, one on the light path. After that a change needs no new hunt.
+- When `failed_hunts` hunts of a module have failed (2 unless [limits.json](../../_config/limits.json) says otherwise, one fewer on the light path), the approval of 3.6-hunt decides. `user` (and `risky` for a module that names something risky): stop and ask the user whether to fix and hunt again, or put the rest into the Backlog and go on; record the next hunt with `--approved` after their answer, and from then on each failed hunt asks them again. `auto`: take the recommended choice that `resume` names, without asking; Overlord records it.
+- A module gets at most `max_hunts` hunts (3 unless limits.json says otherwise). When the last fails, Overlord makes a follow-up module “<module> leftovers” from its findings and the module goes on: its own tests run once more at its gate and must pass as before, so move tests that only show the findings into the follow-up module's plan. Under `user` on 3.6-hunt it asks first: the follow-up module (recommended, `hunt --outcome passed --approved`) or one more hunt.
+- The user does not want a hunt: `--outcome=skipped --approved`.
+
+### Security pass
+
+A module whose plan names something risky (stored data, security, the network, money, deleting, a public interface) gets a security pass from the hunter before its gate: `resume` says what goes into `overlord/docs/security/<module>.md`. The gate refuses the module without it.
+
+### Write the documentation
+
+Follow [document](./document/skills.md). The writer does it from the finished module: the diff, its component pages, its part of the specification and the docs that exist, not the builder's session. It comes before the review, so that the reviewer can hold it against the code.
+
+### Run the affected tests
+
+Run the module's task tests and the tests that `python3 overlord/tooling/work.py affected --since <the commit before the module>` names, in one check with `overlord_check` (`id:"<module>"`, `kind:"behavior"`, `command` argv array, `files` = every one of the module's task `test:` paths + changed source paths, best given as folders such as `crates`; the gate refuses a check missing any of them) or `python3 overlord/tooling/work.py check --kind=behavior --id=<module> --command=EXECUTABLE --command=ARG --file=PATH`. When the answer has `lists`, add `--tests-from=FILE` instead of naming the tests: it runs exactly that list. Run the `shared` list too when the module changed what every test of it relies on, such as how the program starts. A link that nothing in the code shows, such as a page that a group of tests looks at, goes into [affected.json](../../_config/affected.json). The whole suite runs when a milestone ends (3.8) and in Stage 4, and earlier only when the change calls for it: shared base code, the database schema, dependencies, settings, the build or containers, or when it is unclear what is affected. Have the suite identify the behaviors it actually checked. List tests that were skipped for a missing device as unverified.
+
+Run it once, on the module's final code. It has no time limit; while it runs, `status` says how long its last run took. A test that fails and then passes alone is flaky: it does not fail the check, but goes into `overlord/docs/flaky.md` and the Backlog. Flaky three times in a row, it fails.
+
+For a module with `platforms:`, run this check on each listed system. Commit `overlord/docs/` and the code before switching machines. Gate once at the end: the gate names any platform still missing. The gate rebuilds the component pages. Check that the data flow and layers in the [architecture graph](../../tooling/graph.md) still hold, and give every file in `undescribed` and component in `without_layer` its line. The gate refuses a module when components use each other in a circle, or use one in a layer above them. Look at `worth_a_look` too: these places are often wrong, not always. Then gate: `overlord_work` with `action:"gate"`, `id:"<module>"`, or `python3 overlord/tooling/work.py gate --id=<module>`.
+
+### Test accessibility
+
+For a module with screens, when the specification asks for accessibility: go through [the list](../../guides/accessibility.md#3-test-it) with the running program. Write under `## Accessibility` in the brief what you saw at each point, and what nobody tested. What fails becomes a task with a test. The review does not begin without this section.
+
+### Review with fresh eyes
+
+A module on the light path has no review of its own: its hunt is enough. Otherwise, after the gate, `python3 overlord/tooling/work.py review --id=<module>` returns what a reviewer needs. Start a sub-agent and give it exactly that, with the instruction to follow the named `read` file. Do not add what you think of the module, where you had doubts or what you expect. Without sub-agents, ask the user to open a new session for it. When `3.6-review` belongs to another harness than the one that built the module, hand it over: that harness follows the named file itself.
+
+Check each finding yourself before you believe it. Save the review, with what became of each finding, as text in a file:
+
+- Nothing serious found: `python3 overlord/tooling/work.py review --id=<module> --outcome=passed --markdown-file=PATH`.
+- Serious defects: the same with `--outcome=failed`. Add the kinds that your tests missed to `## Missed so far`. Reopen the module, add a task for each, build them, gate again, and have the fixes reviewed.
+- A deviation from the design that no decision records: `deviate --id=<module> --markdown "<what>"` ([3.1](../1_finalize_module_plan/skills.md)), whatever the outcome.
+- The user does not want a review: `--outcome=skipped --approved`.
+
+In a git repository, code that changed after the bug hunt is hunted once more before the user sees the module. `hunt --id=<module>` then names only these changes.
+
+### Push
+
+Push the module or open its pull request into `dev` ([Branches](../../agent.md#branches)) only when `resume` has reached 3.7: by then every line was hunted and reviewed. When the user wants it sooner, say what is still open and do as they say. What a reviewer or a tool on the server still finds there goes the same way: check it, add a task with a test, write the kind under `## Missed so far`, and have the fix hunted before the next push, also in a module that is signed off (`hunt --id=<module>`).
+
+## Outputs
+
+Ticked module, results in `docs/checks/<module id>.md` and the review in `docs/reviews/<module id>.md`. Next: [3.7](../7_user_check/skills.md).
