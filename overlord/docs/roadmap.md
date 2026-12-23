@@ -92,7 +92,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.8.1 T An index can call write, and a type in parentheses stays readable | test: crates/syntax/tests/write_call.rs | red: ed0c29790680 | green: 9a31e2be0c01
 - [ ] M2.9 F Fix: What the review found in fmt
   - [x] M2.9.1 T A comma from the formatter does not choose another bracket | test: crates/syntax/tests/ties.rs | red: e207263a66b3 | green: 172057790d5d
-  - [ ] M2.9.2 T Only the empty line at the start of a block or before a branch goes | test: crates/syntax/tests/gaps.rs
+  - [x] M2.9.2 T Only the empty line at the start of a block or before a branch goes | test: crates/syntax/tests/gaps.rs | red: 6344b26759ec | green: 81dc7142a75a
   - [ ] M2.9.3 T Formatting neither attaches nor detaches documentation | test: crates/syntax/tests/detached.rs
   - [ ] M2.9.4 T A pattern in parentheses is a group and gets no comma | test: crates/syntax/tests/pattern_group.rs
 - [ ] M2.10 F Source files end in .dusa

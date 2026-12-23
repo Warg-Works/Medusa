@@ -20,6 +20,7 @@ enum Boundary {
     #[default]
     Source,
     TopGap,
+    AfterTopBlock,
     BlockStart,
     Contract,
     Branch,
@@ -174,7 +175,9 @@ fn collect<'a>(node: Node<'a>, depth: usize, out: &mut Vec<Piece<'a>>) {
                     let has_block = child
                         .parts()
                         .any(|part| matches!(part, Element::Node(node) if node.kind() == Suite));
-                    if after_file_block || has_block {
+                    if after_file_block {
+                        set_boundary(&mut out[from..], Boundary::AfterTopBlock);
+                    } else if has_block {
                         set_boundary(&mut out[from..], Boundary::TopGap);
                     }
                     after_file_block = has_block;
@@ -317,6 +320,7 @@ impl Rows {
             }
         }
         let mut previous_depth = 0;
+        let mut first_comment = 0;
         let mut attached = None;
         for index in 0..self.rows.len() {
             let row = &mut self.rows[index];
@@ -330,21 +334,30 @@ impl Rows {
                 continue;
             }
             previous_depth = row.depth;
-            let first = attached.take().unwrap_or(index);
             let boundary = row.boundary;
-            if matches!(
-                boundary,
-                Boundary::TopGap | Boundary::BlockStart | Boundary::Branch
-            ) {
-                let mut at = index;
-                while at > first && self.rows[at - 1].depth == previous_depth {
-                    at -= 1;
+            let touching = attached.take().filter(|_| !row.blank_before);
+            match boundary {
+                Boundary::BlockStart => self.rows[first_comment].blank_before = false,
+                Boundary::Branch | Boundary::AfterTopBlock => {
+                    let first_at_depth = (first_comment..index)
+                        .find(|&at| self.rows[at].depth == previous_depth)
+                        .unwrap_or(index);
+                    self.rows[first_at_depth].blank_before = boundary == Boundary::AfterTopBlock;
+                    if boundary == Boundary::Branch {
+                        self.rows[index].blank_before = false;
+                    }
                 }
-                self.rows[at].blank_before = boundary == Boundary::TopGap;
-                if at != index {
-                    self.rows[index].blank_before = false;
+                Boundary::TopGap => {
+                    let mut at = index;
+                    let first = touching.unwrap_or(index);
+                    while at > first && self.rows[at - 1].depth == previous_depth {
+                        at -= 1;
+                    }
+                    self.rows[at].blank_before = true;
                 }
+                _ => {}
             }
+            first_comment = index + 1;
         }
         let mut out = String::new();
         for row in self.rows {

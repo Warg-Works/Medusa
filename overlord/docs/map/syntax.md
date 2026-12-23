@@ -39,10 +39,10 @@ classDiagram
         <<enumeration>>
         Source
         TopGap
+        AfterTopBlock
         BlockStart
         Contract
-        Branch
-        and 1 more
+        and 2 more
     }
     class Bracket {
         close: usize
