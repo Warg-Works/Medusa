@@ -62,7 +62,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
 
 - [ ] M2.1 F A message points at its place in the source
   - [x] M2.1.1 T A message with a place is written as text and as JSON | test: crates/report/tests/placed.rs | red: 44f11815dd5e | green: ed19024b4d4f
-  - [ ] M2.1.2 T Messages come in one order, at most 100 of a kind, and the summary counts all | test: crates/report/tests/order.rs
+  - [x] M2.1.2 T Messages come in one order, at most 100 of a kind, and the summary counts all | test: crates/report/tests/order.rs | red: deec4e5bb712 | green: 4ed2c43a4b92
 - [ ] M2.2 F Source text becomes a tree that keeps every byte
   - [ ] M2.2.1 T Every byte is kept, and what is no Medusa text is named | test: crates/syntax/tests/characters.rs
   - [ ] M2.2.2 T Strings, escapes and the fields of interpolated strings | test: crates/syntax/tests/strings.rs

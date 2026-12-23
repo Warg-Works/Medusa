@@ -18,7 +18,7 @@ In `crates/report/src`.
 
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
-| `lib.rs` | Diagnostics, their codes, and their text and JSON form. | Severity, Diagnostic, Related, summary_json | - |
+| `lib.rs` | Diagnostics, their codes, and their text and JSON form. | Severity, Diagnostic, Related, summary_json, write | - |
 | `source.rs` | Source text and byte ranges with one-based line and scalar columns. | Source, Position, Span | - |
 
 ## Main types

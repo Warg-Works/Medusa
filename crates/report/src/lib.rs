@@ -2,6 +2,7 @@
 
 use serde_json::json;
 use std::fmt::Write as _;
+use std::io::{self, Write};
 
 mod source;
 
@@ -210,4 +211,66 @@ fn append_detail(text: &mut String, label: &str, detail: &str) {
 pub fn summary_json(errors: usize, warnings: usize, exit: i32) -> String {
     json!({"schema": 1, "kind": "summary", "errors": errors, "warnings": warnings, "exit": exit})
         .to_string()
+}
+
+/// Emit diagnostics in source order, limiting errors and warnings but counting all of them.
+pub fn write(
+    mut diagnostics: Vec<Diagnostic>,
+    json: bool,
+    exit: i32,
+    to: &mut impl Write,
+) -> io::Result<()> {
+    const LIMIT: usize = 100;
+    fn key(diagnostic: &Diagnostic) -> (Option<(&str, u32)>, &str) {
+        let place = diagnostic
+            .span
+            .as_ref()
+            .map(|span| (span.source.name(), span.start));
+        (place, diagnostic.code)
+    }
+
+    diagnostics.sort_by(|a, b| key(a).cmp(&key(b)));
+    let (mut errors, mut warnings) = (0usize, 0usize);
+    for diagnostic in diagnostics {
+        let count = match diagnostic.severity {
+            Severity::Error => Some(&mut errors),
+            Severity::Warning => Some(&mut warnings),
+            Severity::Note => None,
+        };
+        if let Some(count) = count {
+            *count += 1;
+            if *count > LIMIT {
+                continue;
+            }
+        }
+        let rendered = if json {
+            diagnostic.json()
+        } else {
+            diagnostic.text()
+        };
+        writeln!(to, "{rendered}")?;
+    }
+    if json {
+        writeln!(to, "{}", summary_json(errors, warnings, exit))?;
+    } else if errors > LIMIT || warnings > LIMIT {
+        let omitted = [
+            (errors.saturating_sub(LIMIT), "error"),
+            (warnings.saturating_sub(LIMIT), "warning"),
+        ];
+        let counts: Vec<_> = omitted
+            .iter()
+            .filter(|(count, _)| *count != 0)
+            .map(|(count, noun)| {
+                let plural = if *count == 1 { "" } else { "s" };
+                format!("{count} more {noun}{plural}")
+            })
+            .collect();
+        let verb = if omitted.iter().map(|(count, _)| count).sum::<usize>() == 1 {
+            "is"
+        } else {
+            "are"
+        };
+        writeln!(to, "{} {verb} not shown.", counts.join(" and "))?;
+    }
+    Ok(())
 }
