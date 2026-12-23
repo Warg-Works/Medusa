@@ -50,7 +50,7 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
   - [x] M1.4.1 T A library of another version is refused | test: crates/cli/tests/abi01.rs | red: 383f7052b9d3 | green: 365f956fa2f2
   - [x] M1.4.2 T A dropped guard and a detached access are refused | test: crates/cli/tests/abi02.rs | red: 71615e455030 | green: c1e915d30c34
   - [x] M1.4.3 T A crash of the library is an internal fault that names the function | test: crates/cli/tests/cli16.rs | red: 37f3d622e40e | green: 9172a11eee92
-  - [ ] M1.4.4 T The ordinary build contains no planted faults | test: tools/release_build_test.py
+  - [x] M1.4.4 T The ordinary build contains no planted faults | test: tools/release_build_test.py | red: d95b0e8291e3 | green: fb46f9a29806
 
 ### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2
 
