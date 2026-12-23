@@ -1,0 +1,7 @@
+# The plan of a program and the MLIR text that is written from it.
+[package]
+name = "plan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false

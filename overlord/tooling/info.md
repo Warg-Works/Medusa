@@ -35,8 +35,8 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 - Current step and substep: 3.1
 - Step file: overlord/3_development_loop/1_finalize_module_plan/skills.md
 - Status: Active
-- Last confirmed decision: Startup check ebb46fbcbbc1 passed; project set up.
-- Next action: Plan module M1: add features, then its UX and UI, then tasks.
+- Last confirmed decision: Signed off M1.
+- Next action: M1 is signed off, but m1-a-thin-program-through is not merged into dev on GitHub, and merging into dev is auto. Push m1-a-thin-program-through, open a pull request into dev, merge it once the checks on this computer passed on its last commit (overlord/guides/merging.md), then plan the next module. A merge on this computer alone does not count.
 - Skipped steps or substeps:
 
 ### Step Checklist

@@ -29,7 +29,8 @@ flowchart LR
     plan -->|"MLIR text, expected contract"| backend["backend"]
     backend <-->|"C ABI in a child process: module, object or PTX with metadata"| native["native, C++ and LLVM"]
     runtime["runtime"] -->|Static library| backend
-    backend -->|Validated and linked| program[("target/: program, kernels")]
+    backend -->|Validated and atomically published| program[("target/: program, kernels")]
+    backend -->|"Open handle to this build for run"| cli
     program -->|"Copies and launches, through the linked runtime"| driver["NVIDIA driver"]
 ```
 
@@ -41,11 +42,11 @@ From what the user sees down to the shared basics. A component uses only its own
 
 - **Around the toolchain**: site (planned), vscode (planned)
 - **Tools**: conformance (planned), cli, lsp (planned)
-- **Build**: backend (planned), plan (planned)
+- **Build**: backend, plan
 - **Properties**: prove (planned), eval (planned)
 - **Front end**: check (planned), syntax (planned)
-- **Reports**: report (planned)
-- **Native code**: MedusaNative, runtime (planned)
+- **Reports**: report
+- **Native code**: MedusaNative, runtime
 
 ## Allowed exceptions
 
@@ -61,17 +62,17 @@ What the component map does not show.
 
 | Part | Responsibility | Workspace path | Status |
 | --- | --- | --- | --- |
-| report | Spans, diagnostics, codes, text and JSON output | `crates/report` | Planned |
+| report | Spans, diagnostics, codes, text and JSON output | `crates/report` | Diagnostics without spans |
 | syntax | Lexer, lossless tree with recovery, formatter | `crates/syntax` | Planned |
 | check | Names, types, shapes, flow IR, ownership, facts, checked interfaces | `crates/check` | Planned |
 | eval | Evaluator over the flow IR, reference for the differential tests | `crates/eval` | Planned |
 | prove | Checks one requested property | `crates/prove` | Planned |
-| plan | Specialization, plans, guards, writes the MLIR text | `crates/plan` | Planned |
-| MedusaNative | C++ library with MLIR and LLVM behind the C ABI | `native` | SDK smoke test only; lowering planned |
-| backend | Calls the native library in a child process, compares with the plan, links | `crates/backend` | Planned |
-| runtime | Tasks, memory, device queue and drivers, linked into programs | `crates/runtime` | Planned |
+| plan | Specialization, plans, guards, writes the MLIR text | `crates/plan` | Thin program and its contract |
+| MedusaNative | C++ library with MLIR and LLVM behind the C ABI | `native` | C ABI, Linux object emission and contract evidence; fault hooks in the testing library only |
+| backend | Calls the native library in a child process, compares with the plan, links | `crates/backend` | Isolated native compilation, evidence validation and Linux linking |
+| runtime | Tasks, memory, device queue and drivers, linked into programs | `crates/runtime` | Entry, writes and traps for the thin program |
 | lsp | Language server | `crates/lsp` | Planned |
-| cli | The program `medusa` | `crates/cli` | Headless version command only |
+| cli | The program `medusa` | `crates/cli` | Version, thin-program build and run |
 | conformance | Runs the cases, keeps the evidence | `crates/conformance` | Planned |
 | vscode | The VS Code extension, starts `medusa lsp` | `editors/vscode` | Planned |
 | site | The documentation website | `site` | Planned |
@@ -79,7 +80,7 @@ What the component map does not show.
 | Cases | Acceptance cases as files | `cases` | Planned |
 | Grammar | Coloring rules for extension and website | `grammar` | Planned |
 | Packaging | Archive and sysroot | `packaging` | Planned |
-| Development commands | `tools/dev.py` builds and checks in the output folder of D-12 | `tools` | Setup |
+| Development commands | `tools/dev.py` builds and checks in the output folder of D-12; `tools/check.py` runs the combined suite | `tools` | Setup and module checks |
 | NVIDIA driver | External, `libcuda.so.1`, loaded by the runtime | – | External |
 | LLVM and MLIR 23.1, lld | External, from Fedora 45 | – | External |
 
@@ -105,8 +106,8 @@ flowchart TB
         n_lsp["lsp"]:::planned
     end
     subgraph layer2["Build"]
-        n_backend["backend"]:::planned
-        n_plan["plan"]:::planned
+        n_backend["backend"]
+        n_plan["plan"]
     end
     subgraph layer3["Properties"]
         n_prove["prove"]:::planned
@@ -117,12 +118,15 @@ flowchart TB
         n_syntax["syntax"]:::planned
     end
     subgraph layer5["Reports"]
-        n_report["report"]:::planned
+        n_report["report"]
     end
     subgraph layer6["Native code"]
         n_MedusaNative["MedusaNative"]
-        n_runtime["runtime"]:::planned
+        n_runtime["runtime"]
     end
+    n_backend --> n_plan
+    n_backend --> n_report
+    n_cli --> n_backend
     classDef planned stroke-dasharray: 5 5
 ```
 
@@ -130,17 +134,17 @@ flowchart TB
 | --- | --- | --- |
 | site | Planned | Around the toolchain |
 | vscode | Planned | Around the toolchain |
-| [cli](../docs/map/cli.md) | The Medusa CLI entry point. Setup exposes the version, not compiler commands. | Tools |
+| [cli](../docs/map/cli.md) | The Medusa CLI entry point for the driver and its isolated compiler child. | Tools |
 | conformance | Planned | Tools |
 | lsp | Planned | Tools |
-| backend | Planned | Build |
-| plan | Planned | Build |
+| [backend](../docs/map/backend.md) | Calls the native library in a child process, compares its answer with the plan, and links. | Build |
+| [plan](../docs/map/plan.md) | The plan of a program and the MLIR text that is written from it. | Build |
 | eval | Planned | Properties |
 | prove | Planned | Properties |
 | check | Planned | Front end |
 | syntax | Planned | Front end |
-| report | Planned | Reports |
-| [MedusaNative](../docs/map/MedusaNative.md) | Exercise the installed MLIR and LLVM libraries independently of Rust lowering. | Native code |
-| runtime | Planned | Native code |
+| [report](../docs/map/report.md) | Diagnostics, their codes, and their text and JSON form. | Reports |
+| [MedusaNative](../docs/map/MedusaNative.md) | - | Native code |
+| [runtime](../docs/map/runtime.md) | The runtime that is linked into every compiled program. | Native code |
 
 <!-- /overlord:map -->

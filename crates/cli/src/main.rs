@@ -1,14 +1,137 @@
-//! The Medusa CLI entry point. Setup exposes the version, not compiler commands.
+//! The Medusa CLI entry point for the driver and its isolated compiler child.
 
-use std::{env, process::ExitCode};
+use std::ffi::{OsStr, OsString};
+use std::os::fd::AsRawFd as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+use std::process::{Command, ExitCode};
+use std::{env, io};
+
+use backend::{BuiltProgram, Failure};
+use plan::{Profile, thin};
+use report::{Diagnostic, summary_json};
 
 fn main() -> ExitCode {
-    let mut args = env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == "--version") && args.next().is_none() {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if args == ["--version"] {
         println!("medusa {}", env!("CARGO_PKG_VERSION"));
-        ExitCode::SUCCESS
-    } else {
-        eprintln!("usage: medusa --version");
-        ExitCode::from(2)
+        return ExitCode::SUCCESS;
     }
+    if args == ["__lower"] {
+        return match env::current_exe().and_then(|exe| backend::lower_child(&exe)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::from(3),
+        };
+    }
+    let json = args.iter().any(|arg| arg == "--json");
+    match dispatch(&args) {
+        Ok(exit) => finish(json, exit, None),
+        Err(Failure { diagnostic, exit }) => finish(json, exit, Some(diagnostic)),
+    }
+}
+
+fn finish(json: bool, exit: u8, diagnostic: Option<Diagnostic>) -> ExitCode {
+    let errors = usize::from(diagnostic.is_some());
+    // @spec NFR-2 — report the same rejection details in text and JSON, without color.
+    if let Some(diagnostic) = diagnostic {
+        eprintln!(
+            "{}",
+            if json {
+                diagnostic.json()
+            } else {
+                diagnostic.text()
+            }
+        );
+    }
+    if json {
+        eprintln!("{}", summary_json(errors, 0, i32::from(exit)));
+    }
+    ExitCode::from(exit)
+}
+
+fn usage(message: impl Into<String>) -> Failure {
+    Failure {
+        diagnostic: Diagnostic::error("M8002", message),
+        exit: 2,
+    }
+}
+
+fn argument(arg: &OsStr) -> Failure {
+    usage(format!("Invalid argument {:?}", arg.to_string_lossy()))
+}
+
+fn parse_options(args: &[OsString]) -> Result<(i64, Profile), Failure> {
+    let mut args = args.iter();
+    let mut index = None;
+    let mut profile = Profile::Dev;
+    let mut json = false;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--release") if profile == Profile::Dev => profile = Profile::Release,
+            Some("--json") if !json => json = true,
+            Some("--thin") if index.is_none() => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| usage("--thin needs an integer index"))?;
+                if value.is_empty() {
+                    return Err(usage("--thin needs an integer index"));
+                }
+                index = Some(
+                    value
+                        .to_str()
+                        .and_then(|str| str.parse().ok())
+                        .ok_or_else(|| argument(value))?,
+                );
+            }
+            _ => return Err(argument(arg)),
+        }
+    }
+    index.map(|index| (index, profile)).ok_or_else(|| {
+        usage("Medusa cannot compile source yet; use --thin INDEX to compile the fixed program")
+    })
+}
+
+fn no_executable(error: io::Error) -> Failure {
+    Failure {
+        diagnostic: Diagnostic::error("M6003", "Cannot locate the medusa executable")
+            .with_cause(error.to_string()),
+        exit: 2,
+    }
+}
+
+fn dispatch(args: &[OsString]) -> Result<u8, Failure> {
+    let (command, options) = args
+        .split_first()
+        .ok_or_else(|| usage("Use medusa build --thin INDEX, run --thin INDEX, or --version"))?;
+    let run = match command.to_str() {
+        Some("build") => false,
+        Some("run") => true,
+        Some("--version") => return Err(argument(options.first().unwrap_or(command))),
+        _ => return Err(argument(command)),
+    };
+    let (index, profile) = parse_options(options)?;
+    let exe = env::current_exe().map_err(no_executable)?;
+    let program = backend::build(&exe, &thin(index, profile), profile)?;
+    if run { run_program(&program) } else { Ok(0) }
+}
+
+fn run_program(program: &BuiltProgram) -> Result<u8, Failure> {
+    // Resolve the open file at exec, without inheriting the descriptor after exec.
+    let status = Command::new(format!("/proc/self/fd/{}", program.file.as_raw_fd()))
+        .arg0(&program.path)
+        .status()
+        .map_err(|error| Failure {
+            diagnostic: Diagnostic::error(
+                "M8003",
+                format!("Cannot execute {}", program.path.display()),
+            )
+            .with_cause(error.to_string()),
+            exit: 2,
+        })?;
+    if let Some(signal) = status.signal() {
+        return Err(Failure {
+            diagnostic: Diagnostic::error("M8001", format!("Program ended with {status}")),
+            exit: (128 + signal) as u8,
+        });
+    }
+    Ok(status.code().unwrap_or(1) as u8)
 }

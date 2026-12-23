@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,9 @@ CACHE = (
 )
 IMAGE = "localhost/medusa-dev:fedora45"
 WEB = ROOT / "tools" / "accessibility"
+SYSTEM_LIBRARIES = Path("/usr/lib64")
+SYSROOT = ("Scrt1.o", "crti.o", "crtn.o", "libc.so.6", "libc_nonshared.a", "libgcc_s.so.1")
+STAND_INS = ("other_llvm", "refusing")
 
 
 def run(command, *, cwd=ROOT, env=None):
@@ -38,7 +42,7 @@ def container(action, args):
         "--workdir", "/src",
         "--env", "MEDUSA_BUILD_DIR=/build",
         "--env", "CARGO_HOME=/build/cargo",
-        IMAGE, "python3", "tools/dev.py", action, *(["--", *args] if action == "run" else []),
+        IMAGE, "python3", "tools/dev.py", action, *(["--", *args] if args else []),
     ])
 
 
@@ -69,15 +73,76 @@ def native(action, args):
         return
 
     if action == "test":
-        run(["cmake", "--workflow", "--preset", "dev"], cwd=ROOT / "native", env=env)
-        run(["cargo", "test", "--workspace", "--locked"], env=env)
+        test(args, out, env)
         return
 
-    run(["cmake", "--preset", "dev"], cwd=ROOT / "native", env=env)
-    run(["cmake", "--build", "--preset", "dev"], cwd=ROOT / "native", env=env)
-    run(["cargo", "build", "--workspace", "--locked"], env=env)
+    build(out, env)
     if action == "run":
-        run([out / "cargo-target" / "debug" / "medusa", *args], env=env)
+        work = out / "work"  # the checkout can be read-only, and target/ is made here
+        work.mkdir(exist_ok=True)
+        run([out / "cargo-target" / "debug" / "medusa", *args], cwd=work, env=env)
+
+
+def cmake(out, env, *targets):
+    run(["cmake", "--preset", "dev"], cwd=ROOT / "native", env=env)
+    run(["cmake", "--build", "--preset", "dev", *(["--target", *targets] if targets else [])],
+        cwd=ROOT / "native", env=env)
+
+
+def build(out, env):
+    cmake(out, env)
+    run(["cargo", "build", "--workspace", "--locked"], env=env)
+    lay_out(out, env)
+
+
+def lay_out(out, env):
+    """Link the parts beside medusa as in the release archive, where it looks for them."""
+    target = out / "cargo-target"
+    libraries = out / "native" / "lib"
+    parts = {
+        "ld.lld": Path(shutil.which("ld.lld", path=env["PATH"])),
+        "medusa/libruntime.a": target / "debug" / "libruntime.a",
+        "libmedusa_backend.so": libraries / "libmedusa_backend.so",
+        "libmedusa_backend_testing.so": libraries / "libmedusa_backend_testing.so",
+        **{f"sysroot/x86_64-linux/{name}": SYSTEM_LIBRARIES / name for name in SYSROOT},
+        **{f"stand-ins/{name}.so": libraries / f"lib{name}.so" for name in STAND_INS},
+    }
+    for name, source in parts.items():
+        link = target / "lib" / name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.unlink(missing_ok=True)
+        link.symlink_to(source)
+
+
+def test(args, out, env):
+    """Run all tests or a named selection: native NAME..., rust (CRATE TEST)..., release."""
+    cargo = ["cargo", "test", "--locked"]
+    match args:
+        case []:
+            run(["cmake", "--workflow", "--preset", "dev"], cwd=ROOT / "native", env=env)
+            run(["cargo", "build", "--package", "runtime", "--locked"], env=env)
+            lay_out(out, env)
+            run([*cargo, "--workspace", "--features", "cli/testing"], env=env)
+            test(["release"], out, env)
+        case ["native", first, *more]:
+            names = [first, *more]
+            cmake(out, env, *(f"{name}_test" for name in names))
+            selection = "|".join(re.escape(name) for name in names)
+            run(["ctest", "--preset", "dev", "--tests-regex", f"^({selection})$"],
+                cwd=ROOT / "native", env=env)
+        case ["rust", *pairs] if pairs and len(pairs) % 2 == 0:
+            if "cli" in pairs[::2]:
+                cmake(out, env, "medusa_backend", "medusa_backend_testing", *STAND_INS)
+                run(["cargo", "build", "--package", "runtime", "--locked"], env=env)
+                lay_out(out, env)
+            for crate, name in zip(pairs[::2], pairs[1::2], strict=True):
+                features = ["--features", "testing"] if crate == "cli" else []
+                run([*cargo, "--package", crate, *features, "--test", name], env=env)
+        case ["release"]:
+            build(out, env)
+            run([sys.executable, "tools/release_build_test.py", out], env=env)
+        case _:
+            raise RuntimeError("test takes: native NAME [NAME...], rust (CRATE TEST)... or release")
 
 
 def web(action):
@@ -95,15 +160,17 @@ def web(action):
 
 def main():
     parser = argparse.ArgumentParser(
-        description=__doc__, epilog="Pass arguments to Medusa with run -- <arguments>."
+        description=__doc__,
+        epilog="Pass arguments to Medusa with run -- <arguments>. Select one test with "
+               "test -- native NAME, test -- rust CRATE TEST or test -- release.",
     )
     parser.add_argument("action", choices=("build", "run", "lint", "test", "accessibility", "audit"))
     arguments = sys.argv[1:]
     separator = arguments.index("--") if "--" in arguments else len(arguments)
     options = parser.parse_args(arguments[:separator])
     forwarded = arguments[separator + 1:]
-    if separator != len(arguments) and options.action != "run":
-        parser.error("only run accepts arguments, after --")
+    if separator != len(arguments) and options.action not in ("run", "test"):
+        parser.error("only run and test accept arguments, after --")
     try:
         if options.action in ("accessibility", "audit"):
             web(options.action)

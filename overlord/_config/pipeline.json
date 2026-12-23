@@ -15,7 +15,7 @@
     {
       "name": "Native and Rust tests",
       "command": ["python3", "tools/dev.py", "test"],
-      "inputs": ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates", "native", "tools/dev.py", "tools/Containerfile"]
+      "inputs": ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates", "native", "tools/dev.py", "tools/release_build_test.py", "tools/Containerfile"]
     },
     {
       "name": "Headless startup",

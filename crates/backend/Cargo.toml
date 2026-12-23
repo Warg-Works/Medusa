@@ -1,0 +1,16 @@
+# Calls the native library in a child process, compares its answer with the plan, and links.
+[package]
+name = "backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+testing = []
+
+[dependencies]
+plan = { path = "../plan" }
+report = { path = "../report" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }

@@ -1,6 +1,6 @@
 # Roadmap
 
-Version: 0.0.0
+Version: 0.1.0-1
 
 <!--
 Work has names: milestones A to Z, then AA, AB; modules M1, M2; features M1.1; tasks M1.1.1. A name never changes and says nothing about the version.
@@ -26,11 +26,33 @@ Also written by tools: planned: <date> | was: <its number before v0.7.1>
 
 ## Milestone A CPU programs and NVIDIA compute
 
-### [ ] M1 A thin program through the whole compiler | depends: none | covers: FR-35, NFR-2
+### [x] M1 A thin program through the whole compiler | depends: none | covers: FR-35, NFR-2 | deviates: D-26, D-27, D-28 | ui: none | path: full | hunts: 2 | failed hunts: 1 | hunted: 2026-12-23 f02a7da0ba43 a87eb237a3d1 | docs: 2026-12-23 | gate: 3f9b49b98c07 | inspected: 2026-12-23 2a2176059ca0 | signoff: 2026-12-23 | version: 0.1.0-1 | review: pending
 
 A fixed small program with one bounds check goes from Rust as MLIR text through C++, LLVM and the linker, and runs. Wrong versions, a dropped check and a crash of LLVM are caught. First, because it is the largest risk. It brings a small `build` and `run` for both profiles, which M9 completes. Its cases are Rust tests until M2 has the runner.
 
 Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/specification/cases.md#abi02), [CLI16](../../docs/specification/cases.md#cli16)
+
+- [x] M1.1 F The native library compiles a module or refuses it | gate: e7464ffa4902
+  - [x] M1.1.1 T Another ABI or IR version is refused before anything else is read | test: native/tests/versions_test.cpp | red: 410447d3bc16 | green: 7f8a52385fdd
+  - [x] M1.1.2 T A valid module becomes an object with its metadata | test: native/tests/compile_test.cpp | red: bbac71e9a01a | green: 0f44d965e88f
+  - [x] M1.1.3 T A broken or unsupported module gives a message and no artifact | test: native/tests/refusals_test.cpp | red: df21dd0e3e3e | green: 2f7638d771bf
+  - [x] M1.1.4 T An access lists exactly the guards that hold on every path to it | test: native/tests/guards_test.cpp | red: 82e85f644d66 | green: cdc1416064a5
+- [x] M1.2 F Rust knows what it asked for | gate: fc3baef6a265
+  - [x] M1.2.1 T A message without a place in a file is written as text and as JSON | test: crates/report/tests/unplaced.rs | red: 58a97ae44a03 | green: 82328d1da0dc
+  - [x] M1.2.2 T The plan of the thin program holds its contract, places and settings | test: crates/plan/tests/thin.rs | red: 844b6e476e2c | green: b5f99a807852
+  - [x] M1.2.3 T Metadata that differ from the contract or are damaged are rejected | test: crates/backend/tests/validate.rs | red: 3cef0d82dc69 | green: 9fa65ee56273
+- [x] M1.3 F medusa builds and runs the program | gate: 092f634a5036
+  - [x] M1.3.1 T The runtime writes output, and a trap names check, values and place | test: crates/runtime/tests/runtime.rs | red: 79dc0fa9f236 | green: d36409d878d5
+  - [x] M1.3.2 T medusa build makes a working program in both profiles | test: crates/cli/tests/build.rs | red: fce0174f2f97 | green: aa0def9b0ea5
+  - [x] M1.3.3 T medusa run passes on the exit status and reports a signal | test: crates/cli/tests/run.rs | red: 1c0bcddad4a8 | green: 17a58d157e75
+  - [x] M1.3.4 T A wrong command line and a missing part of the installation are named | test: crates/cli/tests/refusals.rs | retest: 8bf278c795c4769328f3932f4a297e01d81ced455af6cda710c8785dc7c3f7e8 | red: 9131c339bf26 | green: c57f003bdf73
+- [x] M1.4 F A faulty native library is caught | gate: df0fbc77ada7
+  - [x] M1.4.1 T A library of another version is refused | test: crates/cli/tests/abi01.rs | red: 383f7052b9d3 | green: 365f956fa2f2
+  - [x] M1.4.2 T A dropped guard and a detached access are refused | test: crates/cli/tests/abi02.rs | red: 71615e455030 | green: c1e915d30c34
+  - [x] M1.4.3 T A crash of the library is an internal fault that names the function | test: crates/cli/tests/cli16.rs | red: 37f3d622e40e | green: 9172a11eee92
+  - [x] M1.4.4 T The ordinary build contains no planted faults | test: tools/release_build_test.py | red: d95b0e8291e3 | green: fb46f9a29806
+- [x] M1.5 F Fix: each concurrent run executes its own build | gate: 28488049d4ad
+  - [x] M1.5.1 T medusa run starts the program it built while others build in the same folder | test: crates/cli/tests/overlap.rs | red: 4afa4c2099ed | green: 1c79da8e551f
 
 ### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2
 
@@ -195,3 +217,29 @@ The same interfaces on Windows.
 Build on Windows as on Linux, and everything in the specification is done and checked.
 
 ## Backlog
+
+- (M1) `native/lib/evidence.cpp:134–140` — an optimizer-only definition can be listed as an entry despite not being emitted; use LLVM's declaration-for-linker predicate and compare metadata with defined ELF symbols. Independently checked this distinction in the installed LLVM header; the fixed program does not use that linkage.
+- (M1) `native/lib/evidence.cpp:186` — the capability record repeats the requested CPU. Before broader IR is emitted, verify effective function requirements against the plan or reject unsupported overrides. Code-inspection finding; no discrepant native artifact was established for the fixed program.
+- (M1) `crates/backend/src/validate.rs:146–153,232–234` — parsing a wrongly typed field of a known access discards its ID and place. Assert that both diagnostic formats preserve them while rejecting the malformed record. The artifact is already refused.
+- (M1) `crates/backend/src/driver.rs:240–242,271–272` — if a directory occupies the final output, M8003 names only its parent. Confirmed independently in text and JSON; test that it names `thin` too.
+- (M1) `crates/backend/src/driver.rs:58–60` — test that a dev-profile abort during emission names `emit`. The existing assertion permits `optimize` in both profiles.
+- (M1) `native/lib/evidence.cpp:118–119` — assert the exact signature for a variadic entry with a fixed argument; the fixed fixture uses no variadic entries.
+- (M1) `crates/runtime/src/lib.rs:60–81` — assert that a one-byte write succeeds and emits exactly the byte; the existing runtime cases use empty or longer writes.
+- (M1) `crates/report/src/lib.rs:54–60` — assert that a CRLF-terminated diagnostic has no trailing line break in text; the existing terminal line-break test uses LF in a cause.
+- (M1) `crates/backend/src/driver.rs:279` — a linker producing an execute-only ELF now yields M8003 in `build` and `run`, before replacing the previous output. Confirmed in both profiles against the prior and current CLI using a fixture that removes read permission. The bundled linker and ordinary restrictive umask still work.
+- (M1) `crates/cli/tests/overlap.rs:53–58` — make the publisher stop during unwinding. Confirmed with a test-only spawn failure: the test panicked as expected but its publisher kept the scope open until the probe timed out.
+- (M1) `crates/cli/src/main.rs:118–119` — Linux reports the descriptor number as the process name for `run`; direct launch reports `thin`. Confirmed in both profiles. `argv[0]` and diagnostics still use the published path.
+- (M1) `crates/backend/src/driver.rs:287` — add a regression for a directory occupying the destination: require M8003, preservation of the directory and contents, and no staging left behind after `build` or `run`. This extends the diagnostic case from the first hunt; the mutation that ignored the rename result survived.
+- (M1) `crates/cli/src/main.rs:119` — test with a stand-in ELF that checks its `argv[0]` against the published path. Omitting the argument survived mutation testing.
+- (M1) `crates/cli/src/main.rs:121–125` — test exec failure on a `noexec` output filesystem and require the published path in text and JSON. Omitting the path survived mutation testing.
+- (M1) `crates/cli/src/main.rs:85` — `medusa build main.med`, `run main.med` and `build .` say only `Invalid argument "main.med"`. D-27 promises that without `--thin` both commands say that source cannot be compiled yet. Exit status 2 is right.
+- (M1) `crates/cli/src/main.rs:58–60` — no production code calls `with_help`, though the brief promises a next step where something can be done. `--help`, `help`, an unknown command and a missing part of the installation give none.
+- (M1) `native/lib/dialect.cpp:46–62` — an unknown `medusa.` attribute on a function argument (`arg_attrs = [{medusa.x = 1 : i32}, {}, {}]`) compiles with `MD_OK` and is lost; the brief makes it `MD_INVALID_IR`. Add the case to `native/tests/refusals_test.cpp`. Rust never writes such an attribute in M1.
+- (M1) `crates/backend/src/driver.rs:202–206` — a build ended by SIGINT or SIGTERM can leave `target/<profile>/x86_64-linux/.thin-<pid>-<n>` behind, and no later build removes it. 14 of 60 interrupted builds did; the published program stayed intact.
+- (M1) `crates/cli/src/main.rs:16,36,46` — when standard output or standard error cannot be written, `println!` and `eprintln!` panic with exit 101, an undocumented status. Seen with `/dev/full`.
+- (M1) `crates/cli/src/main.rs:71–84` — `build --thin --release` and `run --thin --json` blame the valid option instead of the missing index.
+- (M1) `crates/cli/src/main.rs:69–85` — a repeated `--thin`, `--release` or `--json` is called invalid, not repeated.
+- (M1) `crates/backend/src/driver.rs:128`, `crates/cli/src/main.rs:22` — the child's standard error and its own error are dropped, so M9001 cannot show LLVM's last message or a pipe error. Section 10 of the specification wants what a report needs.
+- (M1) `crates/cli/tests/abi01.rs:10` — does not prove that M6001 names both ABI versions: `1` also matches `IR 1`. Compare the whole phrases.
+- (M1) `crates/report/codes.toml` — the examples of M6002, M8001, M8002, M8003 and M9001 are worded differently from the real messages. Correct them before M21 shows the list, best with a test.
+- (M1) `README.md:5,43` — against the README rule it gives a reason ("to prove the path ...") and says what the program shows itself ("It prints nothing when it succeeds").

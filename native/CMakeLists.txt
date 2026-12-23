@@ -10,6 +10,9 @@ endif()
 find_package(MLIR REQUIRED CONFIG HINTS "${LLVM_CMAKE_DIR}/../mlir")
 message(STATUS "Medusa native SDK: LLVM ${LLVM_PACKAGE_VERSION}, MLIR at ${MLIR_DIR}")
 
+# tools/dev.py links the shared libraries from here to where medusa looks for them.
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+
 enable_testing()
 add_executable(native_sdk_smoke sdk_smoke.cpp)
 target_compile_features(native_sdk_smoke PRIVATE cxx_std_17)
@@ -18,3 +21,5 @@ target_include_directories(native_sdk_smoke SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} 
 # register some LLVM command-line options a second time at process start.
 target_link_libraries(native_sdk_smoke PRIVATE MLIR LLVM)
 add_test(NAME native_sdk_smoke COMMAND native_sdk_smoke)
+add_subdirectory(lib)
+add_subdirectory(tests)

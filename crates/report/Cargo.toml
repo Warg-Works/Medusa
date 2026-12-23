@@ -1,0 +1,10 @@
+# Diagnostics, their codes, and their text and JSON form.
+[package]
+name = "report"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde_json = "1"

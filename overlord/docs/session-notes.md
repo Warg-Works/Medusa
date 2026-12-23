@@ -37,3 +37,91 @@ What the next session needs and no other record says. Keep it under a page: dele
 - `opencode` is the current harness. Setup uses Rust 1.100.0 and the Fedora 45 SDK. Chose the rootless Fedora Podman image because host packages require credentials and the image can use the same SDK without a host install. `tools/dev.py` falls back to the local image when host build executables are missing. Podman mounts the NTFS checkout read-only; artifacts live in the Linux cache of D-12. No push or change to `main`.
 - The automatic WCAG test currently covers the style board in four theme/width states. Wire it to the running site and editor when those modules land; the board is not release evidence.
 - Fedora's MLIR 23.1.8 uses shared LLVM. Link the `MLIR` and `LLVM` CMake targets consistently; mixing in `LLVMCore` registered some command-line options twice and aborted the native test. Setup exercises both SDK libraries independently of Rust. M1 still owns the Rust/C++ boundary and lowering.
+
+## M1, planned on 2026-12-23
+
+- The plan is in `overlord/docs/modules/M1.md` (4 features, 15 tasks, full path), with D-26 and D-27 in the specification. Both were decided on auto. `--thin` exists only until M5.
+- The planner writes all failing tests of M1 before any code. Written so far, but never compiled or run: `native/tests/support.h`, `header_c11.c`, `versions_test.cpp`, `compile_test.cpp`, `refusals_test.cpp`. No red is recorded for any task.
+- Still to write: `native/tests/guards_test.cpp` and the eleven tests of M1.2 to M1.4. Cases meant for the guards test: guard then access, two guards in a row, access on the failure edge, access before its guard in the same block, guard on only one of two joining paths, a copy of one guard on both paths, two copies of an access under different guards, access in a loop before a guard of the same loop, a guard whose two targets are one block, an unreachable block before the access, a guard in the caller only, and the four operations that carry an ID (guard, load, store, call).
+- The native tests are not in CMake yet. Planned: `native/tests/CMakeLists.txt` with one target for each test, linked to `medusa_backend` and LLVM, and `header_c11.c` in the target of `versions_test`.
+- `tools/dev.py test` takes no arguments yet. Planned: `test -- native <name>` and `test -- rust <crate> <test>`, also through the container, so that one missing part does not stop the other tests. It also has to put the files into the layout of M1.md.
+- The checkout is read-only in the container and Cargo runs with `--locked`, so a new crate or dependency needs its `Cargo.lock` written in another way first.
+- The trial that the plan rests on is in `/tmp/opencode/spike/src` (dialect, lowering, runtime, link line in `go.sh`). It is not part of the project and may be gone. Its results are in M1.md.
+
+## M1, tests written on 2026-12-23
+
+- This replaces "Still to write", "not in CMake yet" and "takes no arguments yet" above: all 15 tests, `native/tests/CMakeLists.txt` and the choice of one test in `tools/dev.py` are there. Each task has its red.
+- The tests were tried against a throwaway implementation in `/tmp/opencode/proof`, outside of the project, and passed. That found five mistakes in them, a missing guard case, and an attribute name that TableGen cannot take. The implementation is quick and careless: do not copy it. It may be gone.
+- The crates `report`, `plan`, `backend` and `runtime` exist with a manifest and an empty `lib.rs`. `Cargo.lock` already has `serde_json` (used by `backend` and by tests) and the paths between the crates, so M1 needs no new lock. For another dependency run `cargo generate-lockfile` in the image on a writable copy and copy the lock back.
+- `python3 tools/dev.py lint` fails until the tests of all crates compile. For one crate run Clippy on it alone.
+- `overlord_check` with an `id` is refused in OpenCode: it asks for the edit permission on `overlord/docs/checks/M1.md`, and the plugin `overlord-guard` denies every edit there. `python3 overlord/tooling/work.py check --id=... --kind=behavior --command=... --file=...` from a shell works and records the same.
+
+## M1.1, native compilation
+
+- The production and testing libraries share `medusa_backend_objects`. Both are identical until M1.4 links fault hooks into the testing library only.
+- Serialize evidence before running LLVM optimization: `llvm::json::Value` constructed from `StringRef` borrows strings from functions and metadata that optimization can remove.
+- M1.1 uses `tools/dev.py test -- native versions compile refusals guards` as one feature check. The check tool refuses an inline shell loop.
+
+## M1.3.4, copied-executable fixture
+
+- M1.1 and M1.2 are gated. Runtime, `build` and `run` passed and are committed through M1.3.3. `tools/dev.py lint` passed. The native runtime version is now an external `i8` constant with a retained object relocation, matching Rust's `u8` symbol.
+- M1.3.4 check `9131c339bf26` failed before the CLI ran: `support/mod.rs:125` got `ETXTBSY` spawning a copied executable. The linker and native-refusal cases failed in three parallel runs. The same test binary and all seven assertions passed in the same Podman image with `RUST_TEST_THREADS=1` supplied via `podman run --env`. The likely cause is an open destination from a fixture copy that a concurrently forked child briefly inherits. Review this through `work.py dispute --id M1.3.4`; no test was edited.
+
+## M1.3.4, dispute decided
+
+- The test was wrong in its fixture only. `Installation::new` now makes a hard link of `medusa`, so ETXTBSY cannot come up. In a scratch copy 40 parallel runs passed; check `aed400c368c7` passed in the project with the default threads. This also covers `abi01.rs`. In new fixtures never write or copy an executable that the same test process then starts.
+
+## M1, implementation ready for validation
+
+- M1.3.4 passed again with all seven tests in parallel. M1.3 and M1.4 are gated. `python3 tools/dev.py test` passed (`df0fbc77ada7`): native and Rust suites, plus a scan and run of the ordinary build with each fault setting. It is feature evidence, not the final M1 check.
+- The CLI's `testing` feature forwards to `backend/testing`; only that child selects the testing library and varies the request ABI. Both native libraries share the pipeline objects. The `hooks.cpp` translation unit is built separately: the ordinary library links hidden no-ops, while the testing one can alter the fixed fixture before evidence collection or abort after progress is flushed.
+- The next step is the independent M1 bug hunt (3.6-hunt, opencode `openai/gpt-6.2-sol`, effort `max`). No push or merge; `main` is untouched.
+
+## M1, first bug hunt
+
+- Fix the concurrent `run` failure now, rather than defer it: correctness comes first. The independent hunt and the follow-up check both observed one invocation executing the other's fixed program in a shared working directory, in both profiles. The shared `target/<profile>/x86_64-linux/thin` pathname changes between publication and spawn.
+- Plan `F Fix: Each concurrent run executes its own build`, with a separate CLI regression test that distinguishes both programs by exit status in one working directory. Preserve the atomic public output, cleanup, and previous output after a failed build. No lock-file or cache work is needed. The other findings are Backlog items in `overlord/docs/reviews/M1.md`.
+- `work.py affected --since a63fe3c06020` found the Rust workspace, native tests, and `tools/startup_test.py`. The startup script passed on the code the hunt saw. Include startup together with the suite in the final M1 check after the fix and documentation; do not reuse the prior feature receipt.
+
+## Missed so far
+
+- Concurrent run-after-publish: a shared output name can change between publishing and starting a program. Sequential CLI tests did not show it.
+
+## M1.5, fix of the concurrent run, planned
+
+- Task M1.5.1 has its red (`4afa4c2099ed`): both cases of `crates/cli/tests/overlap.rs` start another build's program. The way to repair it is in `M1.md` under M1.5: open the linked file before the rename, start it through `/proc/self/fd/<number>`.
+- Tried in a scratch copy, since removed: with that repair `overlap` passed nine times in a row, and `run`, `build` and `refusals` passed once. No code of the project was changed.
+- `work.py check` wants the script that it runs (`tools/dev.py`) in `--file` as well.
+- After the gate of M1.5: a second hunt or module check as `resume` says, with `tools/startup_test.py` and the whole suite.
+
+## M1.5, concurrent run fixed
+
+- `backend::build` now opens the staged executable before the atomic rename. `medusa run` executes that file by descriptor on Linux; it keeps the published path for `argv[0]` and diagnostics. No additional artifact is left behind.
+- M1.5.1 (`1c79da8e551f`) and M1.5 (`28488049d4ad`) passed. Lint, affected Rust tests, and the ordinary-build check passed. The regression test is unchanged. Next is the second independent M1 hunt, then the final module check with startup. Nothing was pushed or merged.
+
+## M1.5, follow-up hunt passed
+
+- Under auto approval, kept the descriptor-based fix. The independent hunt saw 120 concurrent runs execute the correct file in both profiles, and the overlap test caught a regression to using the shared path. Backlog findings are test gaps or rare cases; the independently repeated probes confirmed that failed publication preserves the destination and removes staging. No code or tests changed.
+- Next is M1 documentation (`3.6-docs`, OpenCode Sonnet medium), then a fresh M1 check on the final code. The affected list at `a63fe3c06020` adds headless startup (`tools/startup_test.py`) to the Rust and native compiler tests. `python3 overlord/tooling/pipeline.py --ci` is an existing single command that forces both, if using the full configured pipeline. The hunt evidence does not count for the gate. Nothing was pushed or merged.
+
+## M1, documentation
+
+- Written: a "Try the built-in program" section in `README.md` (commands, results, exit statuses, where the program lands) and the changed test commands. Interfaces stay described in `docs/specification/contracts.md` and the doc comments; no code was touched, so no new hunt is due. `report::summary_json` has no doc comment: add one with the next change of that file.
+- Run while writing: `dev.py run` with indexes 1, -1, 3, -4, `build`, `--version`, and `dev.py test -- rust report unplaced`, `native versions`, `release`. All gave what the README says. This is not the module check.
+
+## M1, module check and gate
+
+- Final check `2bd5a3d33b20` passed on Linux and M1 is gated. `tools/check.py` runs the native and Rust suites (including the ordinary-build fault check), the standalone headless startup script, and the affected style-board checks in one command. The affected Python scripts are standalone checks, not pytest cases.
+- The only changes to compiler source after the follow-up hunt are traceability comments for FR-35 and NFR-2; no behavior changed. M1 is headless. Next: independent M1 review (`3.6-review`, OpenCode Opus high). Nothing was pushed or merged.
+
+## M1, review passed
+
+- An independent agent found no serious defect; each finding was confirmed again and is in the Backlog (`overlord/docs/reviews/M1.md`). No code or tests changed, so no new hunt is due.
+- The one unrecorded deviation is now D-28, decided on auto: `backend::build` is the only call from plan to program. Section 7 of the specification and `M1.md` are corrected. `gate --verify` reports no problems.
+- Tell the user at 3.7: D-26 to D-28 were decided on auto, and the Backlog items they would meet first are `medusa build main.med` saying only `Invalid argument`, no `--help`, and a `.thin-*` folder left behind by an interrupted build.
+- Next is 3.7: sign M1 off (auto), then its merge into `dev`. A push was not agreed to, so merge locally. `main` needs the user's own yes.
+
+## M1 signoff and pause before M2
+
+- Rechecked M1 after the reviewed specification update: `3f9b49b98c07` passed the compiler suite, ordinary-build fault check, headless startup, and style-board checks. With module approval set to auto, signed off as `v0.1.0-1`; M1 stays listed for user review.
+- Latest instruction: merge the signed-off module into `dev` under the auto policy. At a milestone's last module, also do its tidy-up before handing over; any merge into `main` still requires explicit approval for that merge. Pause after M1's merge before any M2 work so the user can update Overlord to v0.14.2.
