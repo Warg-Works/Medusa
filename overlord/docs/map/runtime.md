@@ -17,7 +17,7 @@ In `crates/runtime/src`.
 
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
-| `lib.rs` | The runtime that is linked into every compiled program. | - | - |
+| `lib.rs` | The runtime that is linked into every compiled program. | Place, Value, md_rt_version_1, md_rt_main, md_rt_write, md_rt_trap | - |
 
 ## Tests and examples
 

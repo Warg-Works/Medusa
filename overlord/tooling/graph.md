@@ -45,7 +45,7 @@ From what the user sees down to the shared basics. A component uses only its own
 - **Properties**: prove (planned), eval (planned)
 - **Front end**: check (planned), syntax (planned)
 - **Reports**: report
-- **Native code**: MedusaNative, MedusaNative/lib, runtime (planned)
+- **Native code**: MedusaNative, MedusaNative/lib, runtime
 
 ## Allowed exceptions
 
@@ -69,7 +69,7 @@ What the component map does not show.
 | plan | Specialization, plans, guards, writes the MLIR text | `crates/plan` | Thin program and its contract |
 | MedusaNative | C++ library with MLIR and LLVM behind the C ABI | `native` | C ABI, Linux object emission and native contract evidence |
 | backend | Calls the native library in a child process, compares with the plan, links | `crates/backend` | Object and metadata validation; child and linker planned |
-| runtime | Tasks, memory, device queue and drivers, linked into programs | `crates/runtime` | Planned |
+| runtime | Tasks, memory, device queue and drivers, linked into programs | `crates/runtime` | Entry, writes and traps for the thin program |
 | lsp | Language server | `crates/lsp` | Planned |
 | cli | The program `medusa` | `crates/cli` | Headless version command only |
 | conformance | Runs the cases, keeps the evidence | `crates/conformance` | Planned |
