@@ -75,7 +75,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
 - [ ] M2.3 F Formatting gives one layout
   - [x] M2.3.1 T Spaces, indentation and empty lines | test: crates/syntax/tests/layout.rs | red: 1d1c13fa1ea8 | green: e435b1795cec
   - [x] M2.3.2 T A line of more than 100 columns is broken in its brackets | test: crates/syntax/tests/breaking.rs | red: aa94dbb203c8 | green: 9d55da8135aa
-  - [ ] M2.3.3 T Every comment stays, at its place | test: crates/syntax/tests/comments.rs
+  - [x] M2.3.3 T Every comment stays, at its place | test: crates/syntax/tests/comments.rs | red: e5c6d8b6634c | green: cf20300a0579
 - [ ] M2.4 F medusa check and medusa fmt work on one file
   - [ ] M2.4.1 T check reports every mistake as text and as JSON, and a wrong command line is named | test: crates/cli/tests/check.rs
   - [ ] M2.4.2 T fmt writes the layout without damaging a file, and fmt --check only reports | test: crates/cli/tests/fmt.rs

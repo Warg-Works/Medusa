@@ -225,6 +225,7 @@ impl Rows {
         let mut brackets = 0_usize;
         let mut source_indent = 0;
         let mut source_has_token = false;
+        let mut after_comment_break = false;
         for &piece in pieces {
             match piece.kind {
                 Space => {
@@ -234,19 +235,24 @@ impl Rows {
                     continue;
                 }
                 Newline => {
-                    if piece.boundary == Boundary::Wrap
-                        || brackets == 0
-                        || previous.is_some_and(|left: Piece<'_>| left.kind == Comment)
+                    // A multiline block comment already contributes a virtual newline.
+                    // Its physical terminator does not also start an empty line.
+                    if !after_comment_break
+                        && (piece.boundary == Boundary::Wrap
+                            || brackets == 0
+                            || previous.is_some_and(|left: Piece<'_>| left.kind == Comment))
                     {
                         writer.end();
                         previous = None;
                     }
+                    after_comment_break = piece.text.is_empty();
                     source_indent = 0;
                     source_has_token = false;
                     continue;
                 }
                 _ => {}
             }
+            after_comment_break = false;
             if (piece.boundary == Boundary::Contract
                 || (piece.kind == Comment && !source_has_token))
                 && previous.is_some()
