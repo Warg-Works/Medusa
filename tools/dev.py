@@ -35,6 +35,7 @@ def container(action, args):
     cache.mkdir(parents=True, exist_ok=True)
     run([
         "podman", "run", "--rm", "--pull=never", "--userns=keep-id",
+        "--ulimit", "core=1:1", "--init",
         "--cap-drop=all", "--security-opt=no-new-privileges",
         "--security-opt=label=disable", "--read-only",
         "--mount", f"type=bind,source={ROOT},target=/src,ro",
@@ -60,6 +61,15 @@ def native(action, args):
             container(action, args)
             return
         raise RuntimeError(f"missing {', '.join(missing)}; see README.md for the Fedora toolchain")
+
+    if sys.platform == "linux" and action in ("test", "cases"):
+        import resource
+
+        # A limit of zero still lets Linux start a piped core handler.
+        try:
+            resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"cannot set the one-byte core limit: {error}") from error
 
     out = Path(env.get("MEDUSA_BUILD_DIR", CACHE / "host")).resolve()
     if out.is_relative_to(ROOT):
