@@ -1,4 +1,4 @@
-# M2 first bug hunt — failed, awaiting recording
+# M2 first bug hunt — failed
 
 Scope: M2.1–M2.5 as implemented at `74a21f4` (product tree `ecaef3572c13`). The independent hunter reproduced these findings in isolation. The three blockers and the functional backlog findings were reproduced again with the cached `medusa` and `conformance` binaries in rootless Podman with `--ulimit core=1:1 --init`. These follow-up probes did not deliberately abort any process.
 
@@ -30,4 +30,4 @@ Fix these in one follow-up feature with distinct test-first tasks. The existing 
 
 The hunter reported all eight cases passing before the pause, then SYN02 and six of eight mutation checks catching their planted changes with the one-byte limit; two survivors are above. The signal and deadline checks were excluded from the resumed hunt. No removable code was verified, and no product files changed.
 
-`work.py hunt --outcome failed` cannot record this while M2.6 is unticked. Finish M2.6 first as requested, check its launcher regression, then record this report and plan the three fixes. Do not gate M2 or launch a long check on the old launcher.
+The launcher repair M2.6 passed its non-aborting check (`40cc9806f9d1`) and was gated before this report was recorded. The three product fixes are still open; run the module check after the repairs and documentation.

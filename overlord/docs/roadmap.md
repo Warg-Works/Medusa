@@ -54,7 +54,7 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
 - [x] M1.5 F Fix: each concurrent run executes its own build | gate: 28488049d4ad
   - [x] M1.5.1 T medusa run starts the program it built while others build in the same folder | test: crates/cli/tests/overlap.rs | red: 4afa4c2099ed | green: 1c79da8e551f
 
-### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2 | deviates: D-29, D-30, D-31 | ui: none | path: full
+### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2 | deviates: D-29, D-30, D-31 | ui: none | path: full | hunts: 1 | failed hunts: 1 | hunted: failed 34 13fcade559c0 56344570900d
 
 Lexer, tree that keeps everything, recovery after errors, `medusa fmt`, messages as text and JSON, the runner for cases, and a small `check` for one file, which M9 completes. Settles Q-2.
 
@@ -268,3 +268,18 @@ Build on Windows as on Linux, and everything in the specification is done and ch
 - (M1) `crates/cli/tests/abi01.rs:10` — does not prove that M6001 names both ABI versions: `1` also matches `IR 1`. Compare the whole phrases.
 - (M1) `crates/report/codes.toml` — the examples of M6002, M8001, M8002, M8003 and M9001 are worded differently from the real messages. Correct them before M21 shows the list, best with a test.
 - (M1) `README.md:5,43` — against the README rule it gives a reason ("to prove the path ...") and says what the program shows itself ("It prints nothing when it succeeds").
+- (M2) `crates/syntax/src/format.rs:108` — `RESULT = left @ right` formats as `RESULT = left @right`; assert normal binary space on both sides of `@`.
+- (M2) `crates/syntax/src/format/wrap.rs:212` — a standalone `#[ first ]#` inside a short list becomes inline; assert it stays on its own line before the next element.
+- (M2) `crates/syntax/src/lex.rs:349` — a bare CR in the format specifier of `$"{value:\r>5}"` is accepted despite §1.1.
+- (M2) `crates/syntax/src/parse.rs:170` — `record R:\n    $[ a ]$\n` exits 0 with only M1014; detached documentation should not prevent M1006 for an empty block.
+- (M2) `crates/syntax/src/parse/declaration.rs:355` — `fn f(*, /, x: int):` is accepted despite §1.5 requiring `/` before `*`.
+- (M2) `crates/syntax/src/parse/expression.rs:214` — `alias T = int + str` is accepted though Appendix A does not allow `+` in a type expression.
+- (M2) `crates/syntax/src/parse.rs:262` — 127 nested parentheses pass, but exactly 128 signal M1013 at the literal even though the stated limit permits 128.
+- (M2) `crates/syntax/src/lib.rs:78` — `X = ! !` reports two M1003 diagnostics on one line despite the first-message-per-line rule in M2.
+- (M2) `crates/cli/src/main.rs:84` — `build entry-policy.med` correctly exits 2 and suggests `--thin`, but neither text nor JSON names the rejected filename.
+- (M2) `crates/conformance/src/case.rs:99` — unknown `machine` reports the case and value but gives no line or column; the runner has no JSON form for this rejection.
+- (M2) `crates/conformance/src/main.rs:170` — a case with `codes = []` gets an unexpected invocation error if the case command already requests `--json`.
+- (M2) `crates/conformance/src/observe.rs:99` — an exit-0 command with a schema-1 JSON summary reporting exit 1 passes an `exit = 0, codes = []` case. Compare the summary with the observed child result.
+- (M2) `crates/conformance/src/observe.rs:29` — mutation that ignores trailing whitespace survived; add expected `"ready"` vs actual `"ready\n"`. The unmutated runner rejects this exact mismatch.
+- (M2) `crates/syntax/src/format/wrap.rs:60` — mutation permitting a break inside `is not` survived; long-input wrapping coverage does not assert that the two words stay together.
+- (M2) `crates/cli/src/source_file/replace.rs:30–36` — the identity check and atomic rename are separate; do not claim they guarantee an editor's intervening write is preserved. Defensive code inspection only; no race was exercised.
