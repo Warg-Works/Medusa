@@ -254,7 +254,7 @@ impl<'a, 'b> Line<'a, 'b> {
 
     fn paint(&mut self, range: Range<usize>, extra: usize, operators: BreakOperators) {
         // Take the longest outer group, preferring signature parameters and required comment breaks.
-        // On a tie use the middle one, so a long chain of equal calls is not rescanned quadratically.
+        // Choose the middle tied group by count; adding a comma must not shift the choice.
         if range.is_empty() {
             return;
         }
@@ -262,8 +262,7 @@ impl<'a, 'b> Line<'a, 'b> {
         let mut left = None;
         let mut weakest = None;
         let mut best = None;
-        let mut choice = None;
-        let middle = range.start + range.len() / 2;
+        let mut tied = Vec::new();
         for index in self.items(range.clone()) {
             let piece = self.tokens[index];
             if let Some(previous) = left {
@@ -282,11 +281,13 @@ impl<'a, 'b> Line<'a, 'b> {
                     group.has_comment,
                     piece.signature_parameters,
                     group.width.columns(0),
-                    usize::MAX - index.abs_diff(middle),
                 );
                 if best.is_none_or(|best| key > best) {
                     best = Some(key);
-                    choice = Some((index, group));
+                    tied.clear();
+                }
+                if best == Some(key) {
+                    tied.push((index, group));
                 }
             }
         }
@@ -323,7 +324,7 @@ impl<'a, 'b> Line<'a, 'b> {
                 return;
             }
         }
-        if let Some((open, group)) = choice
+        if let Some(&(open, group)) = tied.get(tied.len() / 2)
             && (group.has_comment || long)
         {
             self.paint(range.start..open, extra, BreakOperators::No);

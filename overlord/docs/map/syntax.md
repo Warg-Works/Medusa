@@ -183,11 +183,15 @@ classDiagram
 - `tests/codes.rs`: The list of codes shows for each code of the front end the message that a user really gets. @spec NFR-2
 - `tests/comments.rs`: The formatter keeps every comment, and keeps it at its place (D-31). @spec FR-1
 - `tests/declarations.rs`: Every declaration and every type of the grammar has its node. @spec FR-1
+- `tests/detached.rs`: Formatting neither attaches nor detaches documentation (1.12, 1.N3, D-30). `formatted` compares the outline and the warnings before and after. @spec FR-1
 - `tests/expressions.rs`: Every operator binds as the table of 1.9 says, and every form of an expression has its node. @spec FR-1
+- `tests/gaps.rs`: Which empty lines around comments go and which stay (1.N3). @spec FR-1
 - `tests/layout.rs`: `medusa fmt` prints one layout: spaces, indentation and empty lines (D-31). @spec FR-1
 - `tests/lines.rs`: Lines, blocks, brackets, comments and documentation divide a file as 1.1 and 1.12 say. @spec FR-1, NFR-2
+- `tests/pattern_group.rs`: `(p)` in a pattern is a group and `(p,)` a tuple of one, as in an expression (Appendix A). @spec FR-1
 - `tests/policy.rs`: The target policy of `main` is read the same on one line and on several (1.1, Appendix A). @spec FR-1
 - `tests/recovery.rs`: One mistake gives one message, and everything around it is still read (D-16). @spec FR-1, NFR-2
 - `tests/statements.rs`: Every statement and every pattern of the grammar has its node. @spec FR-1
 - `tests/strings.rs`: Strings, their escapes and the fields of an interpolated string. @spec FR-1, NFR-2
+- `tests/ties.rs`: Which of several equally long brackets breaks (1.N3). The choice counts brackets, so a comma that the formatter adds cannot change it. @spec FR-1
 - `tests/write_call.rs`: In an index `write (` begins a call. The same node holds an access before a type in parentheses, which only the meaning of the names tells apart (Appendix A). @spec FR-1

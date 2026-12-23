@@ -39,6 +39,7 @@ flowchart LR
 - `tests/build.rs`: `medusa build` makes a working program in both profiles. @spec FR-35
 - `tests/check.rs`: `medusa check FILE` reads one file and reports every mistake in it as text and as JSON. @spec FR-1, NFR-2
 - `tests/cli16.rs`: A crash of the native library is an internal fault that names the function. @spec FR-35 (CLI16), NFR-2
+- `tests/extension.rs`: Source files end in `.dusa`, and no other extension is read (D-32). @spec FR-1, NFR-2
 - `tests/fmt.rs`: `medusa fmt FILE` writes the one layout, and `fmt --check` only reports what differs. @spec FR-1, NFR-2
 - `tests/overlap.rs`: Each `medusa run` starts its own build, also while others build in the same folder. @spec FR-35
 - `tests/refusals.rs`: A wrong command line and a missing part of the installation are named. @spec FR-35, NFR-2
