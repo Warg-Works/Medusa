@@ -166,3 +166,9 @@ What the next session needs and no other record says. Keep it under a page: dele
 ## M2.2.5, contextual name dispute
 
 - `declarations.rs:184–193` accepts a field declaration named `to`, but §1.1 limits the exception for `to` to function names and member access. Filed the dispute before editing the test or starting M2.2.5 code. The other contextual-word cases do not have that conflict.
+
+## M2.2.5 and M2.2.6, disputes about `to` decided
+
+- Both tests were wrong in one row and are changed (`overlord/docs/reviews/M2.md`): only a function can be named `to`, and only member access can use that name. A field `to` is M1017 at the word. `step = to` and `to = 1` are M1012 at the word, like every reserved word where an expression is expected. Section 1.1 and the M1017 row in `M2.md` say so. The second dispute was found and decided by the same reviewer, who wrote neither test nor code.
+- New reds, real ones now: `4bdff3903ad7` (declarations, 11 of 11) and `508a0a88164d` (statements, 10 of 10). No implementation has run against the changed rows. No code of M2.2.5 exists. Nothing was pushed.
+- `Parser::name` in `crates/syntax/src/parse.rs` takes every word as a name, so M1017 does not exist yet. `fn to(...)` has to keep working, and `delegate d to e` uses `to` as a separator.

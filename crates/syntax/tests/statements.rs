@@ -49,7 +49,7 @@ fn assignments() {
         ),
         ("a: int = 1", "(Field a : int = 1)"),
         ("a: int", "(Field a : int)"),
-        ("step = to", "(Assignment step = to)"),
+        ("step = a", "(Assignment step = a)"),
     ]);
     for operator in [
         "+=", "-=", "*=", "/=", "//=", "%=", "@=", "**=", "&=", "|=", "^=", "<<=", ">>=",
@@ -79,6 +79,12 @@ fn only_a_place_can_be_assigned_to() {
     ] {
         assert_eq!(problems_inside(text), [expected], "{text}");
     }
+}
+
+#[test]
+fn the_range_word_is_no_variable() {
+    assert_eq!(problems_inside("step = to"), ["M1012 2:12-2:14"]);
+    assert_eq!(problems_inside("to = 1"), ["M1012 2:5-2:7"]);
 }
 
 #[test]

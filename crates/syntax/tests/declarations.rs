@@ -75,6 +75,10 @@ fn functions() {
              (Suite : (Pass pass)))",
         ),
         (
+            "fn to(a: int):\n    pass\n",
+            "(Function fn to (Parameters ( (Parameter a : int) )) (Suite : (Pass pass)))",
+        ),
+        (
             "extern \"C\" fn puts(text: ptr[u8]) -> i32\n",
             "(Function extern \"C\" fn puts (Parameters ( (Parameter text : \
              (Chain ptr (Brackets [ u8 ]))) )) -> i32)",
@@ -183,8 +187,8 @@ fn records_components_and_traits() {
 #[test]
 fn a_contextual_word_can_name_a_field() {
     let words = [
-        "read", "write", "owned", "step", "to", "type", "include", "rename", "static", "target",
-        "public", "effects", "override", "on", "grid",
+        "read", "write", "owned", "step", "type", "include", "rename", "static", "target", "public",
+        "effects", "override", "on", "grid",
     ];
     for word in words {
         assert_eq!(
@@ -254,4 +258,6 @@ fn a_reserved_word_is_no_name() {
     assert_eq!(problems("record use:\n    a: int\n"), ["M1017 1:8-1:11"]);
     assert_eq!(problems("fn f(in: int):\n    pass\n"), ["M1017 1:6-1:8"]);
     assert_eq!(problems("import a.loop\n"), ["M1017 1:10-1:14"]);
+    // Only a function can be named `to`.
+    assert_eq!(problems("record R:\n    to: int\n"), ["M1017 2:5-2:7"]);
 }
