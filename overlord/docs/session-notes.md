@@ -291,3 +291,9 @@ What the next session needs and no other record says. Keep it under a page: dele
 
 - Written in `README.md`: the new "Check and format a file" section (build and name `medusa`, `check`, `fmt`, `fmt --check`, limits, exit statuses), the known `write(` formatter fault from the third hunt (M23; drop the note when M23 repairs it), and the `dev.py cases` and `tools/check.py` commands. No code touched.
 - Run while writing: the README example through the built binary, `check`, `fmt`, `fmt --check`, error cases, the known fault, and `dev.py cases` (8 of 8 passed). `tools/check.py` and the full test command were not run; this is not the module check.
+
+## M2, Linux module check gated
+
+- Confirmed `tools/check.py` covers the affected backend, CLI, conformance, report and syntax tests, all three named Python checks and the style-board check. Workspace lint passed.
+- Fresh module check `f18e931e62a7` passed: one-byte core-limit preflight, five native tests, Rust workspace suite, ordinary build, eight conformance cases and case selection, headless startup, and four style-board accessibility configurations. The M2 gate accepted the evidence. This does not close the documented formatter defect tracked in M23.
+- Next: independent review in a fresh OpenCode Opus session at `high` effort. M2 has not been signed off, pushed or merged.
