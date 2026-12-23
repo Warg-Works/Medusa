@@ -29,7 +29,7 @@ In `crates/syntax/src`.
 
 ## Main types
 
-The 14 most connected of 23 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
+The 14 most connected of 24 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
 
 ```mermaid
 classDiagram

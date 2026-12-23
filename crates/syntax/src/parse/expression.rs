@@ -280,12 +280,25 @@ impl Parser<'_> {
     }
 
     pub(super) fn close_group(&mut self, close: &str, outer: usize, pair: usize) {
-        self.join_until = outer;
         if pair == 0 {
             // The delimiter pass already reported the unclosed opener.
             self.failed = true;
-        } else {
-            self.require(close);
+            self.join_until = outer;
+            return;
+        } else if self.cursor < pair {
+            let mark = self.mark();
+            self.expected(&format!("{close:?}"));
+            while self.cursor < pair {
+                self.bump();
+            }
+            self.finish(mark, NodeKind::Error);
+        }
+        self.join_until = outer;
+        if self.cursor == pair {
+            if self.text() != close {
+                self.expected(&format!("{close:?}"));
+            }
+            self.bump();
         }
     }
 

@@ -4,7 +4,7 @@ use crate::MAX_NEST;
 use crate::layout::Significant;
 use crate::tree::{Builder, NodeKind, RawToken, TokenKind, Tree};
 use report::{Diagnostic, Source, Span};
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 mod declaration;
 mod expression;
@@ -91,6 +91,7 @@ impl Parser<'_> {
     fn line(&mut self, context: Lines, indent: u32) {
         self.failed = false;
         let mark = self.mark();
+        let line_indent = self.indent(indent);
         if self.kind() == Some(TokenKind::Doc) {
             if matches!(context, Lines::Body | Lines::Arms { .. }) {
                 self.expected("a statement");
@@ -114,6 +115,9 @@ impl Parser<'_> {
             }
             Lines::File | Lines::Members => self.declaration(context, indent),
         };
+        if self.failed && self.eol() {
+            self.discard_block(line_indent);
+        }
         self.finish(mark, kind);
     }
 
@@ -140,8 +144,12 @@ impl Parser<'_> {
         if self.text() == ":" {
             self.suite(context, indent);
         } else {
+            let mark = self.mark();
             self.expected("':'");
             self.end_line();
+            if self.block_lines(context, indent, None) {
+                self.finish(mark, NodeKind::Suite);
+            }
         }
     }
 
@@ -155,25 +163,52 @@ impl Parser<'_> {
             self.finish(mark, NodeKind::Suite);
             return;
         }
+        self.block_lines(context, parent, Some(colon));
+        self.finish(mark, NodeKind::Suite);
+    }
+
+    fn block_lines(&mut self, context: Lines, parent: u32, colon: Option<Range<u32>>) -> bool {
         self.skip_lines();
         let expected = parent + 4;
         if self.kind().is_none() || self.indent(expected) <= parent {
-            if !self.failed {
+            if !self.failed
+                && let Some(colon) = colon
+            {
                 self.diagnostics.push(
                     Diagnostic::error("M1006", "A block needs at least one statement")
                         .at(Span::new(self.source, colon))
                         .with_help("Write 'pass' for an empty operation."),
                 );
             }
-        } else if self.enter() {
-            let indent = self.indent(expected);
-            if indent != expected {
-                self.indent_error("A block must be indented by 4 spaces");
-            }
-            self.lines(context, indent);
-            self.depth -= 1;
+            return false;
         }
-        self.finish(mark, NodeKind::Suite);
+        if !self.enter() {
+            return self.discard_block(parent);
+        }
+        let indent = self.indent(expected);
+        if indent != expected && !self.failed {
+            self.indent_error("A block must be indented by 4 spaces");
+        }
+        self.lines(context, indent);
+        self.depth -= 1;
+        true
+    }
+
+    fn discard_block(&mut self, parent: u32) -> bool {
+        // Leave the first sibling (or dedent) to the suite that called us.
+        self.skip_lines();
+        if self.kind().is_none() || self.indent(parent) <= parent {
+            return false;
+        }
+        let mark = self.mark();
+        while self.kind().is_some() && self.indent(parent) > parent {
+            while !self.eol() {
+                self.bump();
+            }
+            self.skip_lines();
+        }
+        self.finish(mark, NodeKind::Error);
+        true
     }
 
     fn interpolated(&mut self) {
@@ -420,7 +455,7 @@ impl Parser<'_> {
         self.error_at(code, message, range);
     }
 
-    fn error_at(&mut self, code: &'static str, message: String, range: std::ops::Range<u32>) {
+    fn error_at(&mut self, code: &'static str, message: String, range: Range<u32>) {
         if !self.failed {
             self.failed = true;
             self.diagnostics

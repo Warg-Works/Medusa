@@ -172,13 +172,14 @@ impl Parser<'_> {
         }
         if self.text() == ":" {
             self.suite(Lines::Body, indent);
-        } else {
-            if self.eat("=") {
-                self.expression(0);
-            } else if !(external || member) {
-                self.expected("':' or '='");
-            }
+        } else if self.eat("=") {
+            self.expression(0);
             self.end_line();
+        } else if external || member {
+            self.end_line();
+        } else {
+            self.expected("':' or '='");
+            self.header_end(Lines::Body, indent);
         }
     }
 

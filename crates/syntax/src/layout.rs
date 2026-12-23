@@ -113,6 +113,12 @@ struct Open {
     previous: Option<usize>,
 }
 
+/// The first delimiter error of a line; an unclosed opener can absorb its continuation.
+struct BracketProblem {
+    diagnostic: Diagnostic,
+    unclosed: bool,
+}
+
 fn brackets(
     source: &Arc<Source>,
     tokens: &[RawToken],
@@ -153,7 +159,7 @@ fn brackets(
                 let inside = &significant[inner.index];
                 problems
                     .entry(inside.line)
-                    .or_insert_with(|| unclosed(source, token_at(tokens, inside)));
+                    .or_insert_with(|| unclosed(source, token_at(tokens, inside), false));
             }
             while stack.len() > at + 1 {
                 pop(&mut stack, &mut last);
@@ -165,7 +171,7 @@ fn brackets(
             paired[open.index] = index;
             problems.entry(item.line).or_insert_with(|| {
                 let opened = token_at(tokens, &significant[open.index]);
-                Diagnostic::error(
+                let diagnostic = Diagnostic::error(
                     "M1011",
                     format!(
                         "Bracket {:?} does not close {:?}",
@@ -174,15 +180,23 @@ fn brackets(
                     ),
                 )
                 .at(Span::new(source, token.range()))
-                .with_related("opened here", Span::new(source, opened.range()))
+                .with_related("opened here", Span::new(source, opened.range()));
+                BracketProblem {
+                    diagnostic,
+                    unclosed: false,
+                }
             });
         } else {
             problems.entry(item.line).or_insert_with(|| {
-                Diagnostic::error(
+                let diagnostic = Diagnostic::error(
                     "M1011",
                     format!("Unexpected closing bracket {:?}", token.text(source.text())),
                 )
-                .at(Span::new(source, token.range()))
+                .at(Span::new(source, token.range()));
+                BracketProblem {
+                    diagnostic,
+                    unclosed: false,
+                }
             });
         }
     }
@@ -190,9 +204,34 @@ fn brackets(
         let item = &significant[open.index];
         problems
             .entry(item.line)
-            .or_insert_with(|| unclosed(source, token_at(tokens, item)));
+            .or_insert_with(|| unclosed(source, token_at(tokens, item), true));
     }
-    (paired, problems.into_values().collect())
+    let mut diagnostics = Vec::new();
+    if problems.is_empty() {
+        return (paired, diagnostics);
+    }
+    let mut problems = problems.into_iter().peekable();
+    let mut recovering = None;
+    let mut last_line = None;
+    for item in significant {
+        if token_at(tokens, item).kind == TokenKind::Newline || last_line == Some(item.line) {
+            continue;
+        }
+        last_line = Some(item.line);
+        let indent = item.indent.end - item.indent.start;
+        if recovering.is_some_and(|start| indent <= start) {
+            recovering = None;
+        }
+        if let Some((_, problem)) = problems.next_if(|(line, _)| *line == item.line)
+            && recovering.is_none()
+        {
+            if problem.unclosed {
+                recovering = Some(indent);
+            }
+            diagnostics.push(problem.diagnostic);
+        }
+    }
+    (paired, diagnostics)
 }
 
 fn pop(stack: &mut Vec<Open>, last: &mut [Option<usize>; 4]) -> Open {
@@ -201,12 +240,16 @@ fn pop(stack: &mut Vec<Open>, last: &mut [Option<usize>; 4]) -> Open {
     open
 }
 
-fn unclosed(source: &Arc<Source>, token: &RawToken) -> Diagnostic {
-    Diagnostic::error(
+fn unclosed(source: &Arc<Source>, token: &RawToken, unclosed: bool) -> BracketProblem {
+    let diagnostic = Diagnostic::error(
         "M1011",
         format!("Bracket {:?} is not closed", token.text(source.text())),
     )
-    .at(Span::new(source, token.range()))
+    .at(Span::new(source, token.range()));
+    BracketProblem {
+        diagnostic,
+        unclosed,
+    }
 }
 
 fn token_at<'a>(tokens: &'a [RawToken], item: &Significant) -> &'a RawToken {
