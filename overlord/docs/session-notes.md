@@ -276,3 +276,13 @@ What the next session needs and no other record says. Keep it under a page: dele
 - M2.8.1 (`9a31e2be0c01`) keeps `write (` in an index a call, independent of trivia. Only the first argument list on bare `write` in index mode gets the type-aware argument grammar; subsequent and ordinary calls retain value arguments. `write T` and `write fn(...)` retain their earlier parsing. Formatting already prints the resulting call with no space before `(`.
 - `tools/dev.py lint` passed and the feature check (`36d29c0c188a`) passed every syntax and CLI integration test target through the protected launcher. No regression test changed in the build. This is the M2.8 feature receipt, not the module check.
 - Next is the independent third M2 hunt for the change since the second hunt. Documentation, a fresh `tools/check.py` module check and review follow. Nothing was pushed or merged.
+
+## M2, third hunt failed; M23 queued
+
+- Independently confirmed [the third hunt](hunts/M2-third.md): on `table[write(shared [1], 0)]` the tree treats `shared [1]` as type syntax and `fmt` removes the required space. `check` and `fmt --check` still pass. The same regression affects a generic default. The ordinary-call and single-type controls, the invalid argument acceptances, and the surviving first-postfix mutation were each rechecked in scratch.
+- Recorded the hunt as failed. Under auto approval, Overlord created M23 (M2 leftovers) for the serious finding after reaching its hunt limit. Plan it test first against the tree and exact on-disk layout, with a valid single-type control. Two narrower gaps are in the Backlog. No product code or tests changed.
+- Next is the M2 documentation (OpenCode Sonnet medium). The fresh M2 module check and independent review still follow. `affected --since e5da588bb420` confirms `python3 tools/check.py` covers the affected suites and scripts, including the one-byte-core-limit preflight. That smoke test, a real Podman limit probe and headless startup passed separately; none is the M2 module check. Nothing pushed or merged.
+
+## Missed so far
+
+- A call permitted to carry one type spreads type parsing to unmistakable value arguments. Check the outline and exact layout of a multi-argument prefix expression; format/reparse/idempotence alone pass with the wrong tree.

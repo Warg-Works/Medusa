@@ -21,6 +21,7 @@ flowchart LR
     author(["Author"]) -->|".med files, Medusa.toml"| cli["cli"]
     editor["VS Code extension"] <-->|"Text, messages"| lsp["lsp"]
     cli -->|Source text| syntax["syntax"]
+    conformance["conformance"] <-->|"Case arguments, command results"| cli
     lsp -->|Changed text| syntax
     syntax -->|Lossless trees| check["check"]
     std[("std, written in Medusa")] -->|Checked library| check
@@ -41,7 +42,7 @@ From what the user sees down to the shared basics. A component uses only its own
 <!-- Group the components in this order, with their exact names. Mark approved designs without code as planned. -->
 
 - **Around the toolchain**: site (planned), vscode (planned)
-- **Tools**: conformance (planned), cli, lsp (planned)
+- **Tools**: conformance, cli, lsp (planned)
 - **Build**: backend, plan
 - **Properties**: prove (planned), eval (planned)
 - **Front end**: check (planned), syntax
