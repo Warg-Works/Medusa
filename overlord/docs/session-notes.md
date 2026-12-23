@@ -187,3 +187,8 @@ What the next session needs and no other record says. Keep it under a page: dele
 
 - The test is right and unchanged (`overlord/docs/reviews/M2.md`). A space before the bracket does not decide whether `shared` or `weak` begins a type, the place does. Appendix A, 1.N3 and `M2.md` say so now.
 - The parser has to change first, as part of M2.3.1: `shared_type` in `Parser::operand` (`crates/syntax/src/parse/expression.rs:75-78`) drops the comparison of token positions. In a copy with only that change all 79 tests of M2.2 passed. No code was changed in the project, and no formatter exists yet. Nothing was pushed.
+
+## M2.3, formatter feature gated
+
+- Corrected the parser's `shared`/`weak` adjacency check as decided. M2.3 passed `0cbe603be4e5`: all 112 syntax tests (33 formatter and 79 parser/diagnostic). This includes 5,000 generated expressions, comment insertion across a whole fixture, and every specification sample. No tests changed and nothing was pushed.
+- The formatter assigns spacing and structural line boundaries from tree nodes, measures bracket widths, then writes lines; interpolated strings remain opaque. Optional trailing commas are measured as absent before a decision to break, so inserting one does not change the second layout. The zero-width newline after a block comment is not counted as a blank line.

@@ -72,7 +72,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.2.6 T Every statement and pattern has its node | test: crates/syntax/tests/statements.rs | retest: 7a27adec15f297ea0ed25aa281d7b9195d436edbb4cdddbadb6d524a72b2a0de | red: 508a0a88164d | green: 97767f0ac715
   - [x] M2.2.7 T One mistake gives one message, and no input crashes or hangs the parser | test: crates/syntax/tests/recovery.rs | red: 848e0e0bf37e | green: 87f6b9fa6ffe
   - [x] M2.2.8 T The list of codes shows the real messages | test: crates/syntax/tests/codes.rs | red: f3edeb975eb8 | green: 030a85ae6803
-- [ ] M2.3 F Formatting gives one layout
+- [x] M2.3 F Formatting gives one layout | gate: 0cbe603be4e5
   - [x] M2.3.1 T Spaces, indentation and empty lines | test: crates/syntax/tests/layout.rs | red: 1d1c13fa1ea8 | green: e435b1795cec
   - [x] M2.3.2 T A line of more than 100 columns is broken in its brackets | test: crates/syntax/tests/breaking.rs | red: aa94dbb203c8 | green: 9d55da8135aa
   - [x] M2.3.3 T Every comment stays, at its place | test: crates/syntax/tests/comments.rs | red: e5c6d8b6634c | green: cf20300a0579
