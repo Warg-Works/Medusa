@@ -189,7 +189,7 @@ impl Parser<'_> {
 
     fn infix(&mut self, mark: Mark, minimum: u8, mode: Mode) {
         while let Some((rank, kind)) = self
-            .operator(mode)
+            .operator(mode, 0)
             .filter(|(rank, _)| !self.failed && *rank >= minimum)
         {
             if kind == NodeKind::Range {
@@ -203,7 +203,7 @@ impl Parser<'_> {
                     self.bump();
                 }
                 self.form(if rank == POWER { rank } else { rank + 1 }, mode);
-                if self.failed || self.operator(mode) != Some((rank, kind)) {
+                if self.failed || self.operator(mode, 0) != Some((rank, kind)) {
                     break;
                 }
             }
@@ -211,16 +211,17 @@ impl Parser<'_> {
         }
     }
 
-    fn operator(&self, mode: Mode) -> Option<(u8, NodeKind)> {
-        if mode == Mode::Type && !matches!(self.text(), "+" | "|") {
+    fn operator(&self, mode: Mode, offset: usize) -> Option<(u8, NodeKind)> {
+        let word = self.peek(offset);
+        if mode == Mode::Type && !matches!(word, "+" | "|") {
             return None;
         }
-        let rank = match self.text() {
+        let rank = match word {
             "??" => FALLBACK,
             "or" => 2,
             "and" => 3,
             "to" | "to+" => return Some((RANGE, NodeKind::Range)),
-            "not" if self.peek(1) == "in" => return Some((COMPARE, NodeKind::Comparison)),
+            "not" if self.peek(offset + 1) == "in" => return Some((COMPARE, NodeKind::Comparison)),
             "==" | "!=" | "<" | "<=" | ">" | ">=" | "is" | "in" => {
                 return Some((COMPARE, NodeKind::Comparison));
             }
@@ -382,7 +383,8 @@ impl Parser<'_> {
         } else if mode == Mode::Index
             && self.text() == "write"
             && (self.word_follows() || self.peek(1) == "(")
-            && self.peek(1) != "fn"
+            && !matches!(self.peek(1), "fn" | "if")
+            && self.operator(mode, 1).is_none()
         {
             self.bump();
             self.type_expr();
@@ -462,7 +464,9 @@ impl Parser<'_> {
 
     fn binder(&mut self) {
         let mark = self.mark();
-        if matches!(self.text(), "copy" | "read" | "write" | "owned") && self.peek(1) != ":" {
+        if (access(self.text()) || self.text() == "copy")
+            && !matches!(self.peek(1), ":" | "," | ")")
+        {
             self.bump();
         }
         self.name();
