@@ -103,3 +103,8 @@ What the next session needs and no other record says. Keep it under a page: dele
 
 - Under auto approval, kept the descriptor-based fix. The independent hunt saw 120 concurrent runs execute the correct file in both profiles, and the overlap test caught a regression to using the shared path. Backlog findings are test gaps or rare cases; the independently repeated probes confirmed that failed publication preserves the destination and removes staging. No code or tests changed.
 - Next is M1 documentation (`3.6-docs`, OpenCode Sonnet medium), then a fresh M1 check on the final code. The affected list at `a63fe3c06020` adds headless startup (`tools/startup_test.py`) to the Rust and native compiler tests. `python3 overlord/tooling/pipeline.py --ci` is an existing single command that forces both, if using the full configured pipeline. The hunt evidence does not count for the gate. Nothing was pushed or merged.
+
+## M1, documentation
+
+- Written: a "Try the built-in program" section in `README.md` (commands, results, exit statuses, where the program lands) and the changed test commands. Interfaces stay described in `docs/specification/contracts.md` and the doc comments; no code was touched, so no new hunt is due. `report::summary_json` has no doc comment: add one with the next change of that file.
+- Run while writing: `dev.py run` with indexes 1, -1, 3, -4, `build`, `--version`, and `dev.py test -- rust report unplaced`, `native versions`, `release`. All gave what the README says. This is not the module check.

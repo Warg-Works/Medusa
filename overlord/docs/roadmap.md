@@ -26,7 +26,7 @@ Also written by tools: planned: <date> | was: <its number before v0.7.1>
 
 ## Milestone A CPU programs and NVIDIA compute
 
-### [ ] M1 A thin program through the whole compiler | depends: none | covers: FR-35, NFR-2 | deviates: D-26, D-27 | ui: none | path: full | hunts: 2 | failed hunts: 1 | hunted: 2026-12-23 f02a7da0ba43 a87eb237a3d1
+### [ ] M1 A thin program through the whole compiler | depends: none | covers: FR-35, NFR-2 | deviates: D-26, D-27 | ui: none | path: full | hunts: 2 | failed hunts: 1 | hunted: 2026-12-23 f02a7da0ba43 a87eb237a3d1 | docs: 2026-12-23
 
 A fixed small program with one bounds check goes from Rust as MLIR text through C++, LLVM and the linker, and runs. Wrong versions, a dropped check and a crash of LLVM are caught. First, because it is the largest risk. It brings a small `build` and `run` for both profiles, which M9 completes. Its cases are Rust tests until M2 has the runner.
 
