@@ -120,3 +120,8 @@ What the next session needs and no other record says. Keep it under a page: dele
 - The one unrecorded deviation is now D-28, decided on auto: `backend::build` is the only call from plan to program. Section 7 of the specification and `M1.md` are corrected. `gate --verify` reports no problems.
 - Tell the user at 3.7: D-26 to D-28 were decided on auto, and the Backlog items they would meet first are `medusa build main.med` saying only `Invalid argument`, no `--help`, and a `.thin-*` folder left behind by an interrupted build.
 - Next is 3.7: sign M1 off (auto), then its merge into `dev`. A push was not agreed to, so merge locally. `main` needs the user's own yes.
+
+## M1 signoff and pause before M2
+
+- Rechecked M1 after the reviewed specification update: `3f9b49b98c07` passed the compiler suite, ordinary-build fault check, headless startup, and style-board checks. With module approval set to auto, signed off as `v0.1.0-1`; M1 stays listed for user review.
+- Latest instruction: merge the signed-off module into `dev` under the auto policy. At a milestone's last module, also do its tidy-up before handing over; any merge into `main` still requires explicit approval for that merge. Pause after M1's merge before any M2 work so the user can update Overlord to v0.14.2.
