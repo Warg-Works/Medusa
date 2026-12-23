@@ -9,6 +9,7 @@ Diagnostics, their codes, and their text and JSON form.
 - **Layer:** Reports
 - **Uses:** nothing in this project
 - **Used by:** [backend](backend.md), [cli](cli.md)
+- **Libraries:** serde_json
 - **Overview:** [graph.md](../../tooling/graph.md)
 
 ## Files
@@ -17,7 +18,34 @@ In `crates/report/src`.
 
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
-| `lib.rs` | Diagnostics, their codes, and their text and JSON form. | - | - |
+| `lib.rs` | Diagnostics, their codes, and their text and JSON form. | Severity, Diagnostic, summary_json | - |
+
+## Main types
+
+All types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
+
+```mermaid
+classDiagram
+    class Diagnostic {
+        code: str
+        severity: Severity
+        message: String
+        cause: String?
+        help: String[]
+        error()
+        with_cause()
+        with_help()
+        text()
+        and 1 more ()
+    }
+    class Severity {
+        <<enumeration>>
+        Error
+        Warning
+        Note
+    }
+    Diagnostic *-- Severity : holds
+```
 
 ## Tests and examples
 

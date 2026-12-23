@@ -44,7 +44,7 @@ From what the user sees down to the shared basics. A component uses only its own
 - **Build**: backend (planned), plan (planned)
 - **Properties**: prove (planned), eval (planned)
 - **Front end**: check (planned), syntax (planned)
-- **Reports**: report (planned)
+- **Reports**: report
 - **Native code**: MedusaNative, MedusaNative/lib, runtime (planned)
 
 ## Allowed exceptions
@@ -61,7 +61,7 @@ What the component map does not show.
 
 | Part | Responsibility | Workspace path | Status |
 | --- | --- | --- | --- |
-| report | Spans, diagnostics, codes, text and JSON output | `crates/report` | Planned |
+| report | Spans, diagnostics, codes, text and JSON output | `crates/report` | Diagnostics without spans |
 | syntax | Lexer, lossless tree with recovery, formatter | `crates/syntax` | Planned |
 | check | Names, types, shapes, flow IR, ownership, facts, checked interfaces | `crates/check` | Planned |
 | eval | Evaluator over the flow IR, reference for the differential tests | `crates/eval` | Planned |

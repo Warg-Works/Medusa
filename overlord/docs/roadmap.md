@@ -38,7 +38,7 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
   - [x] M1.1.3 T A broken or unsupported module gives a message and no artifact | test: native/tests/refusals_test.cpp | red: df21dd0e3e3e | green: 2f7638d771bf
   - [x] M1.1.4 T An access lists exactly the guards that hold on every path to it | test: native/tests/guards_test.cpp | red: 82e85f644d66 | green: cdc1416064a5
 - [ ] M1.2 F Rust knows what it asked for
-  - [ ] M1.2.1 T A message without a place in a file is written as text and as JSON | test: crates/report/tests/unplaced.rs
+  - [x] M1.2.1 T A message without a place in a file is written as text and as JSON | test: crates/report/tests/unplaced.rs | red: 58a97ae44a03 | green: 82328d1da0dc
   - [ ] M1.2.2 T The plan of the thin program holds its contract, places and settings | test: crates/plan/tests/thin.rs
   - [ ] M1.2.3 T Metadata that differ from the contract or are damaged are rejected | test: crates/backend/tests/validate.rs
 - [ ] M1.3 F medusa builds and runs the program
