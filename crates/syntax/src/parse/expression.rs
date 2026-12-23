@@ -1,0 +1,469 @@
+//! Parse ranked expressions and the forms that only appear in their delimiters.
+
+use super::{Mark, Parser};
+use crate::tree::{NodeKind, TokenKind};
+use report::{Diagnostic, Span};
+
+const FALLBACK: u8 = 1;
+const COMPARE: u8 = 5;
+const RANGE: u8 = 6;
+const POWER: u8 = 14;
+
+/// The immediate grammar of a delimiter's items; nested delimiters choose their own mode.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Mode {
+    Value,
+    Index,
+    Shape,
+    Type,
+    Binder,
+}
+
+impl Mode {
+    fn type_items(self) -> bool {
+        matches!(self, Self::Index | Self::Shape | Self::Type)
+    }
+}
+
+impl Parser<'_> {
+    pub(super) fn expression(&mut self, minimum: u8) {
+        self.form(minimum, Mode::Value);
+    }
+
+    pub(super) fn delimited(&mut self, open: &str, close: &str, kind: NodeKind) {
+        self.group(open, close, kind, Mode::Value);
+    }
+
+    fn form(&mut self, minimum: u8, mode: Mode) {
+        if !self.enter() {
+            return;
+        }
+        let mark = self.mark();
+        if minimum == 0 && mode != Mode::Type && self.starts_closure() {
+            self.closure(mark);
+        } else {
+            self.operand(mark, minimum, mode);
+            self.infix(mark, minimum, mode);
+            if minimum == 0 && mode != Mode::Type && !self.failed && self.eat("if") {
+                self.expression(FALLBACK);
+                if self.require("else") {
+                    self.expression(0);
+                }
+                self.finish(mark, NodeKind::Conditional);
+            }
+        }
+        self.depth -= 1;
+    }
+
+    fn operand(&mut self, mark: Mark, minimum: u8, mode: Mode) {
+        let shared_type = mode.type_items()
+            && matches!(self.text(), "shared" | "weak")
+            && self.peek(1) == "["
+            && self.token(0).unwrap().end == self.token(1).unwrap().start;
+        match self.text() {
+            "to" | "to+" if mode == Mode::Index && minimum <= RANGE => self.range(mark, mode),
+            "not" if minimum <= COMPARE && mode != Mode::Type => {
+                self.bump();
+                self.form(COMPARE, mode);
+                self.finish(mark, NodeKind::Prefix);
+            }
+            word if prefix(word) && !shared_type => {
+                let borrow = word == "borrow";
+                self.bump();
+                if borrow && matches!(self.text(), "read" | "write") {
+                    self.bump();
+                }
+                self.form(POWER, mode);
+                self.finish(mark, NodeKind::Prefix);
+            }
+            _ => {
+                self.atom(mode);
+                self.postfix(mark, mode);
+            }
+        }
+    }
+
+    fn atom(&mut self, mode: Mode) {
+        use NodeKind::*;
+        let mark = self.mark();
+        let kind = match (self.kind(), self.text()) {
+            (Some(TokenKind::BrokenString), _) => {
+                self.failed = true;
+                Error
+            }
+            (Some(TokenKind::StringOpen), _) => return self.interpolated(),
+            (Some(TokenKind::Word), "True" | "False" | "None")
+            | (Some(TokenKind::Number | TokenKind::String), _) => Literal,
+            (_, "?") if mode == Mode::Shape => Literal,
+            (_, "(") => {
+                let items = if mode.type_items() {
+                    Mode::Shape
+                } else {
+                    Mode::Value
+                };
+                return self.group("(", ")", Paren, items);
+            }
+            (_, "[") => return self.delimited("[", "]", List),
+            (_, "{") => return self.delimited("{", "}", Set),
+            (_, "launch") => return self.launch(),
+            (_, "fn") if mode.type_items() => return self.callable(),
+            (_, "dyn") if mode.type_items() => {
+                self.bump();
+                self.form(POWER, Mode::Type);
+                self.finish(mark, DynType);
+                return;
+            }
+            (_, "to" | "to+" | "in" | "if" | "else" | "and" | "or" | "not" | "return") => {
+                self.expected("an expression");
+                return;
+            }
+            (Some(TokenKind::Word), _) => Name,
+            _ => {
+                self.expected("an expression");
+                return;
+            }
+        };
+        self.bump();
+        self.finish(mark, kind);
+    }
+
+    fn postfix(&mut self, base: Mark, mode: Mode) {
+        let first = self.cursor;
+        while !self.failed {
+            match self.text() {
+                "." | "?." => {
+                    let mark = self.mark();
+                    self.bump();
+                    self.name();
+                    self.finish(mark, NodeKind::Member);
+                }
+                "(" => self.delimited("(", ")", NodeKind::Arguments),
+                "[" => self.group("[", "]", NodeKind::Brackets, Mode::Index),
+                "?" => self.bump(),
+                "??" if mode == Mode::Type
+                    || (mode.type_items() && matches!(self.peek(1), "]" | "," | ")" | "|")) =>
+                {
+                    self.bump();
+                }
+                _ => break,
+            }
+        }
+        if self.cursor != first {
+            self.finish(base, NodeKind::Chain);
+        }
+    }
+
+    fn infix(&mut self, mark: Mark, minimum: u8, mode: Mode) {
+        while let Some((rank, kind)) = self
+            .operator()
+            .filter(|(rank, _)| !self.failed && *rank >= minimum)
+        {
+            if kind == NodeKind::Range {
+                self.range(mark, mode);
+                continue;
+            }
+            loop {
+                let words = matches!((self.text(), self.peek(1)), ("is", "not") | ("not", "in"));
+                self.bump();
+                if words {
+                    self.bump();
+                }
+                self.form(if rank == POWER { rank } else { rank + 1 }, mode);
+                if self.failed || self.operator() != Some((rank, kind)) {
+                    break;
+                }
+            }
+            self.finish(mark, kind);
+        }
+    }
+
+    fn operator(&self) -> Option<(u8, NodeKind)> {
+        let rank = match self.text() {
+            "??" => FALLBACK,
+            "or" => 2,
+            "and" => 3,
+            "to" | "to+" => return Some((RANGE, NodeKind::Range)),
+            "not" if self.peek(1) == "in" => return Some((COMPARE, NodeKind::Comparison)),
+            "==" | "!=" | "<" | "<=" | ">" | ">=" | "is" | "in" => {
+                return Some((COMPARE, NodeKind::Comparison));
+            }
+            "|" => 7,
+            "^" => 8,
+            "&" => 9,
+            "<<" | ">>" => 10,
+            "+" | "-" => 11,
+            "*" | "/" | "//" | "%" | "@" => 12,
+            "**" => POWER,
+            _ => return None,
+        };
+        Some((rank, NodeKind::Binary))
+    }
+
+    fn range(&mut self, mark: Mark, mode: Mode) {
+        let operator = self.token(0).unwrap().range();
+        let inclusive = self.text() == "to+";
+        self.bump();
+        let missing = self.eol() || matches!(self.text(), "step" | "]" | ")" | "}" | ",");
+        if inclusive && missing {
+            let error = Diagnostic::error("M1015", "An inclusive range needs a stop")
+                .at(Span::new(self.source, operator));
+            self.diagnostics.push(error);
+            self.failed = true;
+        } else if !missing || mode != Mode::Index {
+            if self.text() == "step" {
+                self.expected("a stop bound");
+            } else {
+                self.expression(RANGE + 1);
+            }
+        }
+        if !self.failed && self.text() == "step" {
+            let step = self.mark();
+            self.bump();
+            self.expression(RANGE + 1);
+            self.finish(step, NodeKind::Step);
+        }
+        self.finish(mark, NodeKind::Range);
+        if !self.failed && matches!(self.text(), "to" | "to+") {
+            self.error("M1018", "Parenthesize consecutive ranges".to_string());
+        }
+    }
+
+    fn open_group(&mut self, open: &str) -> Option<(usize, usize)> {
+        if self.text() != open {
+            self.expected(&format!("{open:?}"));
+            return None;
+        }
+        let outer = self.join_until;
+        let pair = self.closes[self.cursor];
+        self.join_until = outer.max(pair);
+        self.bump();
+        Some((outer, pair))
+    }
+
+    fn close_group(&mut self, close: &str, outer: usize, pair: usize) {
+        self.join_until = outer;
+        if pair == 0 {
+            // The delimiter pass already reported the unclosed opener.
+            self.failed = true;
+        } else {
+            self.require(close);
+        }
+    }
+
+    fn group(&mut self, open: &str, close: &str, mut kind: NodeKind, mode: Mode) {
+        use NodeKind::*;
+        let start = self.mark();
+        let Some((outer, pair)) = self.open_group(open) else {
+            return;
+        };
+        let mut comma = false;
+        let empty = self.text() == close;
+        while !self.failed && !self.eol() && self.text() != close {
+            let before = self.cursor;
+            let item = self.mark();
+            self.item(kind, mode);
+            let generated = if !comma && kind != Parameters {
+                self.generator(item)
+            } else {
+                false
+            };
+            if matches!(kind, Set | Dict) {
+                if !generated && self.text() == ":" && (kind == Dict || !comma) {
+                    self.bump();
+                    kind = Dict;
+                    let value = self.mark();
+                    self.expression(0);
+                    let generated = !comma && self.generator(value);
+                    self.finish(item, Pair);
+                    if generated {
+                        break;
+                    }
+                } else if kind == Dict {
+                    self.expected("':'");
+                }
+            }
+            if generated || self.cursor == before || !self.eat(",") {
+                break;
+            }
+            comma = true;
+        }
+        self.close_group(close, outer, pair);
+        if kind == Paren && (comma || empty) {
+            kind = Tuple;
+        } else if kind == Set && empty {
+            kind = Dict;
+        }
+        self.finish(start, kind);
+    }
+
+    fn item(&mut self, kind: NodeKind, mode: Mode) {
+        use NodeKind::*;
+        let mark = self.mark();
+        if mode == Mode::Binder {
+            self.binder();
+        } else if matches!(kind, Arguments | Brackets)
+            && self.kind() == Some(TokenKind::Word)
+            && self.peek(1) == "="
+        {
+            self.bump();
+            self.bump();
+            self.form(0, mode);
+            self.finish(mark, Argument);
+        } else if mode == Mode::Shape && self.kind() == Some(TokenKind::Word) && self.peek(1) == ":"
+        {
+            self.bump();
+            self.bump();
+            self.form(0, Mode::Shape);
+            self.finish(mark, Dimension);
+        } else if mode == Mode::Index && self.eat("*") {
+            self.name();
+            self.finish(mark, Pack);
+        } else if mode == Mode::Index
+            && self.text() == "write"
+            && self
+                .token(1)
+                .is_some_and(|token| token.kind == TokenKind::Word)
+        {
+            self.bump();
+            self.form(0, Mode::Type);
+            self.finish(mark, Parameter);
+        } else {
+            self.form(0, mode);
+        }
+    }
+
+    fn generator(&mut self, mark: Mark) -> bool {
+        let first = self.cursor;
+        while !self.failed
+            && (self.text() == "for" || (self.text() == "parallel" && self.peek(1) == "for"))
+        {
+            let clause = self.mark();
+            let parallel = self.eat("parallel");
+            self.bump();
+            self.expression(COMPARE + 1);
+            if self.require("in") {
+                self.expression(FALLBACK);
+            }
+            if parallel && self.eat("on") {
+                self.path_index();
+            }
+            while !self.failed && self.eat("if") {
+                self.expression(FALLBACK);
+            }
+            self.finish(clause, NodeKind::Clause);
+        }
+        if self.cursor == first {
+            false
+        } else {
+            self.finish(mark, NodeKind::Generator);
+            true
+        }
+    }
+
+    fn starts_closure(&self) -> bool {
+        let mut index = self.cursor;
+        let text = |at| {
+            self.token_at(at)
+                .map_or("", |token| token.text(self.source.text()))
+        };
+        if text(index) == "async" {
+            index = self.after(index);
+        }
+        if text(index) == "move" {
+            index = self.after(index);
+        }
+        if text(index) == "(" {
+            let close = self.closes[index];
+            close != 0 && text(self.after(close)) == "=>"
+        } else {
+            self.token_at(index)
+                .is_some_and(|token| token.kind == TokenKind::Word)
+                && text(self.after(index)) == "=>"
+        }
+    }
+
+    fn closure(&mut self, mark: Mark) {
+        self.eat("async");
+        self.eat("move");
+        if self.text() == "(" {
+            self.group("(", ")", NodeKind::Parameters, Mode::Binder);
+        } else {
+            self.name();
+        }
+        if self.require("=>") {
+            self.expression(0);
+        }
+        self.finish(mark, NodeKind::Closure);
+    }
+
+    fn binder(&mut self) {
+        let mark = self.mark();
+        if matches!(self.text(), "copy" | "read" | "write" | "owned") && self.peek(1) != ":" {
+            self.bump();
+        }
+        self.name();
+        if self.eat(":") {
+            self.form(0, Mode::Type);
+        }
+        self.finish(mark, NodeKind::Parameter);
+    }
+
+    fn callable(&mut self) {
+        let mark = self.mark();
+        self.bump();
+        self.group("(", ")", NodeKind::Parameters, Mode::Type);
+        if self.require("->") {
+            self.form(0, Mode::Type);
+        }
+        self.finish(mark, NodeKind::FunctionType);
+    }
+
+    fn path(&mut self) {
+        let mark = self.mark();
+        self.name();
+        while !self.failed && self.eat(".") {
+            self.name();
+        }
+        self.finish(mark, NodeKind::Path);
+    }
+
+    fn path_index(&mut self) {
+        let mark = self.mark();
+        self.path();
+        if !self.failed && self.text() == "[" {
+            self.group("[", "]", NodeKind::Brackets, Mode::Index);
+            self.finish(mark, NodeKind::Chain);
+        }
+    }
+
+    fn launch(&mut self) {
+        let mark = self.mark();
+        self.bump();
+        self.path();
+        self.delimited("(", ")", NodeKind::Arguments);
+        if self.require("on") {
+            self.path_index();
+        }
+        if self.require("grid") && self.require("=") {
+            let tuple = self.mark();
+            if let Some((outer, pair)) = self.open_group("(") {
+                for item in 0..3 {
+                    self.expression(0);
+                    if item < 2 && !self.require(",") {
+                        break;
+                    }
+                }
+                self.close_group(")", outer, pair);
+            }
+            self.finish(tuple, NodeKind::Tuple);
+        }
+        self.finish(mark, NodeKind::Launch);
+    }
+}
+
+fn prefix(word: &str) -> bool {
+    matches!(
+        word,
+        "+" | "-" | "~" | "move" | "borrow" | "await" | "spawn" | "comptime" | "shared" | "weak"
+    )
+}

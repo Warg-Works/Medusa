@@ -157,3 +157,8 @@ What the next session needs and no other record says. Keep it under a page: dele
 - The test was wrong in two rows and is changed (`overlord/docs/reviews/M2.md`): `\u{0000041}` is valid, because 1.11 sets no limit on digits, and `\u{4g}` is marked whole. Section 1.11 and the M1008 row in `M2.md` now say both.
 - New rows: `\u{100000041}` (the value passes 32 bits and must not wrap to U+0041) and `\u{41` without a `}`. No implementation has run against the changed rows yet.
 - The new red is `b7d60966f82f`, a real one: 8 of 10 tests fail on missing strings, no longer on the missing package. No code of M2.2.2 exists. Nothing was pushed.
+
+## M2.2.2–M2.2.4, strings, layout and expressions built
+
+- M2.2.2 (`a18e202d25d8`), M2.2.3 (`36b5465eb106`) and M2.2.4 (`3e12eed5a5c5`) passed and were gated. The last check ran 46 tests across `expressions`, `lines`, `strings` and `characters`. Syntax formatting and library Clippy passed. The revised Unicode tests passed unchanged.
+- `layout.rs` indexes physical indentation and balanced delimiter mates before parsing, and reports tabs and unmatched/mismatched brackets. `parse/expression.rs` handles precedence, closures, generators, launches and bracket items; it keeps repetitions flat except for the right-associative power and conditional nodes. M2.2.5 must extend declarations, parameter/type contexts and name rules; M2.2.7 still owns broad malformed-input recovery, including resuming after unbalanced multi-line constructs. No tests changed during this build and nothing was pushed.

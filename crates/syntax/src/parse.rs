@@ -6,6 +6,8 @@ use crate::tree::{Builder, NodeKind, RawToken, TokenKind, Tree};
 use report::{Diagnostic, Source, Span};
 use std::sync::Arc;
 
+mod expression;
+
 /// A parser position at which a node may gather the subtrees produced since it.
 #[derive(Clone, Copy)]
 struct Mark {
@@ -204,79 +206,6 @@ impl Parser<'_> {
         self.finish(mark, NodeKind::Suite);
     }
 
-    fn expression(&mut self, minimum: u8) {
-        let mark = self.mark();
-        if !self.enter() {
-            return;
-        }
-        if matches!(self.text(), "-" | "+" | "~") {
-            self.bump();
-            self.expression(14);
-            self.finish(mark, NodeKind::Prefix);
-        } else {
-            self.atom();
-            self.postfix(mark);
-        }
-        while let Some((rank, kind)) =
-            operator(self.text()).filter(|(rank, _)| !self.failed && *rank >= minimum)
-        {
-            loop {
-                let power = self.text() == "**";
-                self.bump();
-                self.expression(if power { rank } else { rank + 1 });
-                if kind == NodeKind::Range && self.text() == "step" {
-                    let step = self.mark();
-                    self.bump();
-                    self.expression(rank + 1);
-                    self.finish(step, NodeKind::Step);
-                }
-                if self.failed
-                    || kind == NodeKind::Range
-                    || operator(self.text()) != Some((rank, kind))
-                {
-                    break;
-                }
-            }
-            self.finish(mark, kind);
-            if kind == NodeKind::Range && matches!(self.text(), "to" | "to+") {
-                self.error("M1018", "Parenthesize consecutive ranges".to_string());
-            }
-        }
-        if minimum == 0 && !self.failed && self.eat("if") {
-            self.expression(1);
-            if self.eat("else") {
-                self.expression(0);
-            } else {
-                self.expected("'else'");
-            }
-            self.finish(mark, NodeKind::Conditional);
-        }
-        self.depth -= 1;
-    }
-
-    fn atom(&mut self) {
-        let mark = self.mark();
-        let kind = match (self.kind(), self.text()) {
-            (Some(TokenKind::BrokenString), _) => {
-                self.failed = true;
-                NodeKind::Error
-            }
-            (Some(TokenKind::Word), "True" | "False" | "None")
-            | (Some(TokenKind::Number | TokenKind::String), _) => NodeKind::Literal,
-            (Some(TokenKind::StringOpen), _) => return self.interpolated(),
-            (Some(TokenKind::Word), _) => NodeKind::Name,
-            (_, "(") => return self.delimited("(", ")", NodeKind::Paren),
-            (_, "[") => return self.delimited("[", "]", NodeKind::List),
-            (_, "{") => return self.delimited("{", "}", NodeKind::Set),
-            _ => {
-                self.expected("an expression");
-                return;
-            }
-        };
-        self.bump();
-        self.finish(mark, kind);
-    }
-
     fn interpolated(&mut self) {
         let mark = self.mark();
         self.bump();
@@ -325,68 +254,6 @@ impl Parser<'_> {
         self.finish(mark, NodeKind::Placeholder);
     }
 
-    fn postfix(&mut self, base: Mark) {
-        let first = self.cursor;
-        while !self.failed {
-            match self.text() {
-                "." | "?." => {
-                    let mark = self.mark();
-                    self.bump();
-                    self.name();
-                    self.finish(mark, NodeKind::Member);
-                }
-                "(" => self.delimited("(", ")", NodeKind::Arguments),
-                "[" => self.delimited("[", "]", NodeKind::Brackets),
-                "?" => self.bump(),
-                _ => break,
-            }
-        }
-        if self.cursor != first {
-            self.finish(base, NodeKind::Chain);
-        }
-    }
-
-    fn delimited(&mut self, open: &str, close: &str, mut kind: NodeKind) {
-        let start = self.mark();
-        if self.text() != open {
-            self.expected(open);
-            return;
-        }
-        let outer = self.join_until;
-        self.join_until = outer.max(self.closes[self.cursor]);
-        self.bump();
-        let mut comma = false;
-        let empty = self.text() == close;
-        while !self.failed && !self.eol() && self.text() != close {
-            let before = self.cursor;
-            let item = self.mark();
-            self.expression(0);
-            if matches!(kind, NodeKind::Set | NodeKind::Dict) {
-                if self.eat(":") {
-                    kind = NodeKind::Dict;
-                    self.expression(0);
-                    self.finish(item, NodeKind::Pair);
-                } else if kind == NodeKind::Dict {
-                    self.expected("':'");
-                }
-            }
-            if self.cursor == before || !self.eat(",") {
-                break;
-            }
-            comma = true;
-        }
-        self.join_until = outer;
-        if !self.eat(close) {
-            self.expected(close);
-        }
-        if kind == NodeKind::Paren && (comma || empty) {
-            kind = NodeKind::Tuple;
-        } else if kind == NodeKind::Set && empty {
-            kind = NodeKind::Dict;
-        }
-        self.finish(start, kind);
-    }
-
     fn enter(&mut self) -> bool {
         if self.depth == MAX_NEST {
             self.error(
@@ -416,9 +283,25 @@ impl Parser<'_> {
     }
 
     fn token(&self, n: usize) -> Option<&RawToken> {
+        self.token_at((0..n).fold(self.cursor, |index, _| self.after(index)))
+    }
+
+    fn token_at(&self, index: usize) -> Option<&RawToken> {
         self.significant
-            .get(self.cursor + n)
+            .get(index)
             .map(|token| &self.raw[token.raw])
+    }
+
+    fn after(&self, index: usize) -> usize {
+        let mut next = index + 1;
+        while next < self.join_until
+            && self.token_at(next).is_some_and(|token| {
+                token.kind == TokenKind::Newline && token.text(self.source.text()) != ";"
+            })
+        {
+            next += 1;
+        }
+        next
     }
 
     fn kind(&self) -> Option<TokenKind> {
@@ -437,13 +320,7 @@ impl Parser<'_> {
     fn bump(&mut self) {
         if let Some(token) = self.significant.get(self.cursor) {
             self.consumed = token.raw + 1;
-            self.cursor += 1;
-            while self.cursor < self.join_until
-                && self.kind() == Some(TokenKind::Newline)
-                && self.text() != ";"
-            {
-                self.cursor += 1;
-            }
+            self.cursor = self.after(self.cursor);
         }
     }
 
@@ -452,6 +329,15 @@ impl Parser<'_> {
             self.bump();
             true
         } else {
+            false
+        }
+    }
+
+    fn require(&mut self, text: &str) -> bool {
+        if self.eat(text) {
+            true
+        } else {
+            self.expected(&format!("{text:?}"));
             false
         }
     }
@@ -528,22 +414,4 @@ impl Parser<'_> {
         self.diagnostics
             .push(Diagnostic::error(code, message).at(Span::new(self.source, range)));
     }
-}
-
-fn operator(text: &str) -> Option<(u8, NodeKind)> {
-    let rank = match text {
-        "??" => 1,
-        "or" => 2,
-        "and" => 3,
-        "to" | "to+" => return Some((6, NodeKind::Range)),
-        "|" => 7,
-        "^" => 8,
-        "&" => 9,
-        "<<" | ">>" => 10,
-        "+" | "-" => 11,
-        "*" | "/" | "//" | "%" | "@" => 12,
-        "**" => 14,
-        _ => return None,
-    };
-    Some((rank, NodeKind::Binary))
 }

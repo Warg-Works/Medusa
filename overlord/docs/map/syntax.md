@@ -21,11 +21,12 @@ In `crates/syntax/src`.
 | `lex.rs` | Split UTF-8 into lossless raw tokens and name malformed characters and numbers. | lex | tree |
 | `lib.rs` | Read source and parse it into a lossless tree with diagnostics. @spec FR-1, NFR-2 | MAX_BYTES, Parsed, decode, parse | - |
 | `parse.rs` | Recognize syntax over the raw tokens, leaving trivia and erroneous bytes in the tree. | parse | layout, tree |
+| `parse/expression.rs` | Parse ranked expressions and the forms that only appear in their delimiters. | - | parse, tree |
 | `tree.rs` | Flat syntax storage; node and token handles borrow it rather than owning subtrees. | NodeKind, TokenKind, RawToken, Tree, Node, Token, Element, Builder | - |
 
 ## Main types
 
-The 14 most connected of 20 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
+The 14 most connected of 21 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
 
 ```mermaid
 classDiagram
@@ -69,7 +70,7 @@ classDiagram
         Suite
         Constant
         Function
-        and 26 more
+        and 38 more
     }
     class Parser {
         source: Source
@@ -78,6 +79,8 @@ classDiagram
         closes: usize[]
         cursor: usize
         and 6 more
+        expression()
+        delimited()
     }
     class Pending {
         kind: NodeKind
