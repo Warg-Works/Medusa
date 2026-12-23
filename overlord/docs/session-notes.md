@@ -178,3 +178,7 @@ What the next session needs and no other record says. Keep it under a page: dele
 - Finished and committed M2.2.5–M2.2.8. The feature check `635d5bec28ab` passed all 79 syntax tests, including every specification sample and 20,000 deterministic malformed inputs. Affected report, backend and CLI regressions passed (`030a85ae6803`); syntax library Clippy and the four style-board accessibility states also passed. No tests changed in this build. Nothing was pushed.
 - Declarations, statements, expressions and patterns now live in separate parser modules. Statement assignment checks inspect the pending lossless nodes rather than reparse the target text. Recoverable headers keep their suites, balanced lists synchronize at their mate, and over-deep or unrecognized blocks resynchronize at dedent.
 - The examples of M1019 and M8004 in `crates/report/codes.toml` are for M2.4: emit `Source is not formatted` with formatting help, and `Cannot read source file "main.med"` with the typed path.
+
+## M2.3.1, shared type spacing dispute
+
+- Before implementing the formatter, filed the disagreement in `layout.rs:44`: it removes the space in `list[shared [Node]]`, but that changes the current parser from a prefix expression to a type argument. The reviewer should decide whether the expected text or the parser's adjacency rule is wrong. No formatter code or test changed.
