@@ -71,7 +71,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.2.5 T Every declaration and type has its node, and every example parses | test: crates/syntax/tests/declarations.rs | retest: f4dc4de65be8ca94a4b18439a6ae88e30fddd5d67ee491899cf590e4bfe43167 | red: 4bdff3903ad7 | green: 76155b4b4984
   - [x] M2.2.6 T Every statement and pattern has its node | test: crates/syntax/tests/statements.rs | retest: 7a27adec15f297ea0ed25aa281d7b9195d436edbb4cdddbadb6d524a72b2a0de | red: 508a0a88164d | green: 97767f0ac715
   - [x] M2.2.7 T One mistake gives one message, and no input crashes or hangs the parser | test: crates/syntax/tests/recovery.rs | red: 848e0e0bf37e | green: 87f6b9fa6ffe
-  - [ ] M2.2.8 T The list of codes shows the real messages | test: crates/syntax/tests/codes.rs
+  - [x] M2.2.8 T The list of codes shows the real messages | test: crates/syntax/tests/codes.rs | red: f3edeb975eb8 | green: 030a85ae6803
 - [ ] M2.3 F Formatting gives one layout
   - [ ] M2.3.1 T Spaces, indentation and empty lines | test: crates/syntax/tests/layout.rs
   - [ ] M2.3.2 T A line of more than 100 columns is broken in its brackets | test: crates/syntax/tests/breaking.rs

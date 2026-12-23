@@ -1,5 +1,85 @@
 # Stable diagnostic codes and examples of when they are emitted.
 
+[M1001]
+meaning = "The source file contains a byte that is not valid UTF-8."
+example = "Source is not UTF-8 at byte 0xFF"
+
+[M1002]
+meaning = "The source file exceeds the size limit."
+example = 'Source file "a.med" is larger than 16 MiB'
+
+[M1003]
+meaning = "A character is not allowed in this source context."
+example = "Semicolon U+003B cannot separate statements"
+
+[M1004]
+meaning = "A tab occurs in a line's indentation."
+example = "A tab cannot indent a line"
+
+[M1005]
+meaning = "The indentation does not match the enclosing block."
+example = "A block must be indented by 4 spaces"
+
+[M1006]
+meaning = "The block has no statement."
+example = "A block needs at least one statement"
+
+[M1007]
+meaning = "A string is missing its closing delimiter."
+example = "String is not closed"
+
+[M1008]
+meaning = "A string escape is invalid or does not denote a Unicode scalar."
+example = 'Invalid escape "\\q"'
+
+[M1009]
+meaning = "A block comment or documentation block is not closed."
+example = "Block comment is not closed"
+
+[M1010]
+meaning = "A numeric literal has an invalid form."
+example = 'Invalid number "0x"'
+
+[M1011]
+meaning = "An opening or closing bracket has no matching partner."
+example = 'Bracket "(" is not closed'
+
+[M1012]
+meaning = "The source does not match the grammar at this position."
+example = "Expected an expression, found end of the line"
+
+[M1013]
+meaning = "The source exceeds the syntax nesting limit."
+example = "Syntax nests more than 128 levels deep"
+
+[M1014]
+meaning = "A documentation block is detached from any declaration."
+example = "Documentation belongs to no declaration"
+
+[M1015]
+meaning = "An inclusive range has no stop bound."
+example = "An inclusive range needs a stop"
+
+[M1016]
+meaning = "The expression is not a valid assignment target."
+example = "Cannot assign to this expression"
+
+[M1017]
+meaning = "A reserved word is used as a name."
+example = 'Reserved word "match" cannot be used as a name'
+
+[M1018]
+meaning = "A range follows another range without parentheses."
+example = "Parenthesize consecutive ranges"
+
+[M1019]
+meaning = "The file differs from the formatter's output."
+example = "Source is not formatted"
+
+[M1020]
+meaning = "An interpolated string contains an unpaired closing brace."
+example = "Unpaired brace '}'"
+
 [M6001]
 meaning = "The native library and compiler disagree on a required version."
 example = "The native library has LLVM 22.1, but Medusa needs LLVM 23.1."
@@ -31,6 +111,10 @@ example = "Unknown command fly."
 [M8003]
 meaning = "Medusa could not write a required file or directory."
 example = "Cannot create target/dev/x86_64-linux."
+
+[M8004]
+meaning = "Medusa could not read the specified source file."
+example = 'Cannot read source file "main.med"'
 
 [M9001]
 meaning = "The native compiler child process ended without a complete response."
