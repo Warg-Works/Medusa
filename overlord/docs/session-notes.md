@@ -240,3 +240,9 @@ What the next session needs and no other record says. Keep it under a page: dele
 - Appendix A and 1.N3 now say both rules, with a row in the history. The grammar itself is unchanged. Four smaller findings of this step went to the Backlog.
 - All ten new tests passed together against a throwaway fix in a scratch copy, since removed, with the tests `expressions`, `declarations`, `statements`, `layout`, `comments`, `breaking`, `recovery`, `codes`, `lines` and `cli fmt`. After M2.7 comes the module's second hunt or its check, as `resume` says.
 - Still open for M2: the documentation, a fresh module check and the review. `work.py spec` still suggests a second reader for the changed specification. Nothing was pushed.
+
+## M2.7, all three repairs built and gated
+
+- M2.7.1 (`c99b51bfed8e`) moves policy lookahead inside the opened signature group, so balanced line breaks are treated the same as spaces. M2.7.2 (`9debb3df806a`) leaves bare access words and `copy` as binders; for a `write` index it uses the expression operator lookup to distinguish a variable from a modifier.
+- M2.7.3 (`0fd85a79d4d4`) avoids adding the trailing comma for target policies and indices of places after `on`, based on the tree. All three CLI round-trip tests passed, alongside `fmt`, `layout`, `comments` and `breaking`. No regression test changed; the separately backlogged parser acceptance of a comma in a path index is untouched.
+- Stopped at the user's safe point after gating M2.7.3. The combined M2.7 feature check and gate are next; rerun the syntax and CLI regressions through the protected launcher before the second hunt. Nothing pushed or merged.

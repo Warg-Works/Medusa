@@ -143,6 +143,9 @@ fn collect<'a>(node: Node<'a>, depth: usize, out: &mut Vec<Piece<'a>>) {
         return;
     }
     let start = out.len();
+    // A place after `on` starts with a Path; an ordinary postfix chain does not.
+    let place = kind == Chain
+        && matches!(node.children().next(), Some(Element::Node(base)) if base.kind() == Path);
     let mut nested = depth;
     let mut first_suite_child = kind == Suite;
     let mut after_file_block = false;
@@ -159,6 +162,7 @@ fn collect<'a>(node: Node<'a>, depth: usize, out: &mut Vec<Piece<'a>>) {
                 }
                 if (kind == FunctionType && child.kind() == Parameters)
                     || (kind == Launch && child.kind() == Tuple)
+                    || (place && child.kind() == Brackets)
                 {
                     out[from].allow_trailing = false;
                 }
@@ -180,6 +184,9 @@ fn collect<'a>(node: Node<'a>, depth: usize, out: &mut Vec<Piece<'a>>) {
                 out.push(Piece::token(token, kind, nested));
                 if kind == Suite && token.text() == ":" {
                     nested = depth + 1;
+                } else if kind == Parameters && token.text() == "=" {
+                    // Defaults belong to individual Parameter nodes; the policy owns `=` directly.
+                    out[start].allow_trailing = false;
                 }
             }
         }
