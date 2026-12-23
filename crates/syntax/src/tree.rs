@@ -283,35 +283,38 @@ impl<'a> Node<'a> {
     }
 
     pub fn children(self) -> impl Iterator<Item = Element<'a>> {
+        self.parts().filter(|element| match element {
+            Element::Node(_) => true,
+            Element::Token(token) => !token.kind().trivia(),
+        })
+    }
+
+    pub(crate) fn parts(self) -> impl Iterator<Item = Element<'a>> {
         let row = &self.tree.nodes[self.index];
         let mut raw = row.tokens.start;
         let mut nested = self.index + 1;
         std::iter::from_fn(move || {
-            loop {
-                if nested < row.next {
-                    let child = &self.tree.nodes[nested];
-                    if raw == child.tokens.start {
-                        let index = nested;
-                        raw = child.tokens.end;
-                        nested = child.next;
-                        return Some(Element::Node(Node {
-                            tree: self.tree,
-                            index,
-                        }));
-                    }
-                }
-                if raw >= row.tokens.end {
-                    return None;
-                }
-                let index = raw;
-                raw += 1;
-                if !self.tree.tokens[index].kind.trivia() {
-                    return Some(Element::Token(Token {
+            if nested < row.next {
+                let child = &self.tree.nodes[nested];
+                if raw == child.tokens.start {
+                    let index = nested;
+                    raw = child.tokens.end;
+                    nested = child.next;
+                    return Some(Element::Node(Node {
                         tree: self.tree,
                         index,
                     }));
                 }
             }
+            if raw >= row.tokens.end {
+                return None;
+            }
+            let index = raw;
+            raw += 1;
+            Some(Element::Token(Token {
+                tree: self.tree,
+                index,
+            }))
         })
     }
 }

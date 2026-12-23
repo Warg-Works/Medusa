@@ -1,6 +1,7 @@
 //! Read source and parse it into a lossless tree with diagnostics.
 //! @spec FR-1, NFR-2
 
+mod format;
 mod layout;
 mod lex;
 mod parse;
@@ -9,6 +10,7 @@ mod tree;
 use report::{Diagnostic, Severity, Source, Span};
 use std::sync::Arc;
 
+pub use format::format;
 pub use tree::{Element, Node, NodeKind, Token, TokenKind, Tree};
 
 /// Maximum accepted source size, in bytes.

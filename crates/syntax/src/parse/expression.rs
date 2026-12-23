@@ -73,10 +73,8 @@ impl Parser<'_> {
     }
 
     fn operand(&mut self, mark: Mark, minimum: u8, mode: Mode) {
-        let shared_type = mode.type_items()
-            && matches!(self.text(), "shared" | "weak")
-            && self.peek(1) == "["
-            && (mode == Mode::Type || self.token(0).unwrap().end == self.token(1).unwrap().start);
+        let shared_type =
+            mode.type_items() && matches!(self.text(), "shared" | "weak") && self.peek(1) == "[";
         match self.text() {
             "to" | "to+" if mode == Mode::Index && minimum <= RANGE => self.range(mark, mode),
             "not" if minimum <= COMPARE && mode != Mode::Type => {

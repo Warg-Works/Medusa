@@ -17,6 +17,7 @@ In `crates/syntax/src`.
 
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
+| `format.rs` | Format a lossless tree with one layout, preserving tokens and refusing errors. | format | tree |
 | `layout.rs` | Index significant tokens, physical indentation and bracket pairs before parsing. | Significant, Layout, layout | tree |
 | `lex.rs` | Split UTF-8 into lossless raw tokens and name malformed characters and numbers. | lex | tree |
 | `lib.rs` | Read source and parse it into a lossless tree with diagnostics. @spec FR-1, NFR-2 | MAX_BYTES, Parsed, decode, parse | - |
@@ -29,10 +30,18 @@ In `crates/syntax/src`.
 
 ## Main types
 
-The 14 most connected of 24 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
+The 15 most connected of 28 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
 
 ```mermaid
 classDiagram
+    class Boundary {
+        <<enumeration>>
+        Source
+        TopGap
+        BlockStart
+        Contract
+        Branch
+    }
     class Builder {
         nodes: Pending[]
         children: usize[]
@@ -67,6 +76,7 @@ classDiagram
         range()
         text()
         children()
+        and 1 more ()
     }
     class NodeKind {
         <<enumeration>>
@@ -103,9 +113,12 @@ classDiagram
         text()
     }
     class Row {
-        kind: NodeKind
-        tokens: Range
-        next: usize
+        body: String
+        depth: usize
+        source_depth: usize
+        blank_before: bool
+        comment_only: bool
+        and 2 more
     }
     class Significant {
         raw: usize
@@ -149,7 +162,7 @@ classDiagram
     Parser *-- "many" Significant : holds
     Pending *-- NodeKind : holds
     RawToken *-- TokenKind : holds
-    Row *-- NodeKind : holds
+    Row *-- Boundary : holds
     Token *-- Tree : holds
     Tree *-- "many" RawToken : holds
     Tree *-- "many" Row : holds
