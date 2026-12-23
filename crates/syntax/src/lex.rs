@@ -76,7 +76,26 @@ impl Lexer<'_> {
             ' ' | '\t' => (prefix(rest, |ch| matches!(ch, ' ' | '\t')), Space),
             '\n' => (1, Newline),
             '\r' if rest.starts_with("\r\n") => (2, Newline),
+            '#' if rest.starts_with("#[") => {
+                let (len, closed) = block_comment(rest);
+                if !closed {
+                    self.error("M1009", start..start + 2, "Block comment is not closed");
+                }
+                self.comment_controls(rest, start, len);
+                (len, BlockComment)
+            }
             '#' => (rest.find(['\r', '\n']).unwrap_or(rest.len()), Comment),
+            '$' if rest.starts_with("$[") => {
+                let (len, kind) = match documentation(rest) {
+                    Some(len) => (len, Doc),
+                    None => {
+                        self.error("M1009", start..start + 2, "Documentation is not closed");
+                        (rest.len(), BlockComment)
+                    }
+                };
+                self.comment_controls(rest, start, len);
+                (len, kind)
+            }
             '0'..='9' => {
                 let (len, valid) = number(rest);
                 if !valid {
@@ -147,7 +166,20 @@ impl Lexer<'_> {
         };
         self.offset += len;
         self.emit(kind, start..self.offset);
+        if kind == BlockComment && rest[..len].contains('\n') {
+            // A physical break inside trivia still separates statements outside brackets.
+            self.emit(Newline, self.offset..self.offset);
+        }
         Ok(())
+    }
+
+    fn comment_controls(&mut self, rest: &str, start: usize, len: usize) {
+        for (relative, _) in rest[..len].match_indices('\r') {
+            if rest.as_bytes().get(relative + 1) != Some(&b'\n') {
+                let at = start + relative;
+                self.error("M1003", at..at + 1, "Unexpected character U+000D");
+            }
+        }
     }
 
     fn emit(&mut self, kind: TokenKind, range: Range<usize>) {
@@ -414,6 +446,43 @@ fn unicode_escape(text: &str) -> (usize, bool) {
         })
         .and_then(char::from_u32);
     (4 + end, !digits.is_empty() && scalar.is_some())
+}
+
+fn block_comment(text: &str) -> (usize, bool) {
+    let bytes = text.as_bytes();
+    let mut depth = 1usize;
+    let mut pos = 2;
+    while pos + 1 < bytes.len() {
+        match &bytes[pos..pos + 2] {
+            b"#[" => {
+                depth += 1;
+                pos += 2;
+            }
+            b"]#" => {
+                depth -= 1;
+                pos += 2;
+                if depth == 0 {
+                    return (pos, true);
+                }
+            }
+            _ => pos += 1,
+        }
+    }
+    (bytes.len(), false)
+}
+
+fn documentation(text: &str) -> Option<usize> {
+    for (relative, _) in text[2..].match_indices("]$") {
+        let at = 2 + relative;
+        if !text[..at].ends_with(char::is_whitespace) {
+            continue;
+        }
+        let after = text[at + 2..].trim_start_matches([' ', '\t']);
+        if after.is_empty() || after.starts_with('\n') || after.starts_with("\r\n") {
+            return Some(at + 2);
+        }
+    }
+    None
 }
 
 fn prefix(text: &str, test: impl Fn(char) -> bool) -> usize {

@@ -12,9 +12,12 @@ pub enum NodeKind {
     Constant,
     Function,
     Parameters,
+    Record,
+    Enum,
     Assignment,
     Expression,
     Pass,
+    Loop,
     Name,
     Literal,
     Interpolated,
@@ -42,6 +45,8 @@ pub enum TokenKind {
     Space,
     Newline,
     Comment,
+    BlockComment,
+    Doc,
     Continuation,
     Word,
     Number,
@@ -61,7 +66,7 @@ impl TokenKind {
     pub(crate) fn trivia(self) -> bool {
         matches!(
             self,
-            Self::Space | Self::Newline | Self::Comment | Self::Continuation
+            Self::Space | Self::Newline | Self::Comment | Self::BlockComment | Self::Continuation
         )
     }
 }
@@ -76,6 +81,10 @@ pub(crate) struct RawToken {
 impl RawToken {
     pub fn range(&self) -> Range<u32> {
         self.start..self.end
+    }
+
+    pub fn text<'a>(&self, source: &'a str) -> &'a str {
+        &source[self.start as usize..self.end as usize]
     }
 }
 

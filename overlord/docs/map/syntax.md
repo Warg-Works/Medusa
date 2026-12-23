@@ -17,14 +17,15 @@ In `crates/syntax/src`.
 
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
+| `layout.rs` | Index significant tokens, physical indentation and bracket pairs before parsing. | Significant, Layout, layout | tree |
 | `lex.rs` | Split UTF-8 into lossless raw tokens and name malformed characters and numbers. | lex | tree |
 | `lib.rs` | Read source and parse it into a lossless tree with diagnostics. @spec FR-1, NFR-2 | MAX_BYTES, Parsed, decode, parse | - |
-| `parse.rs` | Recognize syntax over the raw tokens, leaving trivia and erroneous bytes in the tree. | parse | tree |
+| `parse.rs` | Recognize syntax over the raw tokens, leaving trivia and erroneous bytes in the tree. | parse | layout, tree |
 | `tree.rs` | Flat syntax storage; node and token handles borrow it rather than owning subtrees. | NodeKind, TokenKind, RawToken, Tree, Node, Token, Element, Builder | - |
 
 ## Main types
 
-The 13 most connected of 17 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
+The 14 most connected of 20 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
 
 ```mermaid
 classDiagram
@@ -40,6 +41,11 @@ classDiagram
         <<enumeration>>
         Node
         Token
+    }
+    class Layout {
+        significant: Significant[]
+        closes: usize[]
+        diagnostics: Diagnostic[]
     }
     class Lexer {
         source: Source
@@ -63,7 +69,7 @@ classDiagram
         Suite
         Constant
         Function
-        and 23 more
+        and 26 more
     }
     class Parser {
         source: Source
@@ -83,6 +89,7 @@ classDiagram
         start: u32
         end: u32
         range()
+        text()
     }
     class Row {
         kind: NodeKind
@@ -91,7 +98,10 @@ classDiagram
     }
     class Significant {
         raw: usize
-        indent: u32
+        line: usize
+        indent: Range
+        tabbed: bool
+        blank: bool
     }
     class Token {
         tree: Tree
@@ -105,9 +115,9 @@ classDiagram
         Space
         Newline
         Comment
-        Continuation
-        Word
-        and 11 more
+        BlockComment
+        Doc
+        and 13 more
         trivia()
     }
     class Tree {
@@ -120,6 +130,7 @@ classDiagram
     Builder *-- "many" Pending : holds
     Element *-- Node : one of
     Element *-- Token : one of
+    Layout *-- "many" Significant : holds
     Lexer *-- "many" RawToken : holds
     Node *-- Tree : holds
     Parser *-- Builder : holds

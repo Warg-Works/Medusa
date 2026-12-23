@@ -1,6 +1,7 @@
 //! Recognize syntax over the raw tokens, leaving trivia and erroneous bytes in the tree.
 
 use crate::MAX_NEST;
+use crate::layout::Significant;
 use crate::tree::{Builder, NodeKind, RawToken, TokenKind, Tree};
 use report::{Diagnostic, Source, Span};
 use std::sync::Arc;
@@ -10,12 +11,6 @@ use std::sync::Arc;
 struct Mark {
     roots: usize,
     start: usize,
-}
-
-/// A raw token that participates in parsing, together with its line's indentation.
-struct Significant {
-    raw: usize,
-    indent: u32,
 }
 
 /// A cursor over significant tokens and the syntax nodes and errors found so far.
@@ -33,9 +28,12 @@ struct Parser<'a> {
     builder: Builder,
 }
 
-pub(crate) fn parse(source: &Arc<Source>, raw: Vec<RawToken>) -> (Tree, Vec<Diagnostic>) {
-    let significant = significant(source.text(), &raw);
-    let closes = closing_brackets(source.text(), &raw, &significant);
+pub(crate) fn parse(
+    source: &Arc<Source>,
+    raw: Vec<RawToken>,
+    significant: Vec<Significant>,
+    closes: Vec<usize>,
+) -> (Tree, Vec<Diagnostic>) {
     let mut parser = Parser {
         source,
         raw,
@@ -49,11 +47,7 @@ pub(crate) fn parse(source: &Arc<Source>, raw: Vec<RawToken>) -> (Tree, Vec<Diag
         diagnostics: Vec::new(),
         builder: Builder::default(),
     };
-    parser.skip_lines();
-    while parser.kind().is_some() {
-        parser.line(true);
-        parser.skip_lines();
-    }
+    parser.lines(true, 0);
     parser
         .builder
         .finish(0, NodeKind::File, 0..parser.raw.len());
@@ -61,12 +55,31 @@ pub(crate) fn parse(source: &Arc<Source>, raw: Vec<RawToken>) -> (Tree, Vec<Diag
 }
 
 impl Parser<'_> {
-    fn line(&mut self, file: bool) {
+    fn lines(&mut self, file: bool, indent: u32) {
+        self.skip_lines();
+        let mut unexpected = false;
+        while self.kind().is_some() {
+            let actual = self.indent(indent);
+            if actual < indent {
+                break;
+            }
+            if actual > indent && !unexpected {
+                self.indent_error("Unexpected indentation without a block header");
+            }
+            unexpected = actual > indent;
+            self.line(file, indent);
+            self.skip_lines();
+        }
+    }
+
+    fn line(&mut self, file: bool, indent: u32) {
         self.failed = false;
         let mark = self.mark();
+        if self.kind() == Some(TokenKind::Doc) && !self.document(file, indent) {
+            return;
+        }
         let kind = match (file, self.text(), self.peek(1)) {
             (_, "fn", _) => {
-                let indent = self.indent();
                 self.bump();
                 self.name();
                 self.delimited("(", ")", NodeKind::Parameters);
@@ -80,6 +93,22 @@ impl Parser<'_> {
                     self.end_line();
                 }
                 NodeKind::Function
+            }
+            (true, "record" | "enum", _) => {
+                let kind = if self.text() == "record" {
+                    NodeKind::Record
+                } else {
+                    NodeKind::Enum
+                };
+                self.bump();
+                self.name();
+                self.header_end(indent);
+                kind
+            }
+            (false, "loop", _) => {
+                self.bump();
+                self.header_end(indent);
+                NodeKind::Loop
             }
             (_, _, "=") if self.kind() == Some(TokenKind::Word) => {
                 self.bump();
@@ -111,19 +140,65 @@ impl Parser<'_> {
         self.finish(mark, kind);
     }
 
+    fn document(&mut self, file: bool, indent: u32) -> bool {
+        if !file {
+            self.expected("a statement");
+            self.bump();
+            return false;
+        }
+        let span = Span::new(self.source, self.token(0).unwrap().range());
+        self.bump();
+        let mut detached = false;
+        while self.kind() == Some(TokenKind::Newline) {
+            detached |= self.significant[self.cursor].blank;
+            self.bump();
+        }
+        let attached = !detached
+            && !matches!(self.kind(), None | Some(TokenKind::Doc))
+            && self.indent(indent) == indent;
+        if !attached {
+            self.diagnostics.push(
+                Diagnostic::warning("M1014", "Documentation belongs to no declaration").at(span),
+            );
+        }
+        attached
+    }
+
+    fn header_end(&mut self, indent: u32) {
+        if self.text() == ":" {
+            self.suite(indent);
+        } else {
+            self.expected("':'");
+            self.end_line();
+        }
+    }
+
     fn suite(&mut self, parent: u32) {
         let mark = self.mark();
+        let colon = self.token(0).unwrap().range();
         self.bump();
         if !self.eol() {
             self.expected("an end of line");
             self.end_line();
+            self.finish(mark, NodeKind::Suite);
+            return;
         }
         self.skip_lines();
-        if self.kind().is_some() && self.indent() > parent && self.enter() {
-            while self.kind().is_some() && self.indent() > parent {
-                self.line(false);
-                self.skip_lines();
+        let expected = parent + 4;
+        if self.kind().is_none() || self.indent(expected) <= parent {
+            if !self.failed {
+                self.diagnostics.push(
+                    Diagnostic::error("M1006", "A block needs at least one statement")
+                        .at(Span::new(self.source, colon))
+                        .with_help("Write 'pass' for an empty operation."),
+                );
             }
+        } else if self.enter() {
+            let indent = self.indent(expected);
+            if indent != expected {
+                self.indent_error("A block must be indented by 4 spaces");
+            }
+            self.lines(false, indent);
             self.depth -= 1;
         }
         self.finish(mark, NodeKind::Suite);
@@ -356,7 +431,7 @@ impl Parser<'_> {
 
     fn peek(&self, n: usize) -> &str {
         self.token(n)
-            .map_or("", |token| token_text(self.source.text(), token))
+            .map_or("", |token| token.text(self.source.text()))
     }
 
     fn bump(&mut self) {
@@ -389,8 +464,19 @@ impl Parser<'_> {
         }
     }
 
-    fn indent(&self) -> u32 {
-        self.significant[self.cursor].indent
+    fn indent(&self, expected: u32) -> u32 {
+        let line = &self.significant[self.cursor];
+        if line.tabbed {
+            expected
+        } else {
+            line.indent.end - line.indent.start
+        }
+    }
+
+    fn indent_error(&mut self, message: &str) {
+        let range = self.significant[self.cursor].indent.clone();
+        self.diagnostics
+            .push(Diagnostic::error("M1005", message).at(Span::new(self.source, range)));
     }
 
     fn eol(&self) -> bool {
@@ -416,7 +502,7 @@ impl Parser<'_> {
 
     fn expected(&mut self, expected: &str) {
         let found = if self.eol() {
-            "end of line".to_string()
+            "end of the line".to_string()
         } else {
             format!("{:?}", self.text())
         };
@@ -442,71 +528,6 @@ impl Parser<'_> {
         self.diagnostics
             .push(Diagnostic::error(code, message).at(Span::new(self.source, range)));
     }
-}
-
-fn token_text<'a>(text: &'a str, token: &RawToken) -> &'a str {
-    &text[token.start as usize..token.end as usize]
-}
-
-fn significant(text: &str, tokens: &[RawToken]) -> Vec<Significant> {
-    let mut significant = Vec::new();
-    let mut begins_line = true;
-    let mut indent = 0;
-    for (raw, token) in tokens.iter().enumerate() {
-        if begins_line && token.kind == TokenKind::Space {
-            indent = token.end - token.start;
-        }
-        if !token.kind.trivia() || token.kind == TokenKind::Newline {
-            significant.push(Significant { raw, indent });
-        }
-        begins_line = token_text(text, token).ends_with('\n');
-        if begins_line {
-            indent = 0;
-        }
-    }
-    significant
-}
-
-fn closing_brackets(text: &str, raw: &[RawToken], significant: &[Significant]) -> Vec<usize> {
-    let mut paired = vec![0; significant.len()];
-    let mut opened = Vec::new();
-    let mut fields = Vec::new();
-    for (index, item) in significant.iter().enumerate() {
-        let raw = &raw[item.raw];
-        match raw.kind {
-            TokenKind::FieldOpen => {
-                fields.push(opened.len());
-                opened.push((index, "}"));
-                continue;
-            }
-            TokenKind::FieldClose => {
-                if let Some(floor) = fields.pop() {
-                    paired[opened[floor].0] = index;
-                    opened.truncate(floor);
-                }
-                continue;
-            }
-            TokenKind::Punctuation => {}
-            _ => continue,
-        }
-        let token = token_text(text, raw);
-        match token {
-            "(" => opened.push((index, ")")),
-            "[" => opened.push((index, "]")),
-            "{" => opened.push((index, "}")),
-            ")" | "]" | "}" => {
-                let floor = fields.last().map_or(0, |&field| field + 1);
-                if opened.len() > floor
-                    && let Some((open, close)) = opened.pop()
-                    && token == close
-                {
-                    paired[open] = index;
-                }
-            }
-            _ => {}
-        }
-    }
-    paired
 }
 
 fn operator(text: &str) -> Option<(u8, NodeKind)> {

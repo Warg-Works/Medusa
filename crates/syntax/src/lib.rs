@@ -1,6 +1,7 @@
 //! Read source and parse it into a lossless tree with diagnostics.
 //! @spec FR-1, NFR-2
 
+mod layout;
 mod lex;
 mod parse;
 mod tree;
@@ -61,12 +62,22 @@ pub fn decode(name: &str, bytes: Vec<u8>) -> Result<Arc<Source>, Diagnostic> {
 /// Parse valid UTF-8, retaining the entire text even after a mistake.
 pub fn parse(source: &Arc<Source>) -> Parsed {
     let (tokens, mut diagnostics) = lex::lex(source);
-    let (tree, errors) = parse::parse(source, tokens);
+    let layout::Layout {
+        significant,
+        closes,
+        diagnostics: layout_errors,
+    } = layout::layout(source, &tokens);
+    merge_errors(source.text(), &mut diagnostics, layout_errors);
+    let (tree, errors) = parse::parse(source, tokens, significant, closes);
     merge_errors(source.text(), &mut diagnostics, errors);
     Parsed { tree, diagnostics }
 }
 
-fn merge_errors(text: &str, diagnostics: &mut Vec<Diagnostic>, grammar: Vec<Diagnostic>) {
+fn merge_errors(text: &str, diagnostics: &mut Vec<Diagnostic>, mut grammar: Vec<Diagnostic>) {
+    if grammar.is_empty() {
+        return;
+    }
+    grammar.sort_by_key(|item| item.span.as_ref().map(|span| span.start));
     if diagnostics.is_empty() {
         diagnostics.extend(grammar);
         return;
