@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -114,7 +115,7 @@ def lay_out(out, env):
 
 
 def test(args, out, env):
-    """Run every test, or the one that is named: native NAME, rust CRATE TEST, release."""
+    """Run all tests or a named selection: native NAME..., rust CRATE TEST, release."""
     cargo = ["cargo", "test", "--locked"]
     match args:
         case []:
@@ -123,9 +124,11 @@ def test(args, out, env):
             lay_out(out, env)
             run([*cargo, "--workspace", "--features", "cli/testing"], env=env)
             test(["release"], out, env)
-        case ["native", name]:
-            cmake(out, env, f"{name}_test")
-            run(["ctest", "--preset", "dev", "--tests-regex", f"^{name}$"],
+        case ["native", first, *more]:
+            names = [first, *more]
+            cmake(out, env, *(f"{name}_test" for name in names))
+            selection = "|".join(re.escape(name) for name in names)
+            run(["ctest", "--preset", "dev", "--tests-regex", f"^({selection})$"],
                 cwd=ROOT / "native", env=env)
         case ["rust", "cli", name]:
             cmake(out, env, "medusa_backend", "medusa_backend_testing", *STAND_INS)
@@ -138,7 +141,7 @@ def test(args, out, env):
             build(out, env)
             run([sys.executable, "tools/release_build_test.py", out], env=env)
         case _:
-            raise RuntimeError("test takes: native NAME, rust CRATE TEST or release")
+            raise RuntimeError("test takes: native NAME [NAME...], rust CRATE TEST or release")
 
 
 def web(action):

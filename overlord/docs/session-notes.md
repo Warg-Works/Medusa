@@ -55,3 +55,9 @@ What the next session needs and no other record says. Keep it under a page: dele
 - The crates `report`, `plan`, `backend` and `runtime` exist with a manifest and an empty `lib.rs`. `Cargo.lock` already has `serde_json` (used by `backend` and by tests) and the paths between the crates, so M1 needs no new lock. For another dependency run `cargo generate-lockfile` in the image on a writable copy and copy the lock back.
 - `python3 tools/dev.py lint` fails until the tests of all crates compile. For one crate run Clippy on it alone.
 - `overlord_check` with an `id` is refused in OpenCode: it asks for the edit permission on `overlord/docs/checks/M1.md`, and the plugin `overlord-guard` denies every edit there. `python3 overlord/tooling/work.py check --id=... --kind=behavior --command=... --file=...` from a shell works and records the same.
+
+## M1.1, native compilation
+
+- The production and testing libraries share `medusa_backend_objects`. Both are identical until M1.4 links fault hooks into the testing library only.
+- Serialize evidence before running LLVM optimization: `llvm::json::Value` constructed from `StringRef` borrows strings from functions and metadata that optimization can remove.
+- M1.1 uses `tools/dev.py test -- native versions compile refusals guards` as one feature check. The check tool refuses an inline shell loop.
