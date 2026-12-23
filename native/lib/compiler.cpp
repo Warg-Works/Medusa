@@ -41,7 +41,12 @@ void progress(const md_request &request, const llvm::Twine &step) {
   llvm::SmallString<64> storage;
   const auto text = step.toStringRef(storage);
   request.progress(request.user,
-                   {reinterpret_cast<const uint8_t *>(text.data()), text.size()});
+                    {reinterpret_cast<const uint8_t *>(text.data()), text.size()});
+}
+
+void announceFunction(const md_request &request, llvm::StringRef name) {
+  progress(request, "function " + name);
+  afterFunctionAnnouncement(name);
 }
 
 md_status fail(md_output &output, md_status status, llvm::StringRef reason) {
@@ -97,7 +102,7 @@ void optimize(llvm::Module &module, llvm::TargetMachine &target,
   progressCallbacks.registerBeforeNonSkippedPassCallback(
       [&](llvm::StringRef, llvm::Any ir) {
         if (const auto *function = llvm::any_cast<const llvm::Function *>(&ir))
-          progress(request, "function " + (*function)->getName());
+          announceFunction(request, (*function)->getName());
       });
   llvm::PassBuilder builder(&target, llvm::PipelineTuningOptions{}, std::nullopt,
                             &progressCallbacks);
@@ -125,7 +130,7 @@ public:
       : FunctionPass(ID), request(request) {}
 
   bool runOnFunction(llvm::Function &function) override {
-    progress(request, "function " + function.getName());
+    announceFunction(request, function.getName());
     return false;
   }
 

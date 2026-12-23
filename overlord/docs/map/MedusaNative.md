@@ -18,14 +18,14 @@ In `native`.
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
 | `lib/backend.cpp` | Exposes the native compiler through the versioned C ABI. | read_prefix, view, md_query, md_compile, md_output_artifact, md_output_metadata, md_output_diagnostics, md_output_release | lib/compiler.h |
-| `lib/compiler.cpp` | Runs the MLIR-to-LLVM object pipeline with one context per request. | bytes, valid, progress, fail, invalidIR, prepareTarget, requireRuntimeVersion, optimize, AnnounceFunction | lib/compiler.h, lib/dialect.h, lib/evidence.h, lib/hooks.h |
+| `lib/compiler.cpp` | Runs the MLIR-to-LLVM object pipeline with one context per request. | bytes, valid, progress, announceFunction, fail, invalidIR, prepareTarget, requireRuntimeVersion, optimize, AnnounceFunction | lib/compiler.h, lib/dialect.h, lib/evidence.h, lib/hooks.h |
 | `lib/compiler.h` | Native compilation result storage and request implementation behind the C ABI. | md_output, compile | include/medusa_backend.h |
 | `lib/dialect.cpp` | Lowers Medusa operations and preserves their IDs on LLVM instructions. | verifyContract, verifyMedusaAttributes, matchAccesses, emitTrap, Translation | lib/dialect.h |
 | `lib/dialect.h` | Private dialect interface and access declarations carried across lowering. | AccessSite, AccessSites, lower | - |
 | `lib/evidence.cpp` | Collects the LLVM signatures and surviving guard and access IDs. | idOf, GuardSet, BlockFacts, FunctionGuards, analyze, ObservedAccess, accessKind, intersect, signature | lib/evidence.h |
 | `lib/evidence.h` | Reads object metadata from the translated LLVM module before optimization. | evidence | lib/dialect.h |
-| `lib/hooks.cpp` | Changes the fixed test program only in the integration-test backend. | hasId | lib/dialect.h, lib/hooks.h |
-| `lib/hooks.h` | Private checkpoints shared by the ordinary backend and the test backend. | beforeEvidence | - |
+| `lib/hooks.cpp` | Changes the fixed test program only in the integration-test backend. | testFault, hasId | lib/dialect.h, lib/hooks.h |
+| `lib/hooks.h` | Private checkpoints shared by the ordinary backend and the test backend. | beforeEvidence, afterFunctionAnnouncement | - |
 | `include/medusa_backend.h` | C11 interface to the Medusa native compiler. | md_view, md_output, md_status, md_info, md_request, md_query, md_compile, md_output_artifact, md_output_metadata, md_output_diagnostics, md_output_release, MD_ABI_VERSION, MD_IR_VERSION | - |
 | `sdk_smoke.cpp` | Exercise the installed MLIR and LLVM libraries independently of Rust lowering. | main | - |
 

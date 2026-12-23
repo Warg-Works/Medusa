@@ -13,6 +13,11 @@
 namespace medusa {
 namespace {
 
+llvm::StringRef testFault() {
+  const auto *value = std::getenv("MEDUSA_TEST_FAULT");
+  return value ? llvm::StringRef(value) : llvm::StringRef();
+}
+
 bool hasId(const llvm::Instruction &instruction, llvm::StringRef id) {
   const auto *node = instruction.getMetadata(idAttribute);
   return node && llvm::cast<llvm::MDString>(node->getOperand(0))->getString() == id;
@@ -21,10 +26,7 @@ bool hasId(const llvm::Instruction &instruction, llvm::StringRef id) {
 } // namespace
 
 void beforeEvidence(llvm::Module &module) {
-  const auto *value = std::getenv("MEDUSA_TEST_FAULT");
-  if (!value)
-    return;
-  llvm::StringRef id(value);
+  auto id = testFault();
   const bool drop = id.consume_front("drop-guard:");
   if (!drop && !id.consume_front("detach-access:"))
     return;
@@ -52,7 +54,14 @@ void beforeEvidence(llvm::Module &module) {
   }
 }
 
+void afterFunctionAnnouncement(const llvm::StringRef &name) {
+  auto fault = testFault();
+  if (fault.consume_front("abort-in:") && fault == name)
+    std::abort();
+}
+
 } // namespace medusa
 #else
 void medusa::beforeEvidence(llvm::Module &) {}
+void medusa::afterFunctionAnnouncement(const llvm::StringRef &) {}
 #endif
