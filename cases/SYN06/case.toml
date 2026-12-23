@@ -1,0 +1,14 @@
+id = "SYN06"
+requirement = "FR-1"
+gate = 1
+level = ""
+
+[[run]]
+command = ["check", "reverse.med"]
+codes = []
+
+[[run]]
+command = ["check", "open.med"]
+exit = 1
+codes = ["M1015"]
+at = ["open.med:3:22"]

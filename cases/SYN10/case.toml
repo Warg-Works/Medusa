@@ -1,0 +1,13 @@
+id = "SYN10"
+requirement = "FR-1"
+gate = 1
+level = ""
+
+# If the block ended at the first ]$, its last line would be read as code.
+[[run]]
+command = ["check", "main.med"]
+codes = []
+
+[[run]]
+command = ["fmt", "--check", "main.med"]
+codes = []

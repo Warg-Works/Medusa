@@ -1,0 +1,11 @@
+record A:
+    id:u32
+
+record B:
+    id :u32
+
+record C:
+    id: u32
+
+record D:
+    id : u32

@@ -1,0 +1,4 @@
+fn main():
+    values = [10, 20, 30]
+    whole = values[0 to+].copy()
+    print(len(whole))

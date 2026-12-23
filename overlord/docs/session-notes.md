@@ -125,3 +125,12 @@ What the next session needs and no other record says. Keep it under a page: dele
 
 - Rechecked M1 after the reviewed specification update: `3f9b49b98c07` passed the compiler suite, ordinary-build fault check, headless startup, and style-board checks. With module approval set to auto, signed off as `v0.1.0-1`; M1 stays listed for user review.
 - Latest instruction: merge the signed-off module into `dev` under the auto policy. At a milestone's last module, also do its tidy-up before handing over; any merge into `main` still requires explicit approval for that merge. Pause after M1's merge before any M2 work so the user can update Overlord to v0.14.2.
+
+## M2, planned, tests written
+
+- The plan is in `M2.md` and the roadmap: 5 features, 17 tasks, full path, no UI step (only messages on the command line). Decided on auto: D-29 (own flat lossless tree), D-30 (formatter prints from the tree), D-31 (one layout, new clause 1.N3, answers Q-2). The grammar, 1.1, 1.2.3, 1.11, 1.12, 11.2 and the formats were made exact where they were open. The specification changed after its second reader read it, and `work.py spec` suggests to let them read larger changes again. That was not done.
+- All 17 test files exist, with the cases in `cases/`. Recorded as red: M2.1.1 (`44f11815dd5e`) and M2.1.2 (`deec4e5bb712`). The other 15 have no recorded red yet, from M2.2.1 on.
+- Command for a red: `python3 overlord/tooling/work.py check --kind=behavior --id=M2.2.1 --command=python3 --command=tools/dev.py --command=test --command=-- --command=rust --command=syntax --command=characters --file=tools/dev.py --file=Cargo.toml --file=Cargo.lock --file=crates/syntax/tests/characters.rs --file=crates/syntax/tests/support`. The formatter tests also use `crates/syntax/tests/formatting`, M2.5.1 is `rust conformance runner`, and M2.5.2 is `python3 tools/cases_test.py`.
+- The tests of `syntax` fail for now because the package is not in the workspace. `crates/syntax` and `crates/conformance` have only a `Cargo.toml` and tests. The builder adds both to `Cargo.toml` and `Cargo.lock`.
+- Every Rust test of M2 passed against a throwaway implementation in `/tmp/opencode/m2` (may be gone, and is no model for the code), and so did the five SYN cases through its runner. Not tried: `tools/cases_test.py`, and the cases ABI01, ABI02 and CLI16 through `test = "cli::..."`, because `tools/dev.py cases` does not exist yet.
+- Nothing of M2 was pushed. `dev` on this computer is one commit ahead of `origin/dev` (`e5da588`).
