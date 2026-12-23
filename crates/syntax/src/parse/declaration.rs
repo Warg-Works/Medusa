@@ -146,22 +146,7 @@ impl Parser<'_> {
             let main = self.text() == "main";
             self.checked_name(true);
             self.generics();
-            if main && self.peek(1) == "target" && self.peek(2) == "=" {
-                let mark = self.mark();
-                if let Some((outer, pair)) = self.open_group("(") {
-                    self.bump();
-                    self.bump();
-                    if matches!(self.text(), "cpu" | "gpu" | "hybrid") {
-                        self.bump();
-                    } else {
-                        self.expected("a target policy");
-                    }
-                    self.close_group(")", outer, pair);
-                }
-                self.finish(mark, NodeKind::Parameters);
-            } else {
-                self.parameters();
-            }
+            self.parameters(main);
             if self.eat("->") {
                 self.type_expr();
             }
@@ -286,7 +271,7 @@ impl Parser<'_> {
     pub(super) fn variant(&mut self) -> NodeKind {
         self.name();
         if self.text() == "(" {
-            self.parameters();
+            self.parameters(false);
         } else if self.eat("=") {
             self.expression(0);
         }
@@ -315,7 +300,9 @@ impl Parser<'_> {
 
     fn generics(&mut self) {
         if self.text() == "[" {
-            self.signature_list("[", "]", NodeKind::Generics, Self::generic);
+            self.signature_group("[", "]", NodeKind::Generics, |parser| {
+                parser.signature_items("]", Self::generic);
+            });
         }
     }
 
@@ -334,22 +321,44 @@ impl Parser<'_> {
         self.finish(mark, NodeKind::Generic);
     }
 
-    fn parameters(&mut self) {
-        self.signature_list("(", ")", NodeKind::Parameters, Self::parameter);
+    fn parameters(&mut self, main: bool) {
+        self.signature_group("(", ")", NodeKind::Parameters, |parser| {
+            if main && parser.text() == "target" && parser.peek(1) == "=" {
+                parser.bump();
+                parser.bump();
+                if matches!(parser.text(), "cpu" | "gpu" | "hybrid") {
+                    parser.bump();
+                } else {
+                    parser.expected("a target policy");
+                }
+            } else {
+                parser.signature_items(")", Self::parameter);
+            }
+        });
     }
 
-    fn signature_list(&mut self, open: &str, close: &str, kind: NodeKind, item: fn(&mut Self)) {
+    fn signature_group(
+        &mut self,
+        open: &str,
+        close: &str,
+        kind: NodeKind,
+        contents: impl FnOnce(&mut Self),
+    ) {
         let mark = self.mark();
         if let Some((outer, pair)) = self.open_group(open) {
-            while !self.failed && !self.eol() && self.text() != close {
-                item(self);
-                if !self.eat(",") {
-                    break;
-                }
-            }
+            contents(self);
             self.close_group(close, outer, pair);
         }
         self.finish(mark, kind);
+    }
+
+    fn signature_items(&mut self, close: &str, item: fn(&mut Self)) {
+        while !self.failed && !self.eol() && self.text() != close {
+            item(self);
+            if !self.eat(",") {
+                break;
+            }
+        }
     }
 
     fn parameter(&mut self) {

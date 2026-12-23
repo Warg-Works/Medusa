@@ -177,6 +177,7 @@ classDiagram
 
 ## Tests and examples
 
+- `tests/binders.rs`: `read`, `write`, `owned` and `copy` are names where nothing follows that they describe (Appendix A). @spec FR-1
 - `tests/breaking.rs`: A line that is longer than 100 columns is broken in its brackets (D-31). @spec FR-1
 - `tests/characters.rs`: Every byte of a file is kept, and what is no Medusa text is named at its place. @spec FR-1, NFR-2
 - `tests/codes.rs`: The list of codes shows for each code of the front end the message that a user really gets. @spec NFR-2
@@ -185,6 +186,7 @@ classDiagram
 - `tests/expressions.rs`: Every operator binds as the table of 1.9 says, and every form of an expression has its node. @spec FR-1
 - `tests/layout.rs`: `medusa fmt` prints one layout: spaces, indentation and empty lines (D-31). @spec FR-1
 - `tests/lines.rs`: Lines, blocks, brackets, comments and documentation divide a file as 1.1 and 1.12 say. @spec FR-1, NFR-2
+- `tests/policy.rs`: The target policy of `main` is read the same on one line and on several (1.1, Appendix A). @spec FR-1
 - `tests/recovery.rs`: One mistake gives one message, and everything around it is still read (D-16). @spec FR-1, NFR-2
 - `tests/statements.rs`: Every statement and every pattern of the grammar has its node. @spec FR-1
 - `tests/strings.rs`: Strings, their escapes and the fields of an interpolated string. @spec FR-1, NFR-2

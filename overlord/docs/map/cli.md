@@ -42,5 +42,6 @@ flowchart LR
 - `tests/fmt.rs`: `medusa fmt FILE` writes the one layout, and `fmt --check` only reports what differs. @spec FR-1, NFR-2
 - `tests/overlap.rs`: Each `medusa run` starts its own build, also while others build in the same folder. @spec FR-35
 - `tests/refusals.rs`: A wrong command line and a missing part of the installation are named. @spec FR-35, NFR-2
+- `tests/round_trip.rs`: What `medusa fmt` writes is a file that `medusa check` accepts, also where a bracket takes no last comma. @spec FR-1
 - `tests/run.rs`: `medusa run` passes on the exit status and reports a signal. @spec FR-35, NFR-2
 - `tests/startup.rs`: Smoke tests for the headless CLI and its exit status.

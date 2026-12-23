@@ -35,8 +35,8 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 - Current step and substep: 3.4
 - Step file: overlord/3_development_loop/4_build_task/skills.md
 - Status: Active
-- Last confirmed decision: Check 4f969e7cea47 failed for M2.7.3.
-- Next action: Write least code to make M2.7.1 pass, then run check, then gate it.
+- Last confirmed decision: Gated M2.7.1.
+- Next action: Write least code to make M2.7.2 pass, then run check, then gate it.
 - Skipped steps or substeps:
 
 ### Step Checklist

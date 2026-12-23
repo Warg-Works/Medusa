@@ -85,7 +85,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
 - [x] M2.6 F Fix: Expected test failures do not swamp the host crash reporter | gate: 40cc9806f9d1
   - [x] M2.6.1 T Container and native test children inherit a one-byte core limit | test: tools/core_limit_test.py | red: e3d061877f00 | green: 6d1e04c096f8
 - [ ] M2.7 F Fix: What the first hunt found in check and fmt
-  - [ ] M2.7.1 T The target policy of main is read the same on one line and on several | test: crates/syntax/tests/policy.rs
+  - [x] M2.7.1 T The target policy of main is read the same on one line and on several | test: crates/syntax/tests/policy.rs | red: 49fbf842c42b | green: c99b51bfed8e
   - [ ] M2.7.2 T Access words and copy are names where nothing follows that they describe | test: crates/syntax/tests/binders.rs
   - [ ] M2.7.3 T check accepts what fmt writes, also where a bracket takes no last comma | test: crates/cli/tests/round_trip.rs
 
