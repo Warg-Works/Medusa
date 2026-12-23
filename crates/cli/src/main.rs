@@ -1,7 +1,9 @@
 //! The Medusa CLI entry point for the driver and its isolated compiler child.
 
 use std::ffi::{OsStr, OsString};
-use std::process::ExitCode;
+use std::os::unix::process::ExitStatusExt as _;
+use std::path::Path;
+use std::process::{Command, ExitCode};
 use std::{env, io};
 
 use backend::Failure;
@@ -23,8 +25,8 @@ fn main() -> ExitCode {
         };
     }
     let json = args.iter().any(|arg| arg == "--json");
-    match build(&args) {
-        Ok(()) => finish(json, 0, None),
+    match dispatch(&args) {
+        Ok(exit) => finish(json, exit, None),
         Err(Failure { diagnostic, exit }) => finish(json, exit, Some(diagnostic)),
     }
 }
@@ -97,19 +99,33 @@ fn no_executable(error: io::Error) -> Failure {
     }
 }
 
-fn build(args: &[OsString]) -> Result<(), Failure> {
+fn dispatch(args: &[OsString]) -> Result<u8, Failure> {
     let (command, options) = args
         .split_first()
-        .ok_or_else(|| usage("Use medusa build --thin INDEX or medusa --version"))?;
-    if command != "build" {
-        return Err(argument(
-            options
-                .first()
-                .filter(|_| command == "--version")
-                .unwrap_or(command),
-        ));
-    }
+        .ok_or_else(|| usage("Use medusa build --thin INDEX, run --thin INDEX, or --version"))?;
+    let run = match command.to_str() {
+        Some("build") => false,
+        Some("run") => true,
+        Some("--version") => return Err(argument(options.first().unwrap_or(command))),
+        _ => return Err(argument(command)),
+    };
     let (index, profile) = parse_options(options)?;
     let exe = env::current_exe().map_err(no_executable)?;
-    backend::build(&exe, &thin(index, profile), profile).map(|_| ())
+    let program = backend::build(&exe, &thin(index, profile), profile)?;
+    if run { run_program(&program) } else { Ok(0) }
+}
+
+fn run_program(program: &Path) -> Result<u8, Failure> {
+    let status = Command::new(program).status().map_err(|error| Failure {
+        diagnostic: Diagnostic::error("M8003", format!("Cannot execute {}", program.display()))
+            .with_cause(error.to_string()),
+        exit: 2,
+    })?;
+    if let Some(signal) = status.signal() {
+        return Err(Failure {
+            diagnostic: Diagnostic::error("M8001", format!("Program ended with {status}")),
+            exit: (128 + signal) as u8,
+        });
+    }
+    Ok(status.code().unwrap_or(1) as u8)
 }
