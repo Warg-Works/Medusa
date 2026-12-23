@@ -91,6 +91,10 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
 - [x] M2.8 F Fix: What the second hunt found in check and fmt | gate: 36d29c0c188a
   - [x] M2.8.1 T An index can call write, and a type in parentheses stays readable | test: crates/syntax/tests/write_call.rs | red: ed0c29790680 | green: 9a31e2be0c01
 - [ ] M2.9 F Fix: What the review found in fmt
+  - [ ] M2.9.1 T A comma from the formatter does not choose another bracket | test: crates/syntax/tests/ties.rs
+  - [ ] M2.9.2 T Only the empty line at the start of a block or before a branch goes | test: crates/syntax/tests/gaps.rs
+  - [ ] M2.9.3 T Formatting neither attaches nor detaches documentation | test: crates/syntax/tests/detached.rs
+  - [ ] M2.9.4 T A pattern in parentheses is a group and gets no comma | test: crates/syntax/tests/pattern_group.rs
 
 ### [ ] M3 Names and types | depends: M2 | covers: FR-3, FR-4, FR-54, NFR-2
 
@@ -299,8 +303,6 @@ Build on Windows as on Linux, and everything in the specification is done and ch
 - (M2) `crates/syntax/src/parse/statement.rs`, statement — an expression statement that begins with a variable `on` before an operator that is a word, such as `on is b`, is read as an `on` block and rejected. `(on is b)` works.
 - (M2) `crates/syntax/src/parse/expression.rs:380–407` — `check --json` accepts `a[write(k=dyn T)]` and `a[write(dyn T, 0)]` without a diagnostic, though neither argument list can be a single unnamed type. A bare generic default, `alias A[T=write(dyn Trait)] = T`, is also accepted; the previous parser refused it at `dyn`.
 - (M2) `crates/syntax/src/parse/expression.rs:181` — Removing the first-postfix guard in scratch left all seven existing `write_call` tests green. Require M1012 at `dyn` in `X = a[write(b)(dyn T)]` and `X = a[write.b(dyn T)]`. The unmodified CLI rejects them with JSON spans `1:16–1:19` and `1:15–1:18`, respectively; both were accepted by the mutated parser.
-- (M2) `crates/syntax/tests/layout.rs:15–20,285–309` — the sample and mixture tests ignore commas and compare tokens, not trees; compare the outline before and after `fmt`, and the commas of tuples of one. Best done together with the review's repairs.
-- (M2) `crates/syntax/src/format.rs:340–345` — `# Copyright 2026`, empty line, `fn main():` loses the empty line, so the header of a file sticks to its first function. Before `import a` it stays.
 - (M2) `crates/syntax/src/format/wrap.rs:401` — `alias A = G[write(dyn T  # c` with `)]` on the next line gets a comma after `dyn T`, though a parenthesized type takes none in Appendix A. Belongs with M23.
 - (M2) `crates/syntax/src/parse/expression.rs:514–518` — a function can be named `to`, but `from a import to`, `use Tensor.to` and `rename Tensor.to as move_to` give M1017.
 - (M2) `crates/syntax/src/parse/expression.rs:135` — `x: extern = ...` in a function is rejected at `=` with “Expected an ABI string”, though `extern` can name a type. Another place than `type A: extern`.
@@ -312,3 +314,5 @@ Build on Windows as on Linux, and everything in the specification is done and ch
 - (M2) `crates/cli/src/main.rs:108` — `medusa` without arguments names `build`, `run` and `--version`, but not `check` or `fmt`.
 - (M2) `crates/cli/src/source_file/replace.rs:25,36` — `fmt` rewrites a file with mode 0444 and exits 0, and a second hard link keeps the old text. Decide both and document them.
 - (M2) `crates/syntax/src/format.rs` — spaces at the end of a `#` comment stay, and `fmt --check` accepts them. 1.N3 does not say which is right.
+- (M2) `crates/syntax/src/format/wrap.rs`, `paint` — the part of a line before a bracket that breaks is measured without this bracket, so a line can have 101 columns although an earlier bracket in it could break. Test a first part of exactly 100 columns.
+- (M2) `crates/syntax/src/format.rs`, end of a declaration — a comment at the end of the file or detached documentation directly behind a block gets no empty line before it, though 1.N3 asks for one after each declaration with a block.

@@ -944,3 +944,4 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2026-12-23 | Appendix A and 1.N3 say that a space before the bracket does not decide whether `shared` and `weak` begin a type. Their place does. | The dispute about the test of M2.3.1 |
 | 2026-12-23 | Appendix A says when an access word or `copy` is a name. 1.N3 adds the target policy and the index after `on` to the brackets without a last comma. The grammar is unchanged. | The first bug hunt in M2 |
 | 2026-12-23 | Appendix A says that `write (` in an index has the tree of a call, and that name resolution finds the access before a type in parentheses. The grammar is unchanged. | The second bug hunt in M2 |
+| 2026-12-23 | 1.N3 says which of several equally long brackets breaks, and which empty lines around comments and documentation stay. Appendix A says that `(p)` in a pattern is a group. The grammar is unchanged. | The review of M2 |

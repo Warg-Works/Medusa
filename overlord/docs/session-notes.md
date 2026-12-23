@@ -310,3 +310,12 @@ What the next session needs and no other record says. Keep it under a page: dele
 
 - Formatter tests that leave out commas or compare words pass when a comma or an empty line changes the meaning. Compare the outline and the diagnostics before and after `fmt`.
 - Tests of formatting twice had no ties: several equally wide brackets with different numbers of tokens, and several groups of comments at the start of a block or before `else`.
+
+## M2.9, repairs of the review planned, tests written
+
+- Four tasks, one for each defect of the review: M2.9.1 `ties.rs` (`e207263a66b3`), M2.9.2 `gaps.rs` (`6344b26759ec`), M2.9.3 `detached.rs` (`6f2e2df4ec98`), M2.9.4 `pattern_group.rs` (`d942701b25f5`). Each red fails for its defect. No product code changed.
+- `formatted` in `tests/formatting/mod.rs` now also compares the outline and the warnings before and after `fmt`. The older tests of the formatter pass with it on the unchanged code. This closes the Backlog row about comparing trees.
+- Decided on auto, in 1.N3: of equally long brackets the middle one by count breaks, of an even number the first behind the middle. An empty line between a comment and what follows it stays, also between the head of a file and its first function, so that Backlog row is closed too. In Appendix A: `(p)` with one unnamed pattern is a group, `(x=p)` a tuple.
+- A small fix in a scratch copy, since removed, passed all tests of `syntax`, 60,000 random files and 40,000 random patterns: choose from the list of the widest brackets by its middle index; in `print` keep the first comment since the last code row (start of a block), the first one of the same depth (branch, behind a block) and the first one that touches the declaration apart; let a documentation token of a suite carry the start of the block; finish a pattern group as `Paren`.
+- Two new Backlog rows: a line of 101 columns before a bracket that breaks, and no empty line between a block and a comment at the end of the file or detached documentation.
+- Open for M2 after M2.9: what `resume` says about a hunt, documentation, a fresh `tools/check.py` module check, and the review of the fixes. `work.py spec` still suggests a second reader. M23 is untouched. Nothing was pushed.
