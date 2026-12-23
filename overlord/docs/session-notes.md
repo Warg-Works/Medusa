@@ -334,3 +334,9 @@ What the next session needs and no other record says. Keep it under a page: dele
 - One task, M2.10.1, `crates/cli/tests/extension.rs`, red `ee8c6dc9ab93`: all five tests fail for the old extension. No product code changed, no file renamed yet. Build it after M2.9, because it changes `crates/syntax/tests/support`, which the reds of M2.9 cover. The steps and the final `git grep` stand in `M2.md`.
 - A trial in a scratch copy, since removed, did only the renames, the replacement and the `"med"` in `is_source_path`. Without the four unbuilt tests of M2.9 it passed lint, `tools/dev.py test` with eight cases, `tools/cases_test.py` and `tools/startup_test.py`.
 - The README changes with the build, because until then `medusa` still reads `.med`. The documentation step of M2 follows. Nothing was pushed.
+
+## README, what the user wants
+
+- The user's words: "readmes are for humans; agents tend to write very verbose and pointless readmes that overexplain things that don't need to be explained; they should write what needs to be told to the user and that's it. Does a user need to know medusa was developed on fedora? No. Readmes should be for humans to understand the project; helpful and useful but also straightforward and concise." It holds for every README from now on.
+- They agreed that the long README is rewritten in M2's documentation step, after M2.9 and M2.10. What goes in, what goes out and where the rest goes stands in `M2.md` under "Documentation of M2". The Backlog row of M1 about the README is part of that and gone.
+- `cargo install --locked --path crates/cli` gives `medusa` by its name, so no change to `tools/dev.py` was planned for it.

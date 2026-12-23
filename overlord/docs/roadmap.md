@@ -281,7 +281,6 @@ Build on Windows as on Linux, and everything in the specification is done and ch
 - (M1) `crates/backend/src/driver.rs:128`, `crates/cli/src/main.rs:22` — the child's standard error and its own error are dropped, so M9001 cannot show LLVM's last message or a pipe error. Section 10 of the specification wants what a report needs.
 - (M1) `crates/cli/tests/abi01.rs:10` — does not prove that M6001 names both ABI versions: `1` also matches `IR 1`. Compare the whole phrases.
 - (M1) `crates/report/codes.toml` — the examples of M6002, M8001, M8002, M8003 and M9001 are worded differently from the real messages. Correct them before M21 shows the list, best with a test.
-- (M1) `README.md:5,43` — against the README rule it gives a reason ("to prove the path ...") and says what the program shows itself ("It prints nothing when it succeeds").
 - (M2) `crates/syntax/src/format.rs:108` — `RESULT = left @ right` formats as `RESULT = left @right`; assert normal binary space on both sides of `@`.
 - (M2) `crates/syntax/src/format/wrap.rs:212` — a standalone `#[ first ]#` inside a short list becomes inline; assert it stays on its own line before the next element.
 - (M2) `crates/syntax/src/lex.rs:349` — a bare CR in the format specifier of `$"{value:\r>5}"` is accepted despite §1.1.
