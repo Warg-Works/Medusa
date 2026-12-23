@@ -1,0 +1,5 @@
+# The Rust version shared by workstations and the Fedora development container.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

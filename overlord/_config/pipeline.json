@@ -1,3 +1,37 @@
 {
-  "steps": []
+  "steps": [
+    {
+      "name": "Rust format and lint",
+      "command": ["python3", "tools/dev.py", "lint"],
+      "inputs": ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates", "tools/dev.py", "tools/Containerfile"],
+      "when": "module"
+    },
+    {
+      "name": "Native and Rust build",
+      "command": ["python3", "tools/dev.py", "build"],
+      "inputs": ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates", "native", "tools/dev.py", "tools/Containerfile"],
+      "when": "module"
+    },
+    {
+      "name": "Native and Rust tests",
+      "command": ["python3", "tools/dev.py", "test"],
+      "inputs": ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates", "native", "tools/dev.py", "tools/Containerfile"]
+    },
+    {
+      "name": "Headless startup",
+      "command": ["python3", "tools/startup_test.py"],
+      "inputs": ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates", "native", "tools/dev.py", "tools/startup_test.py", "tools/Containerfile"]
+    },
+    {
+      "name": "Style board accessibility",
+      "command": ["python3", "tools/dev.py", "accessibility"],
+      "inputs": ["tools/dev.py", "tools/accessibility", "docs/style-guide.html", "docs/style-guide.tokens.json", "assets"]
+    },
+    {
+      "name": "JavaScript test dependency audit",
+      "command": ["python3", "tools/dev.py", "audit"],
+      "inputs": ["tools/dev.py", "tools/accessibility/package.json", "tools/accessibility/package-lock.json"],
+      "when": "module"
+    }
+  ]
 }

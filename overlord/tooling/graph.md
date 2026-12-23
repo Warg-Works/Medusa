@@ -40,12 +40,12 @@ From what the user sees down to the shared basics. A component uses only its own
 <!-- Group the components in this order, with their exact names. Mark approved designs without code as planned. -->
 
 - **Around the toolchain**: site (planned), vscode (planned)
-- **Tools**: conformance (planned), cli (planned), lsp (planned)
+- **Tools**: conformance (planned), cli (setup), lsp (planned)
 - **Build**: backend (planned), plan (planned)
 - **Properties**: prove (planned), eval (planned)
 - **Front end**: check (planned), syntax (planned)
 - **Reports**: report (planned)
-- **Native code**: native (planned), runtime (planned)
+- **Native code**: native (SDK smoke test), runtime (planned)
 
 ## Allowed exceptions
 
@@ -67,11 +67,11 @@ What the component map does not show.
 | eval | Evaluator over the flow IR, reference for the differential tests | `crates/eval` | Planned |
 | prove | Checks one requested property | `crates/prove` | Planned |
 | plan | Specialization, plans, guards, writes the MLIR text | `crates/plan` | Planned |
-| native | C++ library with MLIR and LLVM behind the C ABI | `native` | Planned |
+| native | C++ library with MLIR and LLVM behind the C ABI | `native` | SDK smoke test only; lowering planned |
 | backend | Calls the native library in a child process, compares with the plan, links | `crates/backend` | Planned |
 | runtime | Tasks, memory, device queue and drivers, linked into programs | `crates/runtime` | Planned |
 | lsp | Language server | `crates/lsp` | Planned |
-| cli | The program `medusa` | `crates/cli` | Planned |
+| cli | The program `medusa` | `crates/cli` | Headless version command only |
 | conformance | Runs the cases, keeps the evidence | `crates/conformance` | Planned |
 | vscode | The VS Code extension, starts `medusa lsp` | `editors/vscode` | Planned |
 | site | The documentation website | `site` | Planned |
@@ -79,7 +79,7 @@ What the component map does not show.
 | Cases | Acceptance cases as files | `cases` | Planned |
 | Grammar | Coloring rules for extension and website | `grammar` | Planned |
 | Packaging | Archive and sysroot | `packaging` | Planned |
-| Development commands | `tools/dev.py`, sets the output folder of D-12 | `tools` | Planned |
+| Development commands | `tools/dev.py` builds and checks in the output folder of D-12 | `tools` | Setup |
 | NVIDIA driver | External, `libcuda.so.1`, loaded by the runtime | – | External |
 | LLVM and MLIR 23.1, lld | External, from Fedora 45 | – | External |
 

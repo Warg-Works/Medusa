@@ -1,0 +1,20 @@
+# Fedora toolchain for local development without installing system packages on the host.
+FROM registry.fedoraproject.org/fedora:45
+
+RUN dnf -y install clang cmake compiler-rt gcc-c++ lld llvm-devel mlir-devel \
+        ninja-build python3 rustup \
+    && dnf clean all
+
+# Fedora's LLVM CMake exports also refer to these development packages.
+RUN dnf -y install libffi-devel libxml2-devel zlib-ng-compat-devel \
+    && dnf clean all
+
+ENV RUSTUP_HOME=/opt/medusa/rustup \
+    CARGO_HOME=/opt/medusa/cargo
+ENV PATH=/opt/medusa/cargo/bin:$PATH
+
+COPY rust-toolchain.toml /opt/medusa/rust-toolchain.toml
+WORKDIR /opt/medusa
+RUN rustup-init -y --no-modify-path --default-toolchain none \
+    && rustup toolchain install --no-self-update \
+    && rustc --version

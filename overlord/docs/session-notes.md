@@ -31,3 +31,9 @@ What the next session needs and no other record says. Keep it under a page: dele
 - So `dev` was made from `main` before the setup, and holds the design. Setup and modules are committed there. Nothing was pushed, and a push was not agreed to.
 - Who runs which section was already asked and answered (assignments.md): do not ask again in 2.7.
 - Name each Cargo package like its folder (`report`, `syntax`, ...): the layers in graph.md and `<crate>::<name>` in the case files use these names.
+
+## Setup, 2.7
+
+- `opencode` is the current harness. Setup uses Rust 1.100.0 and the Fedora 45 SDK. Chose the rootless Fedora Podman image because host packages require credentials and the image can use the same SDK without a host install. `tools/dev.py` falls back to the local image when host build executables are missing. Podman mounts the NTFS checkout read-only; artifacts live in the Linux cache of D-12. No push or change to `main`.
+- The automatic WCAG test currently covers the style board in four theme/width states. Wire it to the running site and editor when those modules land; the board is not release evidence.
+- Fedora's MLIR 23.1.8 uses shared LLVM. Link the `MLIR` and `LLVM` CMake targets consistently; mixing in `LLVMCore` registered some command-line options twice and aborted the native test. Setup exercises both SDK libraries independently of Rust. M1 still owns the Rust/C++ boundary and lowering.
