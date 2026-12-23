@@ -270,3 +270,9 @@ What the next session needs and no other record says. Keep it under a page: dele
 - A small fix in a scratch copy, since removed, passed the new test and all other tests of `syntax`: drop the `(` from the condition for the access in `item`, and give the parentheses directly after such a `write` a mode of their own that accepts types.
 - `tools/dev.py lint` failed on a line wrap in `declarations.rs`. It is corrected, no assertion changed, and lint with Clippy passes for the whole workspace. Run lint before each gate: a wrong format stops it before Clippy.
 - The Backlog row about `write fn` in an index is gone, because `write_call.rs` asserts it. Documentation, the third hunt, the module check and the review of M2 are open. Nothing was pushed.
+
+## M2.8, repair built and gated
+
+- M2.8.1 (`9a31e2be0c01`) keeps `write (` in an index a call, independent of trivia. Only the first argument list on bare `write` in index mode gets the type-aware argument grammar; subsequent and ordinary calls retain value arguments. `write T` and `write fn(...)` retain their earlier parsing. Formatting already prints the resulting call with no space before `(`.
+- `tools/dev.py lint` passed and the feature check (`36d29c0c188a`) passed every syntax and CLI integration test target through the protected launcher. No regression test changed in the build. This is the M2.8 feature receipt, not the module check.
+- Next is the independent third M2 hunt for the change since the second hunt. Documentation, a fresh `tools/check.py` module check and review follow. Nothing was pushed or merged.

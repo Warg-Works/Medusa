@@ -88,7 +88,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.7.1 T The target policy of main is read the same on one line and on several | test: crates/syntax/tests/policy.rs | red: 49fbf842c42b | green: c99b51bfed8e
   - [x] M2.7.2 T Access words and copy are names where nothing follows that they describe | test: crates/syntax/tests/binders.rs | red: 0c33f8b03902 | green: 9debb3df806a
   - [x] M2.7.3 T check accepts what fmt writes, also where a bracket takes no last comma | test: crates/cli/tests/round_trip.rs | red: 4f969e7cea47 | green: 0fd85a79d4d4
-- [ ] M2.8 F Fix: What the second hunt found in check and fmt
+- [x] M2.8 F Fix: What the second hunt found in check and fmt | gate: 36d29c0c188a
   - [x] M2.8.1 T An index can call write, and a type in parentheses stays readable | test: crates/syntax/tests/write_call.rs | red: ed0c29790680 | green: 9a31e2be0c01
 
 ### [ ] M3 Names and types | depends: M2 | covers: FR-3, FR-4, FR-54, NFR-2
