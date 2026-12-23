@@ -26,7 +26,7 @@ Also written by tools: planned: <date> | was: <its number before v0.7.1>
 
 ## Milestone A CPU programs and NVIDIA compute
 
-### [ ] M1 A thin program through the whole compiler | depends: none | covers: FR-35, NFR-2 | deviates: D-26, D-27 | ui: none | path: full | hunts: 1 | failed hunts: 1 | hunted: failed 15 a0d22203c998 884422835dba
+### [ ] M1 A thin program through the whole compiler | depends: none | covers: FR-35, NFR-2 | deviates: D-26, D-27 | ui: none | path: full | hunts: 2 | failed hunts: 1 | hunted: 2026-12-23 f02a7da0ba43 a87eb237a3d1
 
 A fixed small program with one bounds check goes from Rust as MLIR text through C++, LLVM and the linker, and runs. Wrong versions, a dropped check and a crash of LLVM are caught. First, because it is the largest risk. It brings a small `build` and `run` for both profiles, which M9 completes. Its cases are Rust tests until M2 has the runner.
 
@@ -226,3 +226,9 @@ Build on Windows as on Linux, and everything in the specification is done and ch
 - (M1) `native/lib/evidence.cpp:118–119` — assert the exact signature for a variadic entry with a fixed argument; the fixed fixture uses no variadic entries.
 - (M1) `crates/runtime/src/lib.rs:60–81` — assert that a one-byte write succeeds and emits exactly the byte; the existing runtime cases use empty or longer writes.
 - (M1) `crates/report/src/lib.rs:54–60` — assert that a CRLF-terminated diagnostic has no trailing line break in text; the existing terminal line-break test uses LF in a cause.
+- (M1) `crates/backend/src/driver.rs:279` — a linker producing an execute-only ELF now yields M8003 in `build` and `run`, before replacing the previous output. Confirmed in both profiles against the prior and current CLI using a fixture that removes read permission. The bundled linker and ordinary restrictive umask still work.
+- (M1) `crates/cli/tests/overlap.rs:53–58` — make the publisher stop during unwinding. Confirmed with a test-only spawn failure: the test panicked as expected but its publisher kept the scope open until the probe timed out.
+- (M1) `crates/cli/src/main.rs:118–119` — Linux reports the descriptor number as the process name for `run`; direct launch reports `thin`. Confirmed in both profiles. `argv[0]` and diagnostics still use the published path.
+- (M1) `crates/backend/src/driver.rs:287` — add a regression for a directory occupying the destination: require M8003, preservation of the directory and contents, and no staging left behind after `build` or `run`. This extends the diagnostic case from the first hunt; the mutation that ignored the rename result survived.
+- (M1) `crates/cli/src/main.rs:119` — test with a stand-in ELF that checks its `argv[0]` against the published path. Omitting the argument survived mutation testing.
+- (M1) `crates/cli/src/main.rs:121–125` — test exec failure on a `noexec` output filesystem and require the published path in text and JSON. Omitting the path survived mutation testing.

@@ -35,8 +35,8 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 - Current step and substep: 3.6
 - Step file: overlord/3_development_loop/6_validate_module/skills.md
 - Status: Active
-- Last confirmed decision: Gated M1.5.
-- Next action: Hunt for bugs in module M1: run work.py hunt --id M1 and give what it returns to the agent that hunts.
+- Last confirmed decision: Bug hunt in M1: passed.
+- Next action: Document module M1: follow 6_validate_module/document, then run work.py document --id M1 with each --file.
 - Skipped steps or substeps:
 
 ### Step Checklist
