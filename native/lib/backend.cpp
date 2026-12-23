@@ -1,9 +1,10 @@
-// Checks the C ABI version prefix before touching a compilation request.
-#include "medusa_backend.h"
+// Exposes the native compiler through the versioned C ABI.
+#include "compiler.h"
 
 #include "llvm/Config/llvm-config.h"
 
 #include <cstring>
+#include <memory>
 
 namespace {
 
@@ -13,6 +14,10 @@ uint32_t read_prefix(const void *address, size_t offset) {
   std::memcpy(&value, static_cast<const unsigned char *>(address) + offset,
               sizeof(value));
   return value;
+}
+
+md_view view(const std::string &bytes) {
+  return {reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()};
 }
 
 } // namespace
@@ -33,7 +38,7 @@ md_status md_query(md_info *info) {
   return MD_OK;
 }
 
-md_status md_compile(const md_request *request, md_output **) {
+md_status md_compile(const md_request *request, md_output **output) {
   if (!request)
     return MD_INTERNAL;
   if (read_prefix(request, offsetof(md_request, struct_size)) < sizeof(md_request))
@@ -42,5 +47,29 @@ md_status md_compile(const md_request *request, md_output **) {
       read_prefix(request, offsetof(md_request, ir_version)) != MD_IR_VERSION)
     return MD_VERSION;
 
-  return MD_INTERNAL;
+  if (!output)
+    return MD_INTERNAL;
+  *output = nullptr;
+  try {
+    auto result = std::make_unique<md_output>();
+    const auto status = medusa::compile(*request, *result);
+    *output = result.release();
+    return status;
+  } catch (...) {
+    return MD_INTERNAL;
+  }
 }
+
+md_view md_output_artifact(const md_output *output) {
+  return output ? view(output->artifact) : md_view{};
+}
+
+md_view md_output_metadata(const md_output *output) {
+  return output ? view(output->metadata) : md_view{};
+}
+
+md_view md_output_diagnostics(const md_output *output) {
+  return output ? view(output->diagnostics) : md_view{};
+}
+
+void md_output_release(md_output *output) { delete output; }

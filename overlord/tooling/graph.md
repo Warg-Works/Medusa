@@ -67,7 +67,7 @@ What the component map does not show.
 | eval | Evaluator over the flow IR, reference for the differential tests | `crates/eval` | Planned |
 | prove | Checks one requested property | `crates/prove` | Planned |
 | plan | Specialization, plans, guards, writes the MLIR text | `crates/plan` | Planned |
-| MedusaNative | C++ library with MLIR and LLVM behind the C ABI | `native` | SDK smoke test and C ABI version checks; lowering planned |
+| MedusaNative | C++ library with MLIR and LLVM behind the C ABI | `native` | C ABI and Linux object emission; contract checks in progress |
 | backend | Calls the native library in a child process, compares with the plan, links | `crates/backend` | Planned |
 | runtime | Tasks, memory, device queue and drivers, linked into programs | `crates/runtime` | Planned |
 | lsp | Language server | `crates/lsp` | Planned |
@@ -123,6 +123,8 @@ flowchart TB
         n_MedusaNative["MedusaNative"]
         n_runtime["runtime"]
     end
+    n_MedusaNative_lib["MedusaNative/lib"]
+    n_MedusaNative_lib --> n_MedusaNative
     n_backend --> n_plan
     n_backend --> n_report
     n_cli --> n_backend
@@ -145,5 +147,6 @@ flowchart TB
 | [report](../docs/map/report.md) | Diagnostics, their codes, and their text and JSON form. | Reports |
 | [MedusaNative](../docs/map/MedusaNative.md) | - | Native code |
 | [runtime](../docs/map/runtime.md) | The runtime that is linked into every compiled program. | Native code |
+| [MedusaNative/lib](../docs/map/MedusaNative-lib.md) | - | - |
 
 <!-- /overlord:map -->

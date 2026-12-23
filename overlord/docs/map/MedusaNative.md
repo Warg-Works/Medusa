@@ -8,7 +8,7 @@ No description yet.
 - **Language:** C++
 - **Layer:** Native code
 - **Uses:** nothing in this project
-- **Used by:** nothing in this project
+- **Used by:** [MedusaNative/lib](MedusaNative-lib.md)
 - **Overview:** [graph.md](../../tooling/graph.md)
 
 ## Files
@@ -17,9 +17,8 @@ In `native`.
 
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
-| `include/medusa_backend.h` | C11 interface to the Medusa native compiler. | md_view, md_output, md_status, md_info, md_request, md_query, md_compile, md_output_artifact, md_output_metadata, md_output_diagnostics, md_output_release, MD_ABI_VERSION, MD_IR_VERSION | - |
-| `lib/backend.cpp` | Checks the C ABI version prefix before touching a compilation request. | read_prefix | include/medusa_backend.h |
 | `sdk_smoke.cpp` | Exercise the installed MLIR and LLVM libraries independently of Rust lowering. | main | - |
+| `include/medusa_backend.h` | C11 interface to the Medusa native compiler. | md_view, md_output, md_status, md_info, md_request, md_query, md_compile, md_output_artifact, md_output_metadata, md_output_diagnostics, md_output_release, MD_ABI_VERSION, MD_IR_VERSION | - |
 
 ## Main types
 
