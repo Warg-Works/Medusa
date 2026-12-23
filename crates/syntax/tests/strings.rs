@@ -13,7 +13,7 @@ fn a_string_is_one_literal() {
         r#""it's""#,
         r#"'say "hi"'"#,
         r#""a # b $[ c ]$""#,
-        r#""\\ \" \' \n \r \t \u{41} \u{10FFFF}""#,
+        r#""\\ \" \' \n \r \t \u{41} \u{0000041} \u{10FFFF}""#,
         r#"r"C:\new""#,
         r"r'\u{zz}'",
         "\"\"\"a\n  \"b\" 'c'\n\"\"\"",
@@ -112,9 +112,10 @@ fn names_an_escape_that_does_not_exist() {
         (r"\u{}", 4),
         (r"\u{110000}", 10),
         (r"\u{D800}", 8),
-        (r"\u{0000041}", 11),
+        (r"\u{100000041}", 13),
         (r"\u41", 2),
-        (r"\u{4g}", 4),
+        (r"\u{4g}", 6),
+        (r"\u{41", 5),
     ] {
         let text = format!("x = \"{escape}\"");
         let expected = format!("M1008 2:10-2:{}", 10 + length);

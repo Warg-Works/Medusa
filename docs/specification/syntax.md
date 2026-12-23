@@ -216,7 +216,7 @@ Built-in types use lowercase, including `str`, `char`, `bytes`, `bool`, `unit`, 
 
 `str` holds immutable UTF-8. Literals may use static storage. Owned strings move. `char` represents one Unicode scalar. `len(text)` counts scalars and `byte_len(text)` counts bytes. Reject integer indexing on `str`. Use `chars`, `bytes_of` or `graphemes`. Byte ranges exposed as text must start and end at scalar boundaries.
 
-Single or double quotes delimit strings. Triple quotes allow newlines. The `r` prefix disables escape processing. Ordinary escapes include backslash, quotes, `\n`, `\r`, `\t` and `\u{...}` for a valid scalar. The `$` prefix enables interpolation. Evaluate fields once from left to right. Double braces escape braces. A field may contain strings with either quote and further fields. The first `:` outside of its brackets and strings begins the format suffix. A line break inside a field needs triple quotes. A format suffix can set alignment, width and precision. Formatting produces owned text unless sent directly to a writer.
+Single or double quotes delimit strings. Triple quotes allow newlines. The `r` prefix disables escape processing. Ordinary escapes include backslash, quotes, `\n`, `\r`, `\t` and `\u{...}` for a valid scalar, with one or more hexadecimal digits. Leading zeros are allowed. The `$` prefix enables interpolation. Evaluate fields once from left to right. Double braces escape braces. A field may contain strings with either quote and further fields. The first `:` outside of its brackets and strings begins the format suffix. A line break inside a field needs triple quotes. A format suffix can set alignment, width and precision. Formatting produces owned text unless sent directly to a writer.
 
 ```medusa
 message = $"Hello, {name}"

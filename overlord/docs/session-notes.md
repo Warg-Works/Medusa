@@ -151,3 +151,9 @@ What the next session needs and no other record says. Keep it under a page: dele
 ## M2.2.2, string test dispute
 
 - Before writing the string implementation, filed a dispute in `overlord/docs/reviews/M2.md`. Section 1.11 gives no digit limit for a valid Unicode scalar escape, but `strings.rs` rejects `\u{0000041}`. The test also marks only four bytes of `\u{4g}`, stopping before `g`, although the module plan says to mark the escape. Let the independent reviewer resolve the contract before any implementation or test changes.
+
+## M2.2.2, dispute decided
+
+- The test was wrong in two rows and is changed (`overlord/docs/reviews/M2.md`): `\u{0000041}` is valid, because 1.11 sets no limit on digits, and `\u{4g}` is marked whole. Section 1.11 and the M1008 row in `M2.md` now say both.
+- New rows: `\u{100000041}` (the value passes 32 bits and must not wrap to U+0041) and `\u{41` without a `}`. No implementation has run against the changed rows yet.
+- The new red is `b7d60966f82f`, a real one: 8 of 10 tests fail on missing strings, no longer on the missing package. No code of M2.2.2 exists. Nothing was pushed.
