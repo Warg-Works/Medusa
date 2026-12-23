@@ -32,11 +32,11 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 
 - Session type: New Project
 - Workflow:
-- Current step and substep: 3.4
-- Step file: overlord/3_development_loop/4_build_task/skills.md
+- Current step and substep: 3.1
+- Step file: overlord/3_development_loop/1_finalize_module_plan/skills.md
 - Status: Active
-- Last confirmed decision: Check d942701b25f5 failed for M2.9.4.
-- Next action: Write least code to make M2.9.1 pass, then run check, then gate it.
+- Last confirmed decision: Deviation of M2: open, D-29, D-30, D-31.
+- Next action: Write the deviation of module M2 as D-32 into section 11 of docs/specification.md (3.1), correct what it changes, then run work.py deviate --id M2 --outcome passed. What was found is in overlord/docs/reviews/M2.md.
 - Skipped steps or substeps:
 
 ### Step Checklist
