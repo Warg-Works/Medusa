@@ -11,7 +11,8 @@ class Module;
 
 namespace medusa {
 
-llvm::json::Object evidence(llvm::Module &module, llvm::StringRef cpu,
-                            const AccessSites &sites);
+llvm::Expected<llvm::json::Object> evidence(llvm::Module &module,
+                                            llvm::StringRef cpu,
+                                            const AccessSites &sites);
 
 } // namespace medusa

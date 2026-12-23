@@ -67,7 +67,7 @@ What the component map does not show.
 | eval | Evaluator over the flow IR, reference for the differential tests | `crates/eval` | Planned |
 | prove | Checks one requested property | `crates/prove` | Planned |
 | plan | Specialization, plans, guards, writes the MLIR text | `crates/plan` | Planned |
-| MedusaNative | C++ library with MLIR and LLVM behind the C ABI | `native` | C ABI and Linux object emission; contract checks in progress |
+| MedusaNative | C++ library with MLIR and LLVM behind the C ABI | `native` | C ABI, Linux object emission and native contract evidence |
 | backend | Calls the native library in a child process, compares with the plan, links | `crates/backend` | Planned |
 | runtime | Tasks, memory, device queue and drivers, linked into programs | `crates/runtime` | Planned |
 | lsp | Language server | `crates/lsp` | Planned |

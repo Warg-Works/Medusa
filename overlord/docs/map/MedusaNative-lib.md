@@ -22,7 +22,7 @@ In `native/lib`.
 | `compiler.h` | Native compilation result storage and request implementation behind the C ABI. | md_output, compile | - |
 | `dialect.cpp` | Lowers Medusa operations and preserves their IDs on LLVM instructions. | verifyContract, verifyMedusaAttributes, matchAccesses, emitTrap, Translation | dialect.h |
 | `dialect.h` | Private dialect interface and access declarations carried across lowering. | AccessSite, AccessSites, lower | - |
-| `evidence.cpp` | Collects the LLVM signatures and surviving guard and access IDs. | idOf, signature | evidence.h |
+| `evidence.cpp` | Collects the LLVM signatures and surviving guard and access IDs. | idOf, GuardSet, BlockFacts, FunctionGuards, analyze, ObservedAccess, accessKind, intersect, signature | evidence.h |
 | `evidence.h` | Reads object metadata from the translated LLVM module before optimization. | evidence | dialect.h |
 
 ## How the files build on each other

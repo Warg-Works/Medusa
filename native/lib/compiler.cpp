@@ -202,6 +202,11 @@ md_status compile(const md_request &request, md_output &output) {
   if (!module)
     return invalidIR(output, "module could not be translated to LLVM IR");
   auto metadata = evidence(*module, cpu, sites);
+  if (!metadata)
+    return fail(output, MD_INVALID_IR, llvm::toString(metadata.takeError()));
+  // The JSON contains borrowed strings pointing into the unoptimized module.
+  std::string serialized;
+  llvm::raw_string_ostream(serialized) << llvm::json::Value(std::move(*metadata));
   requireRuntimeVersion(*module);
 
   progress(request, "pass optimize");
@@ -215,8 +220,8 @@ md_status compile(const md_request &request, md_output &output) {
     return fail(output, MD_FAILED, "target cannot emit an object");
   emit.run(*module);
 
-  llvm::raw_string_ostream(output.metadata) << llvm::json::Value(std::move(metadata));
   output.artifact.assign(artifact.begin(), artifact.end());
+  output.metadata = std::move(serialized);
   return MD_OK;
 }
 

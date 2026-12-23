@@ -36,7 +36,7 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
   - [x] M1.1.1 T Another ABI or IR version is refused before anything else is read | test: native/tests/versions_test.cpp | red: 410447d3bc16 | green: 7f8a52385fdd
   - [x] M1.1.2 T A valid module becomes an object with its metadata | test: native/tests/compile_test.cpp | red: bbac71e9a01a | green: 0f44d965e88f
   - [x] M1.1.3 T A broken or unsupported module gives a message and no artifact | test: native/tests/refusals_test.cpp | red: df21dd0e3e3e | green: 2f7638d771bf
-  - [ ] M1.1.4 T An access lists exactly the guards that hold on every path to it | test: native/tests/guards_test.cpp
+  - [x] M1.1.4 T An access lists exactly the guards that hold on every path to it | test: native/tests/guards_test.cpp | red: 82e85f644d66 | green: cdc1416064a5
 - [ ] M1.2 F Rust knows what it asked for
   - [ ] M1.2.1 T A message without a place in a file is written as text and as JSON | test: crates/report/tests/unplaced.rs
   - [ ] M1.2.2 T The plan of the thin program holds its contract, places and settings | test: crates/plan/tests/thin.rs
