@@ -82,7 +82,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
 - [x] M2.5 F Cases run from files | gate: 09415cbeeb09
   - [x] M2.5.1 T The runner finds out whether Medusa does what a case asks for | test: crates/conformance/tests/runner.rs | red: ee5949a21f8b | green: c1f6d38694fb
   - [x] M2.5.2 T tools/dev.py cases runs the syntax cases and those of M1 | test: tools/cases_test.py | red: 8dcb5cd5b183 | green: dc63f265edb5
-- [ ] M2.6 F Fix: Expected test failures do not swamp the host crash reporter
+- [x] M2.6 F Fix: Expected test failures do not swamp the host crash reporter | gate: 40cc9806f9d1
   - [x] M2.6.1 T Container and native test children inherit a one-byte core limit | test: tools/core_limit_test.py | red: e3d061877f00 | green: 6d1e04c096f8
 
 ### [ ] M3 Names and types | depends: M2 | covers: FR-3, FR-4, FR-54, NFR-2

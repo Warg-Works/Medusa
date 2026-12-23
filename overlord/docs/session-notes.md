@@ -226,3 +226,8 @@ What the next session needs and no other record says. Keep it under a page: dele
 - Tried in a scratch copy, since removed: all 4 tests passed with `--init --ulimit core=1:1` in the launch and `setrlimit(RLIMIT_CORE, (1, 1))` in `native()` before `test` and `cases`. With zero instead of one byte all fail. No project code was changed.
 - `setrlimit` raises `ValueError` when the hard limit is lower than one byte. `main()` does not catch that: turn it into the one-line `Medusa development: ...` message that names the core limit.
 - The test does not check that `tools/check.py` runs it first, before the compiler suites. The builder adds that and the feature check has to show it. Nothing was pushed.
+
+## M2.6, test launcher fix gated
+
+- M2.6.1 and M2.6 passed (`6d1e04c096f8`, `40cc9806f9d1`). The Podman launch sets `--ulimit core=1:1 --init`; native Linux `test` and `cases` set exact soft and hard limits of one byte or fail before running tests. Lowering both limits, rather than proceeding with an unsafe default, follows safety and correctness over finishing sooner.
+- A real non-aborting Podman probe read `(1, 1)` and saw `podman-init` as PID 1. A bounded probe of `tools/check.py` ran the smoke test first and verified that a failing smoke test starts no suite. Headless startup and the eight conformance cases also passed. No full suite was started, no abort assertions changed, and no system settings changed.
