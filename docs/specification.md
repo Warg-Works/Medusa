@@ -395,7 +395,8 @@ flowchart TB
 
 | Call | Input | Result | Errors |
 |---|---|---|---|
-| `syntax::parse` | Text of one file | Lossless tree, diagnostics | None: a broken place becomes an error node |
+| `syntax::decode` | Name and bytes of one file | Source text | Not UTF-8, larger than 16 MiB |
+| `syntax::parse` | Source text | Lossless tree, diagnostics | None: a broken place becomes an error node |
 | `syntax::format` | Tree without errors | Text | Refuses a tree with errors |
 | `check::check` | Trees of a package, manifest, checked library | Checked package: interfaces, flow IR for each function, conditions, diagnostics | A broken function gets an error type, the others are still checked |
 | `eval::run` | Checked package, function, arguments, step limit | Value or trap with its place | Limit reached, unsupported operation |
@@ -440,7 +441,7 @@ Worth protecting are the developer's machine, from code in dependencies, and the
 | Memory corruption by safe code | Source | Ownership, bounds and shape checks, traps | OWN, TNS and SAF cases |
 | A backend drops a guard | Native library | The validator compares with the plan | ABI02 |
 | A device writes after a loan ended | Driver | Release only after a confirmed stop, quarantine | ASY cases, TLC |
-| A source file or manifest crashes or hangs the compiler or language server | Any opened file | Limits on nesting and work, errors instead of panics | LSP03, fuzzing of lexer, parser and manifest |
+| A source file or manifest crashes or hangs the compiler or language server | Any opened file | Limits on nesting (128), file size (16 MiB) and work, errors instead of panics | LSP03, fuzzing of lexer, parser and manifest |
 | Changed dependency content | Package source, later release | Hash checked before unpacking, no path outside the root | PKG01 |
 | Dependency code runs during a build | Macros and extensions, later release | Allowlist with digests, isolation or refusal | MAC02 |
 | A changed download of Medusa | GitHub release | Published SHA-256 sums and build provenance | INS01 |
@@ -695,6 +696,36 @@ Module: M1. Ask the user: no, it is an interface between two crates of the compi
 - Cost: Whoever needs an object without a program has to add a call.
 - Look at it again when: a kernel is compiled apart from its host program (M20), or the cache keeps single objects (M9).
 
+### D-29 The tree keeps every byte, in a form of our own
+
+Module: M2. Ask the user: no, it is an interface inside the compiler.
+
+- Problem: the checker, the formatter and the editor need one tree with every comment and every mistake in it (D-16), and a file with 50,000 links in a chain must not end in a stack overflow.
+- Choice: `crates/syntax` has its own tree without a dependency. Tokens and nodes lie flat in the order of the text, and a node knows its kind and its length. Operators of one rank are one node with many operands, read from the left, `??` from the right. Nesting deeper than 128 is a mistake in the source.
+- Rejected, and why: The crate `rowan`: it is made for trees that are edited in place, which D-21 rules out, and brings its own way to count references. A typed tree for each construct: the formatter would need a second one that keeps the comments.
+- Cost: Whoever reads the tree asks for children by kind. An operator inside a flat chain has no node of its own, so later parts name it by node and number of the operand.
+- Look at it again when: the editor has to keep parts of a tree between two versions of a text.
+
+### D-30 The formatter prints from the tree and never repairs code
+
+Module: M2. Ask the user: no.
+
+- Problem: a formatter that changes the meaning of a program or loses a comment is worse than none.
+- Choice: it walks the tree once and writes lines. Tokens stay as they are, except a comma before a closing bracket. It refuses a tree with errors, and formatting twice gives the same text.
+- Rejected, and why: A general algebra of documents as in Prettier: comments and strings of several lines need exceptions in it that are as large as the direct way. Formatting around mistakes: it moves code whose structure is only guessed.
+- Cost: An expression that is too long and has no bracket stays long until the author adds one.
+- Look at it again when: people often complain about long conditions.
+
+### D-31 One layout without settings
+
+Module: M2. Answers Q-2. Ask the user: no, the layout can still change before the first release.
+
+- Problem: 1.1 and 1.2.2a fix only indentation and the annotation colon.
+- Choice: the layout of [1.N3](specification/syntax.md#1n3-layout-of-medusa-fmt).
+- Rejected, and why: Settings for each project: every reader would have to learn several layouts. Keeping the line breaks of the author in brackets: then two people get two layouts.
+- Cost: A table that was aligned by hand loses its columns.
+- Look at it again when: the user or the newcomers of FR-55 stumble over it.
+
 The structure of the draft follows [arc42](https://arc42.org/overview/) and [C4](https://c4model.com/diagrams). [Rattle](https://github.com/anthropics/rattle/blob/main/rattle/README.md), [TLA+](https://lamport.azurewebsites.net/tla/tools.html) and [Lean](https://lean-lang.org/doc/reference/latest/Tactic-Proofs/) are the sources of the checking approach.
 
 ## 12. Exact contracts
@@ -826,7 +857,6 @@ Wrong input and limits are cases of their own, such as SYN02, SYN04, NUM01, VER0
 
 ### Open questions
 
-- **Q-2**: Which layout does `medusa fmt` give beyond 1.1 and 1.2.2a, such as the longest line? Until then: 100 columns, one trailing comma in broken lists, comments stay where they are. Decide by: the formatter module.
 - **Q-3**: How large are the published limits of the property check? Until then: 10 s and 1,000,000 evaluated states for each helper. Decide by: the module for property checks.
 - **Q-4**: On which Linux systems does the download run besides Fedora 45? Programs that it builds need only glibc 2.34, the toolchain itself needs LLVM. Until then: Fedora 45 only. Decide by: the module for the installable build.
 - **Q-5**: Where do the Windows SDK libraries for cross-building come from, and what does their licence permit? Until then: the user supplies them in the folder of `MEDUSA_WINDOWS_SDK`, Medusa never distributes them. Decide by: the module for Windows programs.
@@ -844,6 +874,7 @@ The user accepted Q-8 to Q-10 on 2026-12-23 with the requirements, and Q-1, Q-11
 | Q-10: Which parts of the standard library come first? | The split in [what the first release leaves out](specification/first-release.md#standard-library) |
 | Q-1: Are the public names of the standard library right? | Yes, as in [the names](specification/standard-library.md) |
 | Q-11: Which public operations does `ptr[T]` have? | Those under [raw memory](specification/standard-library.md#raw-memory). `offset` needs `unsafe`, and `bitcast` may change the type of a pointer |
+| Q-2: Which layout does `medusa fmt` give beyond 1.1 and 1.2.2a? | The one of [D-31](#d-31-one-layout-without-settings): 100 columns, one element in each line of a broken bracket, comments stay where they are |
 | Q-12: What may a kernel of the first release take as parameters? | Tensors, numbers and `bool` ([row 7.2](specification/first-release.md#later-constructs)) |
 
 ## 16. Milestones
@@ -907,3 +938,4 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2026-12-23 | The driver's answer moves an operation to Submitted, and loans of queued work end only after a confirmed removal, also when another operation is lost. Guards count within one function and for every copy of an access. Proposals for raw memory (Q-11) and for the parameters of kernels (Q-12). | A fresh reader of the last corrections |
 | 2026-12-23 | Added D-26 (the child loads the native library) and D-27 (a fixed program until M5). The formats now fix the text of `progress`, the signature in the metadata, the message of a trap, and that IDs stand on operations of the `llvm` dialect. | The plan of M1, after a trial of the whole way with LLVM 23.1.8 |
 | 2026-12-23 | Added D-28: `backend::build` replaces `backend::compile` and `backend::link` in section 7. | The review of M1 found that the code offers one call |
+| 2026-12-23 | Added D-29, D-30 and D-31, which answer Q-2, and `syntax::decode`. Settled what the grammar left open: `??` in brackets, `shared[T]`, numbers beside a point, fields of interpolated strings, documentation of variants, a comma after the last assigned value, byte order marks and lone carriage returns. The formats now fix the text form of long lists of messages and how the runner calls Medusa. | The plan of M2, after a trial of parser, formatter, commands and runner on every example |

@@ -76,7 +76,7 @@ The root package sets the `[runtime]` table. `profile` is `host` or `core` (0.4)
 | `check` | Validate types, access, effects, safety conditions (2.12) and targets without generating a binary |
 | `check --prove NAME` | Check one property over all legal inputs after ordinary checking (11.2.1) |
 | `build`, `run` | Build artifacts or build and execute locally |
-| `fmt`, `fmt --check` | Format source or report deviations without modifying files |
+| `fmt`, `fmt --check` | Write the layout of 1.N3, or report the first line of each file that deviates, exit with 1 and modify nothing. A file with errors is reported and stays as it is. A formatted file is not written again. |
 | `lint`, `doc` | Report suspicious constructs, exiting with 1 when there are any, or generate API documentation |
 | `test [NAME]`, `bench [NAME]` | Run tests (11.2.3) or measure performance under 12.3, optionally limited to matching names |
 | `inspect` | Select `--types` for interface contracts, `--execution-plan` or `--memory-plan` for 6.5 reports, `--shaders` for stage and binding maps, `--compiler` for artifacts and safety conditions (11.2.2) |

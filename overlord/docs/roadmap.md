@@ -54,11 +54,34 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
 - [x] M1.5 F Fix: each concurrent run executes its own build | gate: 28488049d4ad
   - [x] M1.5.1 T medusa run starts the program it built while others build in the same folder | test: crates/cli/tests/overlap.rs | red: 4afa4c2099ed | green: 1c79da8e551f
 
-### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2
+### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2 | deviates: D-29, D-30, D-31 | ui: none | path: full
 
 Lexer, tree that keeps everything, recovery after errors, `medusa fmt`, messages as text and JSON, the runner for cases, and a small `check` for one file, which M9 completes. Settles Q-2.
 
 Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/specification/cases.md#syn02), [SYN06](../../docs/specification/cases.md#syn06), [SYN10](../../docs/specification/cases.md#syn10), [SYN11](../../docs/specification/cases.md#syn11)
+
+- [ ] M2.1 F A message points at its place in the source
+  - [ ] M2.1.1 T A message with a place is written as text and as JSON | test: crates/report/tests/placed.rs
+  - [ ] M2.1.2 T Messages come in one order, at most 100 of a kind, and the summary counts all | test: crates/report/tests/order.rs
+- [ ] M2.2 F Source text becomes a tree that keeps every byte
+  - [ ] M2.2.1 T Every byte is kept, and what is no Medusa text is named | test: crates/syntax/tests/characters.rs
+  - [ ] M2.2.2 T Strings, escapes and the fields of interpolated strings | test: crates/syntax/tests/strings.rs
+  - [ ] M2.2.3 T Lines, blocks, brackets, comments and documentation | test: crates/syntax/tests/lines.rs
+  - [ ] M2.2.4 T Every operator binds as in 1.9 and every expression has its node | test: crates/syntax/tests/expressions.rs
+  - [ ] M2.2.5 T Every declaration and type has its node, and every example parses | test: crates/syntax/tests/declarations.rs
+  - [ ] M2.2.6 T Every statement and pattern has its node | test: crates/syntax/tests/statements.rs
+  - [ ] M2.2.7 T One mistake gives one message, and no input crashes or hangs the parser | test: crates/syntax/tests/recovery.rs
+  - [ ] M2.2.8 T The list of codes shows the real messages | test: crates/syntax/tests/codes.rs
+- [ ] M2.3 F Formatting gives one layout
+  - [ ] M2.3.1 T Spaces, indentation and empty lines | test: crates/syntax/tests/layout.rs
+  - [ ] M2.3.2 T A line of more than 100 columns is broken in its brackets | test: crates/syntax/tests/breaking.rs
+  - [ ] M2.3.3 T Every comment stays, at its place | test: crates/syntax/tests/comments.rs
+- [ ] M2.4 F medusa check and medusa fmt work on one file
+  - [ ] M2.4.1 T check reports every mistake as text and as JSON, and a wrong command line is named | test: crates/cli/tests/check.rs
+  - [ ] M2.4.2 T fmt writes the layout without damaging a file, and fmt --check only reports | test: crates/cli/tests/fmt.rs
+- [ ] M2.5 F Cases run from files
+  - [ ] M2.5.1 T The runner finds out whether Medusa does what a case asks for | test: crates/conformance/tests/runner.rs
+  - [ ] M2.5.2 T tools/dev.py cases runs the syntax cases and those of M1 | test: tools/cases_test.py
 
 ### [ ] M3 Names and types | depends: M2 | covers: FR-3, FR-4, FR-54, NFR-2
 

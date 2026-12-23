@@ -47,7 +47,8 @@ and the same as JSON, broken here for reading:
 - Without a place in a file the text form has no lines between the message and `cause`. Further lines of a cause or a help begin with four spaces. A missing cause is `"cause": null`.
 - `edits` holds `{"span", "text"}`. A tool may apply them only together.
 - The last line is `{"schema": 1, "kind": "summary", "errors": 1, "warnings": 0, "exit": 1}`.
-- Order: by file, then place, then code. At most 100 errors are shown, and the summary counts all.
+- Order: by file, then place, then code. A message without a place comes first. At most the first 100 errors and 100 warnings are shown, and the summary counts all. The text form then ends with a line such as `150 more errors are not shown.`
+- A span over several lines is marked to the end of its first line, and an empty span with one `^`. Control characters of the source, such as tabs, are shown as one space each.
 - Color appears only on a terminal, never with `NO_COLOR` set, and never carries meaning alone.
 
 | Kind of report | Fields besides `schema` and `kind` |
@@ -286,7 +287,9 @@ More fields of a `[[run]]`, all optional:
 | `fault` | One planted fault: `drop-guard:<ID>`, `detach-access:<ID>`, `abort-in:<function>`, `abi-version:<number>` |
 | `trace` | File with the steps of the simulated driver |
 
-What this cannot say, such as a race inside the runtime or a dialog with the editor, is a Rust test. Then `case.toml` has `test = "<crate>::<name>"` in place of `[[run]]`. The runner calls it, so every case has one entry point: `python3 tools/dev.py cases <ID>`.
+The runner copies the folder without `case.toml` and starts Medusa there. When `codes`, `at` or `related` is named, it adds `--json` as the last argument and compares all of that kind, so `codes = []` means no message at all. What is not named is not compared, except `exit`, which is 0. An unknown field, a path that leaves the folder and a case without a run are mistakes in the case. A run that has not ended after 60 s failed.
+
+What this cannot say, such as a race inside the runtime or a dialog with the editor, is a Rust test. Then `case.toml` has `test = "<crate>::<name>"` in place of `[[run]]`. The runner calls it, so every case has one entry point: `python3 tools/dev.py cases -- <ID>`. Without an ID all of them run. It ends with 1 when a case failed, and with 2 when a case is unknown or written wrong.
 
 `fault` and `trace` need the **test build** of Medusa. It has the Cargo feature `testing`, reads `MEDUSA_TEST_FAULT` and `MEDUSA_TEST_TRACE`, and links the simulated driver in place of the real one. A release contains neither the feature nor the driver, and the packaging fails when it finds them.
 

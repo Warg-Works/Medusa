@@ -32,11 +32,11 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 
 - Session type: New Project
 - Workflow:
-- Current step and substep: 3.1
-- Step file: overlord/3_development_loop/1_finalize_module_plan/skills.md
+- Current step and substep: 3.4
+- Step file: overlord/3_development_loop/4_build_task/skills.md
 - Status: Active
-- Last confirmed decision: Signed off M1.
-- Next action: M1 is signed off, but m1-a-thin-program-through is not merged into dev on GitHub, and merging into dev is auto. Push m1-a-thin-program-through, open a pull request into dev, merge it once the checks on this computer passed on its last commit (overlord/guides/merging.md), then plan the next module. A merge on this computer alone does not count.
+- Last confirmed decision: Deviation of M2: D-29, D-30, D-31.
+- Next action: Write a failing test for M2.1.1 at crates/report/tests/placed.rs and run check. The planner writes the module's tests from its criteria before any code.
 - Skipped steps or substeps:
 
 ### Step Checklist
