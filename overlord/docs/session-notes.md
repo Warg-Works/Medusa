@@ -199,3 +199,17 @@ What the next session needs and no other record says. Keep it under a page: dele
 - M2.5 passed `09415cbeeb09`: `python3 tools/check.py` ran the native and Rust suites, ordinary-build check, all eight conformance cases, case selection and unknown-ID handling, headless startup and accessibility. This is the feature receipt; M2 still needs the independent hunt, documentation and a fresh module check.
 - Case builds use a separate Cargo target from the ordinary CLI. The runner validates selected manifests before executing any case, copies fixtures into private scratch storage, and applies the deadline to the child process group. The scratch folder is a working copy, not a security sandbox for running untrusted executables.
 - Finished all planned M2 tasks without modifying their tests in the build. Nothing was pushed or merged. Next: 3.6-hunt in a fresh OpenCode GPT-6.2 Sol session at `max` effort.
+
+## M2, validation resumed
+
+- The user confirmed OpenCode. `gate --verify` reported no problems with the existing feature evidence, and the rootless toolchain launched `medusa --version` successfully. Neither is the module check.
+- `work.py affected --since e5da588bb420` named the backend, CLI, conformance, report and syntax suites, plus the case-selection and headless-startup scripts and the style-board check. `python3 tools/check.py` already runs these standalone scripts and suites together. Rerun it for the module after the hunt, any repairs and documentation.
+
+## M2.6, intentional aborts and the host crash reporter
+
+- The user reported load around 100 and more than 1,000 system crash reports from intentional abort tests. The host has a piped `core_pattern`; a zero core limit is not enough. Before the next long check, complete M2.6.1: Podman `--ulimit core=1:1 --init`, and exact soft/hard `RLIMIT_CORE` of one byte for native `test` and `cases`. Use non-aborting probes for the red and green. No system-wide setting changes.
+- For later modules: run expected-abort tests through `tools/dev.py` (`test` or `cases`), or explicitly set the same one-byte limit on other Linux launchers; never assume zero suppresses a piped crash reporter. Keep the checks for the expected signals and statuses. The independent M2 hunter was told to omit aborting and long tests until the harness repair passes.
+
+## Missed so far
+
+- Test launch resource limits: check the exact limit inherited by a child, not just the command's exit status, before running expected-failure fixtures.
