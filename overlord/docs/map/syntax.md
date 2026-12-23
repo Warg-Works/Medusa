@@ -190,3 +190,4 @@ classDiagram
 - `tests/recovery.rs`: One mistake gives one message, and everything around it is still read (D-16). @spec FR-1, NFR-2
 - `tests/statements.rs`: Every statement and every pattern of the grammar has its node. @spec FR-1
 - `tests/strings.rs`: Strings, their escapes and the fields of an interpolated string. @spec FR-1, NFR-2
+- `tests/write_call.rs`: In an index `write (` begins a call. The same node holds an access before a type in parentheses, which only the meaning of the names tells apart (Appendix A). @spec FR-1

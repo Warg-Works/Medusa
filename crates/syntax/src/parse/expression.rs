@@ -14,6 +14,7 @@ const POWER: u8 = 14;
 enum Mode {
     Value,
     Index,
+    WriteArgument,
     Shape,
     Type,
     CallableParameter,
@@ -22,7 +23,10 @@ enum Mode {
 
 impl Mode {
     fn type_items(self) -> bool {
-        matches!(self, Self::Index | Self::Shape | Self::Type)
+        matches!(
+            self,
+            Self::Index | Self::WriteArgument | Self::Shape | Self::Type
+        )
     }
 }
 
@@ -92,8 +96,9 @@ impl Parser<'_> {
                 self.finish(mark, NodeKind::Prefix);
             }
             _ => {
+                let write_in_index = mode == Mode::Index && self.text() == "write";
                 self.atom(mode);
-                self.postfix(mark, mode);
+                self.postfix(mark, mode, write_in_index);
             }
         }
     }
@@ -161,7 +166,7 @@ impl Parser<'_> {
         self.finish(mark, NodeKind::Paren);
     }
 
-    fn postfix(&mut self, base: Mark, mode: Mode) {
+    fn postfix(&mut self, base: Mark, mode: Mode, write_in_index: bool) {
         let first = self.cursor;
         while !self.failed {
             match self.text() {
@@ -171,7 +176,15 @@ impl Parser<'_> {
                     self.checked_name(mode != Mode::Type);
                     self.finish(mark, NodeKind::Member);
                 }
-                "(" if mode != Mode::Type => self.delimited("(", ")", NodeKind::Arguments),
+                "(" if mode != Mode::Type => {
+                    // The first call on bare `write` can also carry a parenthesized type.
+                    let arguments = if write_in_index && self.cursor == first {
+                        Mode::WriteArgument
+                    } else {
+                        Mode::Value
+                    };
+                    self.group("(", ")", NodeKind::Arguments, arguments);
+                }
                 "[" => self.group("[", "]", NodeKind::Brackets, Mode::Index),
                 "?" => self.bump(),
                 "??" if mode == Mode::Type
@@ -382,7 +395,7 @@ impl Parser<'_> {
             self.pack();
         } else if mode == Mode::Index
             && self.text() == "write"
-            && (self.word_follows() || self.peek(1) == "(")
+            && self.word_follows()
             && !matches!(self.peek(1), "fn" | "if")
             && self.operator(mode, 1).is_none()
         {
