@@ -7,7 +7,7 @@ The Medusa CLI entry point for the driver and its isolated compiler child.
 - **Path:** `crates/cli`
 - **Language:** Rust
 - **Layer:** Tools
-- **Uses:** [backend](backend.md), [plan](plan.md), [report](report.md)
+- **Uses:** [backend](backend.md), [plan](plan.md), [report](report.md), [syntax](syntax.md)
 - **Used by:** nothing in this project
 - **Overview:** [graph.md](../../tooling/graph.md)
 
@@ -17,7 +17,19 @@ In `crates/cli/src`.
 
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
-| `main.rs` | The Medusa CLI entry point for the driver and its isolated compiler child. | - | - |
+| `main.rs` | The Medusa CLI entry point for the driver and its isolated compiler child. | - | source_file |
+| `source_file.rs` | Read one Medusa source file and report its syntax diagnostics. | is_source_path, run | - |
+
+## How the files build on each other
+
+An arrow points to what a file uses. Arrows that others already imply are left out.
+
+```mermaid
+flowchart LR
+    n_main_rs["main"]
+    n_source_file_rs["source_file"]
+    n_main_rs --> n_source_file_rs
+```
 
 ## Tests and examples
 

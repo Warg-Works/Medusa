@@ -127,6 +127,7 @@ flowchart TB
     n_backend --> n_plan
     n_backend --> n_report
     n_cli --> n_backend
+    n_cli --> n_syntax
     n_syntax --> n_report
     classDef planned stroke-dasharray: 5 5
 ```

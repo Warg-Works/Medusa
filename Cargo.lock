@@ -20,6 +20,7 @@ dependencies = [
  "plan",
  "report",
  "serde_json",
+ "syntax",
 ]
 
 [[package]]

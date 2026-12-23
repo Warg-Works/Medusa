@@ -13,7 +13,9 @@ use std::{env, io};
 
 use backend::{BuiltProgram, Failure};
 use plan::{Profile, thin};
-use report::{Diagnostic, summary_json};
+use report::Diagnostic;
+
+mod source_file;
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -28,28 +30,20 @@ fn main() -> ExitCode {
         };
     }
     let json = args.iter().any(|arg| arg == "--json");
-    match dispatch(&args) {
-        Ok(exit) => finish(json, exit, None),
-        Err(Failure { diagnostic, exit }) => finish(json, exit, Some(diagnostic)),
+    let result = match args.first().and_then(|arg| arg.to_str()) {
+        Some("check") => source_file::run(&args[1..], false),
+        Some("fmt") => source_file::run(&args[1..], true),
+        _ => dispatch(&args).map(|exit| (exit, Vec::new())),
+    };
+    match result {
+        Ok((exit, diagnostics)) => finish(json, exit, diagnostics),
+        Err(Failure { diagnostic, exit }) => finish(json, exit, vec![diagnostic]),
     }
 }
 
-fn finish(json: bool, exit: u8, diagnostic: Option<Diagnostic>) -> ExitCode {
-    let errors = usize::from(diagnostic.is_some());
+fn finish(json: bool, exit: u8, diagnostics: Vec<Diagnostic>) -> ExitCode {
     // @spec NFR-2 — report the same rejection details in text and JSON, without color.
-    if let Some(diagnostic) = diagnostic {
-        eprintln!(
-            "{}",
-            if json {
-                diagnostic.json()
-            } else {
-                diagnostic.text()
-            }
-        );
-    }
-    if json {
-        eprintln!("{}", summary_json(errors, 0, i32::from(exit)));
-    }
+    let _ = report::write(diagnostics, json, i32::from(exit), &mut io::stderr().lock());
     ExitCode::from(exit)
 }
 
@@ -87,12 +81,17 @@ fn parse_options(args: &[OsString]) -> Result<(i64, Profile), Failure> {
                         .ok_or_else(|| argument(value))?,
                 );
             }
+            _ if source_file::is_source_path(arg) => return Err(source_not_compilable()),
             _ => return Err(argument(arg)),
         }
     }
-    index.map(|index| (index, profile)).ok_or_else(|| {
-        usage("Medusa cannot compile source yet; use --thin INDEX to compile the fixed program")
-    })
+    index
+        .map(|index| (index, profile))
+        .ok_or_else(source_not_compilable)
+}
+
+fn source_not_compilable() -> Failure {
+    usage("Medusa cannot compile source yet; use --thin INDEX to compile the fixed program")
 }
 
 fn no_executable(error: io::Error) -> Failure {

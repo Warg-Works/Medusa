@@ -8,7 +8,7 @@ Read source and parse it into a lossless tree with diagnostics. @spec FR-1, NFR-
 - **Language:** Rust
 - **Layer:** Front end
 - **Uses:** [report](report.md)
-- **Used by:** nothing in this project
+- **Used by:** [cli](cli.md)
 - **Overview:** [graph.md](../../tooling/graph.md)
 
 ## Files
