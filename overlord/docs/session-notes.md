@@ -134,3 +134,10 @@ What the next session needs and no other record says. Keep it under a page: dele
 - The tests of `syntax` fail for now because the package is not in the workspace. `crates/syntax` and `crates/conformance` have only a `Cargo.toml` and tests. The builder adds both to `Cargo.toml` and `Cargo.lock`.
 - Every Rust test of M2 passed against a throwaway implementation in `/tmp/opencode/m2` (may be gone, and is no model for the code), and so did the five SYN cases through its runner. Not tried: `tools/cases_test.py`, and the cases ABI01, ABI02 and CLI16 through `test = "cli::..."`, because `tools/dev.py cases` does not exist yet.
 - Nothing of M2 was pushed. `dev` on this computer is one commit ahead of `origin/dev` (`e5da588`).
+
+## M2, every red recorded
+
+- All 17 tasks of M2 have their red. The last one is M2.5.2 (`8dcb5cd5b183`). `gate --verify` reports no problems. The test files are the same as those that passed against the throwaway implementation; none was changed.
+- The reds of `syntax` and `conformance` say only that the package is not in the workspace, because neither has a source file yet. Those of `cli` fail on the missing commands `check` and `fmt`, and `tools/cases_test.py` on the missing action `cases`.
+- Still not tried against any implementation: `tools/cases_test.py`, and the cases ABI01, ABI02 and CLI16 through `test = "cli::..."`. If one of them turns out wrong, use `dispute` and leave the test alone.
+- Next is the code from M2.1.1 on (`3.4-code`, OpenCode `openai/gpt-6.2-sol`, effort `xhigh`). `crates/syntax` and `crates/conformance` join `Cargo.toml` and `Cargo.lock` with their first source file. Nothing was pushed.

@@ -35,8 +35,8 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 - Current step and substep: 3.4
 - Step file: overlord/3_development_loop/4_build_task/skills.md
 - Status: Active
-- Last confirmed decision: Check deec4e5bb712 failed for M2.1.2.
-- Next action: Write a failing test for M2.2.1 at crates/syntax/tests/characters.rs and run check. The planner writes the module's tests from its criteria before any code.
+- Last confirmed decision: Check 8dcb5cd5b183 failed for M2.5.2.
+- Next action: Write least code to make M2.1.1 pass, then run check, then gate it.
 - Skipped steps or substeps:
 
 ### Step Checklist
