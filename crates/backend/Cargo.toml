@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+testing = []
+
 [dependencies]
 plan = { path = "../plan" }
 report = { path = "../report" }

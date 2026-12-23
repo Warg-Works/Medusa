@@ -15,6 +15,19 @@ const IR_VERSION: u32 = 1;
 const OK: u32 = 0;
 const VERSION: u32 = 1;
 
+#[cfg(feature = "testing")]
+fn requested_abi() -> u32 {
+    std::env::var("MEDUSA_TEST_FAULT")
+        .ok()
+        .and_then(|fault| fault.strip_prefix("abi-version:")?.parse().ok())
+        .unwrap_or(ABI_VERSION)
+}
+
+#[cfg(not(feature = "testing"))]
+fn requested_abi() -> u32 {
+    ABI_VERSION
+}
+
 /// A borrowed C ABI byte range, valid only during the call that delivers it.
 #[repr(C)]
 struct View {
@@ -253,7 +266,7 @@ pub(crate) fn lower(path: &Path, request: &Request, to: &mut impl Write) -> io::
     };
     let input = NativeRequest {
         size: size_of::<NativeRequest>() as u32,
-        abi: ABI_VERSION,
+        abi: requested_abi(),
         ir: IR_VERSION,
         triple: View::of(&request.triple),
         cpu: View::of(&request.cpu),
@@ -276,8 +289,12 @@ pub(crate) fn lower(path: &Path, request: &Request, to: &mut impl Write) -> io::
     }
     if status == VERSION {
         return Ok(Reply::Version(format!(
-            "Native library refused ABI {} or IR {}; library reports ABI {} and IR {}",
-            input.abi, input.ir, info.abi, info.ir
+            "{} refused ABI {} or IR {}; library reports ABI {} and IR {}",
+            path.display(),
+            input.abi,
+            input.ir,
+            info.abi,
+            info.ir
         )));
     }
     if status != OK {

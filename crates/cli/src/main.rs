@@ -17,9 +17,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args == ["__lower"] {
-        return match env::current_exe()
-            .and_then(|exe| backend::lower_child(&exe, cfg!(feature = "testing")))
-        {
+        return match env::current_exe().and_then(|exe| backend::lower_child(&exe)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::from(3),
         };

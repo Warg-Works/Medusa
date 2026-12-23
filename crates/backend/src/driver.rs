@@ -86,12 +86,12 @@ fn installation(executable: &Path) -> PathBuf {
 }
 
 /// Run the hidden compiler child. This is the only entry that loads the library.
-pub fn lower_child(executable: &Path, testing: bool) -> io::Result<()> {
-    let path = installation(executable).join(if testing {
-        "libmedusa_backend_testing.so"
-    } else {
-        "libmedusa_backend.so"
-    });
+pub fn lower_child(executable: &Path) -> io::Result<()> {
+    #[cfg(feature = "testing")]
+    let library = "libmedusa_backend_testing.so";
+    #[cfg(not(feature = "testing"))]
+    let library = "libmedusa_backend.so";
+    let path = installation(executable).join(library);
     let request = Request::read(io::stdin().lock())?;
     let mut out = io::stdout().lock();
     let reply = crate::native::lower(&path, &request, &mut out)?;

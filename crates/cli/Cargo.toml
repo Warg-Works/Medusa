@@ -17,7 +17,7 @@ report = { path = "../report" }
 
 [features]
 # The test build: planted faults, and the native library that knows them (D-26).
-testing = []
+testing = ["backend/testing"]
 
 [dev-dependencies]
 serde_json = "1"
