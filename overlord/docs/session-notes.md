@@ -141,3 +141,9 @@ What the next session needs and no other record says. Keep it under a page: dele
 - The reds of `syntax` and `conformance` say only that the package is not in the workspace, because neither has a source file yet. Those of `cli` fail on the missing commands `check` and `fmt`, and `tools/cases_test.py` on the missing action `cases`.
 - Still not tried against any implementation: `tools/cases_test.py`, and the cases ABI01, ABI02 and CLI16 through `test = "cli::..."`. If one of them turns out wrong, use `dispute` and leave the test alone.
 - Next is the code from M2.1.1 on (`3.4-code`, OpenCode `openai/gpt-6.2-sol`, effort `xhigh`). `crates/syntax` and `crates/conformance` join `Cargo.toml` and `Cargo.lock` with their first source file. Nothing was pushed.
+
+## M2.1 and M2.2.1, report and first lossless syntax
+
+- M2.1 is gated (`3ba9877626f9`), including the existing backend and CLI regressions. M2.2.1 is gated (`e17fed857387`): all 12 character tests passed with those regressions. The native OpenCode check and gate tools worked here.
+- `syntax` is in the Cargo workspace; its only production dependency is `report`. `lex.rs` keeps original byte ranges; `parse.rs` builds node intervals over those tokens; `tree.rs` lays nodes out in preorder with a skip index, not nested owning nodes. The parser only implements the productions needed so far. M2.2.2 owns raw/escaped/interpolated strings; M2.2.3 owns bracket recovery, deeper layout rules and comments.
+- Kept the approved by-value `Diagnostic` and `Failure` interfaces (an explicit contract over shorter source). Adding spans crossed Clippy's large-error threshold; narrowly scoped expectations in the affected modules keep the API intact. `cargo fmt` and Clippy passed for the affected libraries and binary. No tests changed and nothing was pushed.

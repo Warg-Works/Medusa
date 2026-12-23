@@ -1,5 +1,10 @@
 //! The Medusa CLI entry point for the driver and its isolated compiler child.
 
+#![expect(
+    clippy::result_large_err,
+    reason = "Forward the backend's diagnostic and exit status together."
+)]
+
 use std::ffi::{OsStr, OsString};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};

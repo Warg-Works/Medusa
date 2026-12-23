@@ -1,5 +1,10 @@
 //! Isolates native work in a child and publishes only a validated, fully linked program.
 
+#![expect(
+    clippy::result_large_err,
+    reason = "The build boundary carries the diagnostic and exit status by value."
+)]
+
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufReader, Read};
 use std::os::unix::fs::DirBuilderExt;

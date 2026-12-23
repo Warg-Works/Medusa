@@ -1,5 +1,10 @@
 //! Validates the native ELF header and metadata against the independent Rust plan.
 
+#![expect(
+    clippy::result_large_err,
+    reason = "Validation returns a diagnostic by value as specified by the backend interface."
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use plan::Plan;

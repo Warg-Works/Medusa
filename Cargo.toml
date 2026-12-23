@@ -1,6 +1,13 @@
 # Medusa's Rust workspace. Crates are added as their modules are built.
 [workspace]
-members = ["crates/backend", "crates/cli", "crates/plan", "crates/report", "crates/runtime"]
+members = [
+    "crates/backend",
+    "crates/cli",
+    "crates/plan",
+    "crates/report",
+    "crates/runtime",
+    "crates/syntax",
+]
 resolver = "3"
 
 [workspace.package]

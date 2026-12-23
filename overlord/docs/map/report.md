@@ -8,7 +8,7 @@ Diagnostics, their codes, and their text and JSON form.
 - **Language:** Rust
 - **Layer:** Reports
 - **Uses:** nothing in this project
-- **Used by:** [backend](backend.md), [cli](cli.md)
+- **Used by:** [backend](backend.md), [cli](cli.md), [syntax](syntax.md)
 - **Libraries:** serde_json
 - **Overview:** [graph.md](../../tooling/graph.md)
 

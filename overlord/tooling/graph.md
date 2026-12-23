@@ -44,7 +44,7 @@ From what the user sees down to the shared basics. A component uses only its own
 - **Tools**: conformance (planned), cli, lsp (planned)
 - **Build**: backend, plan
 - **Properties**: prove (planned), eval (planned)
-- **Front end**: check (planned), syntax (planned)
+- **Front end**: check (planned), syntax
 - **Reports**: report
 - **Native code**: MedusaNative, runtime
 
@@ -63,7 +63,7 @@ What the component map does not show.
 | Part | Responsibility | Workspace path | Status |
 | --- | --- | --- | --- |
 | report | Spans, diagnostics, codes, text and JSON output | `crates/report` | Diagnostics with optional spans |
-| syntax | Lexer, lossless tree with recovery, formatter | `crates/syntax` | Planned |
+| syntax | Lexer, lossless tree with recovery, formatter | `crates/syntax` | Source decoding and first lossless syntax nodes |
 | check | Names, types, shapes, flow IR, ownership, facts, checked interfaces | `crates/check` | Planned |
 | eval | Evaluator over the flow IR, reference for the differential tests | `crates/eval` | Planned |
 | prove | Checks one requested property | `crates/prove` | Planned |
@@ -115,7 +115,7 @@ flowchart TB
     end
     subgraph layer4["Front end"]
         n_check["check"]:::planned
-        n_syntax["syntax"]:::planned
+        n_syntax["syntax"]
     end
     subgraph layer5["Reports"]
         n_report["report"]
@@ -127,6 +127,7 @@ flowchart TB
     n_backend --> n_plan
     n_backend --> n_report
     n_cli --> n_backend
+    n_syntax --> n_report
     classDef planned stroke-dasharray: 5 5
 ```
 
@@ -141,8 +142,8 @@ flowchart TB
 | [plan](../docs/map/plan.md) | The plan of a program and the MLIR text that is written from it. | Build |
 | eval | Planned | Properties |
 | prove | Planned | Properties |
+| [syntax](../docs/map/syntax.md) | Read source and parse it into a lossless tree with diagnostics. @spec FR-1, NFR-2 | Front end |
 | check | Planned | Front end |
-| syntax | Planned | Front end |
 | [report](../docs/map/report.md) | Diagnostics, their codes, and their text and JSON form. | Reports |
 | [MedusaNative](../docs/map/MedusaNative.md) | - | Native code |
 | [runtime](../docs/map/runtime.md) | The runtime that is linked into every compiled program. | Native code |
