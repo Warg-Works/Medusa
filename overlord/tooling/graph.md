@@ -72,12 +72,12 @@ What the component map does not show.
 | backend | Calls the native library in a child process, compares with the plan, links | `crates/backend` | Isolated native compilation, evidence validation and Linux linking |
 | runtime | Tasks, memory, device queue and drivers, linked into programs | `crates/runtime` | Entry, writes and traps for the thin program |
 | lsp | Language server | `crates/lsp` | Planned |
-| cli | The program `medusa` | `crates/cli` | Version, thin-program build and run |
-| conformance | Runs the cases, keeps the evidence | `crates/conformance` | Planned |
+| cli | The program `medusa` | `crates/cli` | Version, thin-program build and run, single-file check and format |
+| conformance | Runs the cases, keeps the evidence | `crates/conformance` | File-based cases and Rust test cases |
 | vscode | The VS Code extension, starts `medusa lsp` | `editors/vscode` | Planned |
 | site | The documentation website | `site` | Planned |
 | Standard library | Written in Medusa, not read by the map | `std` | Planned |
-| Cases | Acceptance cases as files | `cases` | Planned |
+| Cases | Acceptance cases as files | `cases` | Five syntax cases and three thin-program cases |
 | Grammar | Coloring rules for extension and website | `grammar` | Planned |
 | Packaging | Archive and sysroot | `packaging` | Planned |
 | Development commands | `tools/dev.py` builds and checks in the output folder of D-12; `tools/check.py` runs the combined suite | `tools` | Setup and module checks |

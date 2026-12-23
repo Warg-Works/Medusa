@@ -192,3 +192,10 @@ What the next session needs and no other record says. Keep it under a page: dele
 
 - Corrected the parser's `shared`/`weak` adjacency check as decided. M2.3 passed `0cbe603be4e5`: all 112 syntax tests (33 formatter and 79 parser/diagnostic). This includes 5,000 generated expressions, comment insertion across a whole fixture, and every specification sample. No tests changed and nothing was pushed.
 - The formatter assigns spacing and structural line boundaries from tree nodes, measures bracket widths, then writes lines; interpolated strings remain opaque. Optional trailing commas are measured as absent before a decision to break, so inserting one does not change the second layout. The zero-width newline after a block comment is not counted as a blank line.
+
+## M2.4 and M2.5, CLI and conformance features gated
+
+- M2.4 passed `191098a6642d`: `medusa check` and `fmt` use the shared diagnostic writer, which preserves the exit status when stderr fails. Write-mode `fmt` stages a private file beside the canonical target, preserves permissions and the symlink, and publishes by rename; `fmt --check` writes nothing. CLI Clippy passed.
+- M2.5 passed `09415cbeeb09`: `python3 tools/check.py` ran the native and Rust suites, ordinary-build check, all eight conformance cases, case selection and unknown-ID handling, headless startup and accessibility. This is the feature receipt; M2 still needs the independent hunt, documentation and a fresh module check.
+- Case builds use a separate Cargo target from the ordinary CLI. The runner validates selected manifests before executing any case, copies fixtures into private scratch storage, and applies the deadline to the child process group. The scratch folder is a working copy, not a security sandbox for running untrusted executables.
+- Finished all planned M2 tasks without modifying their tests in the build. Nothing was pushed or merged. Next: 3.6-hunt in a fresh OpenCode GPT-6.2 Sol session at `max` effort.
