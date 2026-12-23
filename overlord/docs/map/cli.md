@@ -18,7 +18,8 @@ In `crates/cli/src`.
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
 | `main.rs` | The Medusa CLI entry point for the driver and its isolated compiler child. | - | source_file |
-| `source_file.rs` | Read one Medusa source file and report its syntax diagnostics. | is_source_path, run | - |
+| `source_file.rs` | Read and check one source file, or safely publish its canonical layout. | is_source_path, run | - |
+| `source_file/replace.rs` | Replace a source file atomically with a private, same-directory staging file. | write | - |
 
 ## How the files build on each other
 
