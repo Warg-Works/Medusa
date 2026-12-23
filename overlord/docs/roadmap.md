@@ -95,7 +95,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.9.2 T Only the empty line at the start of a block or before a branch goes | test: crates/syntax/tests/gaps.rs | red: 6344b26759ec | green: 81dc7142a75a
   - [x] M2.9.3 T Formatting neither attaches nor detaches documentation | test: crates/syntax/tests/detached.rs | red: 6f2e2df4ec98 | green: 65a06b835add
   - [x] M2.9.4 T A pattern in parentheses is a group and gets no comma | test: crates/syntax/tests/pattern_group.rs | red: d942701b25f5 | green: 74a00c7bda8e
-- [ ] M2.10 F Source files end in .dusa
+- [x] M2.10 F Source files end in .dusa | gate: 313ac458460a
   - [x] M2.10.1 T check and fmt read a .dusa file and refuse every other extension | test: crates/cli/tests/extension.rs | red: ee8c6dc9ab93 | green: fb8aee09fbd1
 
 ### [ ] M3 Names and types | depends: M2 | covers: FR-3, FR-4, FR-54, NFR-2
@@ -271,7 +271,7 @@ Build on Windows as on Linux, and everything in the specification is done and ch
 - (M1) `crates/backend/src/driver.rs:287` — add a regression for a directory occupying the destination: require M8003, preservation of the directory and contents, and no staging left behind after `build` or `run`. This extends the diagnostic case from the first hunt; the mutation that ignored the rename result survived.
 - (M1) `crates/cli/src/main.rs:119` — test with a stand-in ELF that checks its `argv[0]` against the published path. Omitting the argument survived mutation testing.
 - (M1) `crates/cli/src/main.rs:121–125` — test exec failure on a `noexec` output filesystem and require the published path in text and JSON. Omitting the path survived mutation testing.
-- (M1) `crates/cli/src/main.rs:85` — `medusa build main.dusa`, `run main.dusa` and `build .` say only `Invalid argument "main.dusa"`. D-27 promises that without `--thin` both commands say that source cannot be compiled yet. Exit status 2 is right.
+- (M1) `crates/cli/src/main.rs:85` — `medusa build main.med`, `run main.med` and `build .` say only `Invalid argument "main.med"`. D-27 promises that without `--thin` both commands say that source cannot be compiled yet. Exit status 2 is right.
 - (M1) `crates/cli/src/main.rs:58–60` — no production code calls `with_help`, though the brief promises a next step where something can be done. `--help`, `help`, an unknown command and a missing part of the installation give none.
 - (M1) `native/lib/dialect.cpp:46–62` — an unknown `medusa.` attribute on a function argument (`arg_attrs = [{medusa.x = 1 : i32}, {}, {}]`) compiles with `MD_OK` and is lost; the brief makes it `MD_INVALID_IR`. Add the case to `native/tests/refusals_test.cpp`. Rust never writes such an attribute in M1.
 - (M1) `crates/backend/src/driver.rs:202–206` — a build ended by SIGINT or SIGTERM can leave `target/<profile>/x86_64-linux/.thin-<pid>-<n>` behind, and no later build removes it. 14 of 60 interrupted builds did; the published program stayed intact.
@@ -289,7 +289,7 @@ Build on Windows as on Linux, and everything in the specification is done and ch
 - (M2) `crates/syntax/src/parse/expression.rs:214` — `alias T = int + str` is accepted though Appendix A does not allow `+` in a type expression.
 - (M2) `crates/syntax/src/parse.rs:262` — 127 nested parentheses pass, but exactly 128 signal M1013 at the literal even though the stated limit permits 128.
 - (M2) `crates/syntax/src/lib.rs:78` — `X = ! !` reports two M1003 diagnostics on one line despite the first-message-per-line rule in M2.
-- (M2) `crates/cli/src/main.rs:84` — `build entry-policy.dusa` correctly exits 2 and suggests `--thin`, but neither text nor JSON names the rejected filename.
+- (M2) `crates/cli/src/main.rs:84` — `build entry-policy.med` correctly exits 2 and suggests `--thin`, but neither text nor JSON names the rejected filename.
 - (M2) `crates/conformance/src/case.rs:99` — unknown `machine` reports the case and value but gives no line or column; the runner has no JSON form for this rejection.
 - (M2) `crates/conformance/src/main.rs:170` — a case with `codes = []` gets an unexpected invocation error if the case command already requests `--json`.
 - (M2) `crates/conformance/src/observe.rs:99` — an exit-0 command with a schema-1 JSON summary reporting exit 1 passes an `exit = 0, codes = []` case. Compare the summary with the observed child result.
