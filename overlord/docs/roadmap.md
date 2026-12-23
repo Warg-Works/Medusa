@@ -84,6 +84,10 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.5.2 T tools/dev.py cases runs the syntax cases and those of M1 | test: tools/cases_test.py | red: 8dcb5cd5b183 | green: dc63f265edb5
 - [x] M2.6 F Fix: Expected test failures do not swamp the host crash reporter | gate: 40cc9806f9d1
   - [x] M2.6.1 T Container and native test children inherit a one-byte core limit | test: tools/core_limit_test.py | red: e3d061877f00 | green: 6d1e04c096f8
+- [ ] M2.7 F Fix: What the first hunt found in check and fmt
+  - [ ] M2.7.1 T The target policy of main is read the same on one line and on several | test: crates/syntax/tests/policy.rs
+  - [ ] M2.7.2 T Access words and copy are names where nothing follows that they describe | test: crates/syntax/tests/binders.rs
+  - [ ] M2.7.3 T check accepts what fmt writes, also where a bracket takes no last comma | test: crates/cli/tests/round_trip.rs
 
 ### [ ] M3 Names and types | depends: M2 | covers: FR-3, FR-4, FR-54, NFR-2
 
@@ -283,3 +287,7 @@ Build on Windows as on Linux, and everything in the specification is done and ch
 - (M2) `crates/conformance/src/observe.rs:29` — mutation that ignores trailing whitespace survived; add expected `"ready"` vs actual `"ready\n"`. The unmutated runner rejects this exact mismatch.
 - (M2) `crates/syntax/src/format/wrap.rs:60` — mutation permitting a break inside `is not` survived; long-input wrapping coverage does not assert that the two words stay together.
 - (M2) `crates/cli/src/source_file/replace.rs:30–36` — the identity check and atomic rename are separate; do not claim they guarantee an editor's intervening write is preserved. Defensive code inspection only; no race was exercised.
+- (M2) `crates/syntax/src/parse/statement.rs`, path after `on` — `on gpu[0,]:` is accepted though `path_index` in Appendix A has no comma. Require M1012 at the comma.
+- (M2) `crates/syntax/src/parse/declaration.rs`, contract — `where effects borrows a.b` is rejected at `a`, though a parameter can be named `effects`.
+- (M2) `crates/syntax/src/parse/declaration.rs`, associated type — `type A: extern` in a trait is rejected, though `extern` is a contextual word and can name a type.
+- (M2) `crates/syntax/src/parse/statement.rs`, assignment — `(a, b=c) = d` is rejected at `=`, though `target` in Appendix A allows a named target without a path. Decide first whether the grammar should require the path.

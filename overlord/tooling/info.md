@@ -32,11 +32,11 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 
 - Session type: New Project
 - Workflow:
-- Current step and substep: 3.3
-- Step file: overlord/3_development_loop/3_tasks/skills.md
+- Current step and substep: 3.4
+- Step file: overlord/3_development_loop/4_build_task/skills.md
 - Status: Active
-- Last confirmed decision: Bug hunt in M2: failed.
-- Next action: Add a task for each bug that the hunt found in module M2 (overlord/docs/reviews/M2.md), best in a new feature 'Fix: ...'. They were all wrong: record why with hunt --id M2 --outcome passed.
+- Last confirmed decision: Check 4f969e7cea47 failed for M2.7.3.
+- Next action: Write least code to make M2.7.1 pass, then run check, then gate it.
 - Skipped steps or substeps:
 
 ### Step Checklist

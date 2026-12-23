@@ -942,3 +942,4 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2026-12-23 | 1.11 says what `\u{...}` holds: one or more hexadecimal digits, with leading zeros allowed. | The dispute about the test of M2.2.2 |
 | 2026-12-23 | 1.1 says that a field, parameter or variable cannot be named `to`. The rule itself is unchanged. | The disputes about the tests of M2.2.5 and M2.2.6 |
 | 2026-12-23 | Appendix A and 1.N3 say that a space before the bracket does not decide whether `shared` and `weak` begin a type. Their place does. | The dispute about the test of M2.3.1 |
+| 2026-12-23 | Appendix A says when an access word or `copy` is a name. 1.N3 adds the target policy and the index after `on` to the brackets without a last comma. The grammar is unchanged. | The first bug hunt in M2 |

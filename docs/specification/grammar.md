@@ -4,7 +4,7 @@ Part of the [Medusa specification](../specification.md). Clause numbers are fixe
 
 ### Appendix A. Core grammar
 
-EBNF uses quotes for terminals, `|` for alternatives, brackets for optional elements and braces for zero or more repetitions. `NL`, `INDENT` and `DEDENT` follow 1.1. `ID`, `NUMBER`, `STRING` and `DOC` denote identifiers, numeric literals, strings and documentation blocks. `EOF` ends the file. `True`, `False` and `None` are literals. A contextual keyword is an `ID` outside its keyword position, as in `x.to(device)` or `write: T`. Section 1.1 limits this for `to` and `step`.
+EBNF uses quotes for terminals, `|` for alternatives, brackets for optional elements and braces for zero or more repetitions. `NL`, `INDENT` and `DEDENT` follow 1.1. `ID`, `NUMBER`, `STRING` and `DOC` denote identifiers, numeric literals, strings and documentation blocks. `EOF` ends the file. `True`, `False` and `None` are literals. A contextual keyword is an `ID` outside its keyword position, as in `x.to(device)` or `write: T`. An access word or `copy` is in its keyword position only when what it describes follows, on the same line or a later one in the brackets. So `(read, write) => read + write` has two parameters, `(write a) => 1` has one with an access, and `a[write to n]` begins at a variable `write`. Section 1.1 limits this for `to` and `step`.
 
 ```ebnf
 file          = { item } EOF
