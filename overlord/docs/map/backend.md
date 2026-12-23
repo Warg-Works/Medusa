@@ -9,7 +9,7 @@ Calls the native library in a child process, compares its answer with the plan, 
 - **Layer:** Build
 - **Uses:** [plan](plan.md), [report](report.md)
 - **Used by:** [cli](cli.md)
-- **Libraries:** serde_json
+- **Libraries:** serde, serde_json
 - **Overview:** [graph.md](../../tooling/graph.md)
 
 ## Files
@@ -19,6 +19,7 @@ In `crates/backend/src`.
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
 | `lib.rs` | Calls the native library in a child process, compares its answer with the plan, and links. | - | - |
+| `validate.rs` | Validates the native ELF header and metadata against the independent Rust plan. | LLVM_MAJOR, LLVM_MINOR, validate | - |
 
 ## Tests and examples
 

@@ -40,7 +40,7 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
 - [ ] M1.2 F Rust knows what it asked for
   - [x] M1.2.1 T A message without a place in a file is written as text and as JSON | test: crates/report/tests/unplaced.rs | red: 58a97ae44a03 | green: 82328d1da0dc
   - [x] M1.2.2 T The plan of the thin program holds its contract, places and settings | test: crates/plan/tests/thin.rs | red: 844b6e476e2c | green: b5f99a807852
-  - [ ] M1.2.3 T Metadata that differ from the contract or are damaged are rejected | test: crates/backend/tests/validate.rs
+  - [x] M1.2.3 T Metadata that differ from the contract or are damaged are rejected | test: crates/backend/tests/validate.rs | red: 3cef0d82dc69 | green: 9fa65ee56273
 - [ ] M1.3 F medusa builds and runs the program
   - [ ] M1.3.1 T The runtime writes output, and a trap names check, values and place | test: crates/runtime/tests/runtime.rs
   - [ ] M1.3.2 T medusa build makes a working program in both profiles | test: crates/cli/tests/build.rs
