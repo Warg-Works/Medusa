@@ -1,4 +1,4 @@
-"""Run the compiler, headless startup, and style-board checks from one command."""
+"""Run the compiler, case runner, startup, and style-board checks from one command."""
 
 from pathlib import Path
 import subprocess
@@ -9,6 +9,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     for label, script, *args in (
         ("Native and Rust tests, including the ordinary build", "tools/dev.py", "test"),
+        ("Case selection and installed test build", "tools/cases_test.py"),
         ("Headless startup", "tools/startup_test.py"),
         ("Style-board accessibility", "tools/dev.py", "accessibility"),
     ):

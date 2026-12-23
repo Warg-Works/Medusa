@@ -76,6 +76,10 @@ def native(action, args):
         test(args, out, env)
         return
 
+    if action == "cases":
+        cases(args, out, env)
+        return
+
     build(out, env)
     if action == "run":
         work = out / "work"  # the checkout can be read-only, and target/ is made here
@@ -97,7 +101,7 @@ def build(out, env):
 
 def lay_out(out, env):
     """Link the parts beside medusa as in the release archive, where it looks for them."""
-    target = out / "cargo-target"
+    target = Path(env["CARGO_TARGET_DIR"])
     libraries = out / "native" / "lib"
     parts = {
         "ld.lld": Path(shutil.which("ld.lld", path=env["PATH"])),
@@ -114,6 +118,24 @@ def lay_out(out, env):
         link.symlink_to(source)
 
 
+def cases(ids, out, env):
+    """Build the testing installation separately from the ordinary build and run case files."""
+    target = out / "case-target"
+    case_env = dict(env, CARGO_TARGET_DIR=str(target))
+    cmake(out, env, "medusa_backend", "medusa_backend_testing", *STAND_INS)
+    run([
+        "cargo", "build", "--locked", "-p", "cli", "--features", "cli/testing",
+        "-p", "runtime", "-p", "conformance",
+    ], env=case_env)
+    lay_out(out, case_env)
+    words = (sys.executable, "tools/dev.py", "test", "--", "rust")
+    command = [target / "debug" / "conformance", "--medusa", target / "debug" / "medusa",
+               "--cases", ROOT / "cases"]
+    for word in words:
+        command.extend(("--test-command", word))
+    run([*command, "--", *ids], env=env)
+
+
 def test(args, out, env):
     """Run all tests or a named selection: native NAME..., rust (CRATE TEST)..., release."""
     cargo = ["cargo", "test", "--locked"]
@@ -124,6 +146,7 @@ def test(args, out, env):
             lay_out(out, env)
             run([*cargo, "--workspace", "--features", "cli/testing"], env=env)
             test(["release"], out, env)
+            cases([], out, env)
         case ["native", first, *more]:
             names = [first, *more]
             cmake(out, env, *(f"{name}_test" for name in names))
@@ -162,15 +185,18 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
         epilog="Pass arguments to Medusa with run -- <arguments>. Select one test with "
-               "test -- native NAME, test -- rust CRATE TEST or test -- release.",
+               "test -- native NAME, test -- rust CRATE TEST or test -- release. "
+               "Select conformance cases with cases -- ID [ID...].",
     )
-    parser.add_argument("action", choices=("build", "run", "lint", "test", "accessibility", "audit"))
+    parser.add_argument(
+        "action", choices=("build", "run", "lint", "test", "cases", "accessibility", "audit"),
+    )
     arguments = sys.argv[1:]
     separator = arguments.index("--") if "--" in arguments else len(arguments)
     options = parser.parse_args(arguments[:separator])
     forwarded = arguments[separator + 1:]
-    if separator != len(arguments) and options.action not in ("run", "test"):
-        parser.error("only run and test accept arguments, after --")
+    if separator != len(arguments) and options.action not in ("run", "test", "cases"):
+        parser.error("only run, test and cases accept arguments, after --")
     try:
         if options.action in ("accessibility", "audit"):
             web(options.action)
