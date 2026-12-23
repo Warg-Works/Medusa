@@ -115,7 +115,7 @@ def lay_out(out, env):
 
 
 def test(args, out, env):
-    """Run all tests or a named selection: native NAME..., rust CRATE TEST, release."""
+    """Run all tests or a named selection: native NAME..., rust (CRATE TEST)..., release."""
     cargo = ["cargo", "test", "--locked"]
     match args:
         case []:
@@ -130,18 +130,19 @@ def test(args, out, env):
             selection = "|".join(re.escape(name) for name in names)
             run(["ctest", "--preset", "dev", "--tests-regex", f"^({selection})$"],
                 cwd=ROOT / "native", env=env)
-        case ["rust", "cli", name]:
-            cmake(out, env, "medusa_backend", "medusa_backend_testing", *STAND_INS)
-            run(["cargo", "build", "--package", "runtime", "--locked"], env=env)
-            lay_out(out, env)
-            run([*cargo, "--package", "cli", "--features", "testing", "--test", name], env=env)
-        case ["rust", crate, name]:
-            run([*cargo, "--package", crate, "--test", name], env=env)
+        case ["rust", *pairs] if pairs and len(pairs) % 2 == 0:
+            if "cli" in pairs[::2]:
+                cmake(out, env, "medusa_backend", "medusa_backend_testing", *STAND_INS)
+                run(["cargo", "build", "--package", "runtime", "--locked"], env=env)
+                lay_out(out, env)
+            for crate, name in zip(pairs[::2], pairs[1::2], strict=True):
+                features = ["--features", "testing"] if crate == "cli" else []
+                run([*cargo, "--package", crate, *features, "--test", name], env=env)
         case ["release"]:
             build(out, env)
             run([sys.executable, "tools/release_build_test.py", out], env=env)
         case _:
-            raise RuntimeError("test takes: native NAME [NAME...], rust CRATE TEST or release")
+            raise RuntimeError("test takes: native NAME [NAME...], rust (CRATE TEST)... or release")
 
 
 def web(action):
