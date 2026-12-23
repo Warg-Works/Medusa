@@ -108,3 +108,8 @@ What the next session needs and no other record says. Keep it under a page: dele
 
 - Written: a "Try the built-in program" section in `README.md` (commands, results, exit statuses, where the program lands) and the changed test commands. Interfaces stay described in `docs/specification/contracts.md` and the doc comments; no code was touched, so no new hunt is due. `report::summary_json` has no doc comment: add one with the next change of that file.
 - Run while writing: `dev.py run` with indexes 1, -1, 3, -4, `build`, `--version`, and `dev.py test -- rust report unplaced`, `native versions`, `release`. All gave what the README says. This is not the module check.
+
+## M1, module check and gate
+
+- Final check `2bd5a3d33b20` passed on Linux and M1 is gated. `tools/check.py` runs the native and Rust suites (including the ordinary-build fault check), the standalone headless startup script, and the affected style-board checks in one command. The affected Python scripts are standalone checks, not pytest cases.
+- The only changes to compiler source after the follow-up hunt are traceability comments for FR-35 and NFR-2; no behavior changed. M1 is headless. Next: independent M1 review (`3.6-review`, OpenCode Opus high). Nothing was pushed or merged.

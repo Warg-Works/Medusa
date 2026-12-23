@@ -31,6 +31,7 @@ fn main() -> ExitCode {
 
 fn finish(json: bool, exit: u8, diagnostic: Option<Diagnostic>) -> ExitCode {
     let errors = usize::from(diagnostic.is_some());
+    // @spec NFR-2 — report the same rejection details in text and JSON, without color.
     if let Some(diagnostic) = diagnostic {
         eprintln!(
             "{}",

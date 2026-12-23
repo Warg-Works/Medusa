@@ -29,7 +29,8 @@ flowchart LR
     plan -->|"MLIR text, expected contract"| backend["backend"]
     backend <-->|"C ABI in a child process: module, object or PTX with metadata"| native["native, C++ and LLVM"]
     runtime["runtime"] -->|Static library| backend
-    backend -->|Validated and linked| program[("target/: program, kernels")]
+    backend -->|Validated and atomically published| program[("target/: program, kernels")]
+    backend -->|"Open handle to this build for run"| cli
     program -->|"Copies and launches, through the linked runtime"| driver["NVIDIA driver"]
 ```
 
@@ -79,7 +80,7 @@ What the component map does not show.
 | Cases | Acceptance cases as files | `cases` | Planned |
 | Grammar | Coloring rules for extension and website | `grammar` | Planned |
 | Packaging | Archive and sysroot | `packaging` | Planned |
-| Development commands | `tools/dev.py` builds and checks in the output folder of D-12 | `tools` | Setup |
+| Development commands | `tools/dev.py` builds and checks in the output folder of D-12; `tools/check.py` runs the combined suite | `tools` | Setup and module checks |
 | NVIDIA driver | External, `libcuda.so.1`, loaded by the runtime | – | External |
 | LLVM and MLIR 23.1, lld | External, from Fedora 45 | – | External |
 

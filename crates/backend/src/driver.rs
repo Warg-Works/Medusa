@@ -153,6 +153,7 @@ fn lower(executable: &Path, plan: &Plan) -> Result<Vec<u8>, Failure> {
                 )
                 .cause(first_diagnostic(&diagnostics)));
             }
+            // @spec FR-35 — only an artifact checked against the Rust plan reaches the linker.
             crate::validate::validate_for_llvm(plan, &artifact, &metadata, Some(&llvm)).map_err(
                 |diagnostic| Failure {
                     diagnostic,
