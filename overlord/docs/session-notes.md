@@ -213,3 +213,9 @@ What the next session needs and no other record says. Keep it under a page: dele
 ## Missed so far
 
 - Test launch resource limits: check the exact limit inherited by a child, not just the command's exit status, before running expected-failure fixtures.
+
+## M2, first hunt returned while M2.6 is open
+
+- The [pending hunt report](hunts/M2-first.md) has three independently reproduced blockers: `fmt` inserts a forbidden comma in an entry policy, `check` rejects a valid multiline entry policy, and a closure rejects untyped contextual identifiers. Reproductions after the pause used capped, non-aborting probes; no suite was started.
+- Finish M2.6 first. The hunt tool refuses to record a result while that feature is unticked; after its bounded check and gate, record `work.py hunt --id M2 --outcome failed --markdown-file overlord/docs/hunts/M2-first.md` and plan the three test-first repairs before M2's final check. No product code changed here.
+- Missed so far: format-then-check must read the rewritten file through the CLI, and grammar tests must cover a newline within balanced delimiters and contextual words without a modifier operand.
