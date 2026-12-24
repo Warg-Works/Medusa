@@ -98,6 +98,9 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
 - [x] M2.10 F Source files end in .dusa | gate: 313ac458460a
   - [x] M2.10.1 T check and fmt read a .dusa file and refuse every other extension | test: crates/cli/tests/extension.rs | red: ee8c6dc9ab93 | green: fb8aee09fbd1
 - [ ] M2.11 F Fix: What the second review found in fmt
+  - [ ] M2.11.1 T A comment line before a closing bracket is no element | test: crates/syntax/tests/last_comment.rs
+  - [ ] M2.11.2 T An added comma counts for its line, also with a comment behind it | test: crates/syntax/tests/comma_width.rs
+  - [ ] M2.11.3 T A comment line before an operator stands as deep as the operator | test: crates/syntax/tests/operator_comment.rs
 
 ### [ ] M3 Names and types | depends: M2 | covers: FR-3, FR-4, FR-54, NFR-2
 
@@ -318,7 +321,6 @@ Build on Windows as on Linux, and everything in the specification is done and ch
 - (M2) `crates/syntax/src/format.rs` — spaces at the end of a `#` comment stay, and `fmt --check` accepts them. 1.N3 does not say which is right.
 - (M2) `crates/syntax/src/format/wrap.rs`, `paint` — the part of a line before a bracket that breaks is measured without this bracket, so a line can have 101 columns although an earlier bracket in it could break. Test a first part of exactly 100 columns.
 - (M2) `crates/syntax/src/format.rs`, end of a declaration — a comment at the end of the file or detached documentation directly behind a block gets no empty line before it, though 1.N3 asks for one after each declaration with a block.
-- (M2) `crates/syntax/src/format/wrap.rs:301,445` — the comma that `fmt` adds is not counted when a block comment stands behind the last element, as in `last #[ c ]#`, so a line can get 101 columns and the next run breaks it. Test at exactly 100 columns without the comma.
 - (M2) `crates/syntax/src/format/wrap.rs:223` — `(k=b)` in a pattern is a tuple of one. Broken by a comment it gets a comma, which then counts for the width, so a line of exactly 100 columns around it can break only on the next run. 1.N3 says that an added comma does not count.
 - (M2) `crates/syntax/src/format.rs:285–291` — a block comment before code on the same line hides the start of a block, `else` and a declaration: `fn f():`, empty line, `    #[ a ]# x = 1` keeps the empty line, so does `#[ a ]# else:`, and `#[ a ]# fn g():` gets none before it. Stable, but against 1.N3.
 - (M2) `README.md`, Install — `git clone` gives `main`, which holds only the licence until Milestone A ends, so whoever reads the README on `dev` cannot follow it. Name the branch (`git clone -b dev`) until then.

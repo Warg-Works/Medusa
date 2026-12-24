@@ -957,3 +957,4 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2026-12-23 | Appendix A says that `write (` in an index has the tree of a call, and that name resolution finds the access before a type in parentheses. The grammar is unchanged. | The second bug hunt in M2 |
 | 2026-12-23 | 1.N3 says which of several equally long brackets breaks, and which empty lines around comments and documentation stay. Appendix A says that `(p)` in a pattern is a group. The grammar is unchanged. | The review of M2 |
 | 2026-12-23 | Added D-32: source files end in `.dusa` instead of `.med`, everywhere and without an alias. This changes FR-56, 8.1, 9.1, 11.1, 11.2, the formats, the cases and the examples. | The user's decision before the signoff of M2 |
+| 2026-12-23 | 1.N3 says how deep a comment line before a closing bracket stands, that it is no element, and that an added comma counts for the length of its line. | The second review of M2 |

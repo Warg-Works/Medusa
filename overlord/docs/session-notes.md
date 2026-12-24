@@ -368,3 +368,11 @@ What the next session needs and no other record says. Keep it under a page: dele
 - Worth adding to that test: generated brackets in a common style with `#` comments. That found the defect in 2 % of the files, while mixtures of random lines hardly met it.
 - After M2.11: what `resume` says about hunt and documentation, a fresh `tools/check.py` module check, and the review of this fix only. The plan of the user stays: then sign off, look for private details in what goes out, merge into `dev`, hand over and stop before M3.
 - No product code or test changed. Nothing pushed or merged.
+
+## M2.11, repairs of the second review planned, tests written
+
+- Three tasks, all in `broken` and `paint` of `crates/syntax/src/format/wrap.rs`: M2.11.1 `last_comment.rs` (`e1b364e3a70a`), M2.11.2 `comma_width.rs` (`67c614127809`), M2.11.3 `operator_comment.rs` (`ad2d9f8fde35`). Each red fails for its defect. No product code changed. What to do stands in `M2.md`.
+- Decided on auto: M2.11.2 was a Backlog row of the review and M2.11.3 is new, and both are done now, because they break the same rules of 1.N3 in the same lines. 1.N3 got two clarifications, with a row in the history. FR-1 is unchanged, so nothing waits for the user.
+- A trial in a scratch copy, since removed, passed all tests of `syntax`. Before M2.11.2, all 90 unstable files of 144,613 with block comments were gone with that one change; files with only `#` comments were stable with M2.11.1 alone.
+- After M2.11: what `resume` says about hunt and documentation, a fresh `tools/check.py` module check, and the review of this fix only. The plan of the user stays: then sign off, look for private details in what goes out, merge into `dev`, hand over and stop before M3.
+- Worth telling the user at the signoff: the Backlog row about the README, whose `git clone` gives `main`, which has no code before Milestone A ends.
