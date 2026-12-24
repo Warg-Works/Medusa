@@ -303,7 +303,7 @@ What the next session needs and no other record says. Keep it under a page: dele
 - The independent review of M2 found four serious defects, all in the formatter, recorded in [reviews/M2.md](reviews/M2.md) and each run again with the built `medusa`: an unstable choice between equally wide brackets, the wrong empty line removed between comments, detached documentation attached to the next member, and a comma added to a parenthesized pattern. 13 smaller findings went to the Backlog. The review tool tests nothing: no check was run for a gate here.
 - M2 is reopened and M2.9 has no tasks yet. The planner adds one task with its own regression for each defect, test first. Assert the exact text of the first `fmt`, that a second `fmt` changes nothing, that `fmt --check` passes, and that the outline of the tree and the M1014 warning are the same before and after. Say the rule for a tie in 1.N3, and in Appendix A that `(p)` in a pattern is a group.
 - M23 (call of `write` with several arguments) is untouched. After M2.9: hunt or review of the fixes as `resume` says, documentation, a fresh `tools/check.py` module check, and the review of the fixes.
-- To run the built `medusa` by hand, use the image that `tools/dev.py` names. `localhost/wargworks-check` prints a harmless glibc warning on standard error.
+- To run the built `medusa` by hand, use the image that `tools/dev.py` names. Another local Python image prints a harmless glibc warning on standard error.
 - No product code or test changed. Nothing pushed or merged.
 
 ## Missed so far
@@ -398,3 +398,4 @@ What the next session needs and no other record says. Keep it under a page: dele
 - The independent review of M2.11 found no serious defect. Three defects of `fmt` that need rare input and one gap in the tests went to the Backlog; the three were run again with the built `medusa`. No code or test changed, so no new hunt, documentation or module check is due.
 - Repair the first of them first, with M23 or the next change of `wrap.rs`: M2.11.3 brought it in, and two block comments on lines of their own before an operator make `fmt --check` fail right after `fmt`.
 - The unpushed commits from `origin/dev` on were searched for private details, in files, history, messages and authors. There are no credentials, home paths or addresses other than the author's, which is already public. One finding: a note of the first review, from `c406038` on, names a local container image of another project of the user. Nothing goes to GitHub until the user has decided about it.
+- The user decided: the name is out of the current file, the history stays as it is, and `dev` may be pushed with it. Do not ask about it again. Before the push search only what was committed after this note.
