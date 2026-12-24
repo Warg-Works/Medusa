@@ -403,3 +403,10 @@ What the next session needs and no other record says. Keep it under a page: dele
 ## Pause after each module
 
 - The user reaffirmed: merge the signed-off module into `dev` under the configured auto policy. After a milestone's last module, do its tidy-up and merge that into `dev` too. Then hand over and stop without planning or starting the next module. M2 is not the last module of Milestone A, so no milestone tidy-up is due now. A merge into `main` still requires explicit approval of that exact merge.
+
+## M2, merged and paused
+
+- Signed off M2 under the configured auto approval after the passing Linux module check (`5e4df21030ab`) and the third independent review. Audited the additional commits and their metadata against the public baseline; no new private details found.
+- `python3 tools/check.py` passed again on signoff commit `1518e7d`. GitHub PR #2 merged into `dev` as `e11da13`; the merge tree matches the checked branch. The public tag `v0.1.0-2` points to that merge, and local `dev` was fast-forwarded to it. `main` was not changed.
+- Verified the README's GitHub clone of `dev` and, in the Linux development image with an isolated install directory, its Cargo install, exact formatted example, clean `fmt --check`, and tab diagnostic. The host has no Cargo.
+- M23 remains open for the contextual `write(...)` ambiguity. The first finding in M2's third review (consecutive standalone block comments before a wrapped operator) takes priority when revisiting the formatter. The user confirmed to finish the PR and tag before stopping. No M3 planning or implementation began; wait for the user to resume.
