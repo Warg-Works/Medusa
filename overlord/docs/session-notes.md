@@ -387,3 +387,8 @@ What the next session needs and no other record says. Keep it under a page: dele
 
 - M2.11 only repairs where `fmt` puts comments and commas, so `docs/commands.md` and `docs/development.md` stay as they are. The README install now clones `dev` (`git clone -b dev`), because `main` has no code before Milestone A ends; this closes that Backlog row. Change it back to a plain clone when Milestone A goes into `main`.
 - The README example gave its shown result with the current build. Not run: the clone from GitHub, which needs the push of `dev`. This is not the module check.
+
+## M2, module re-gated after M2.11
+
+- Fresh Linux module check `5e4df21030ab` passed on `0f5bac5`: the one-byte core-limit preflight, all five native tests, Rust workspace, ordinary build, eight conformance cases and case selection, headless startup, and the four style-board accessibility configurations. The M2 gate accepted this receipt.
+- Next: independent review of M2.11, then delegated signoff if it passes. The README now points to `dev`; the public clone has not been verified. M23 remains open. Nothing pushed or merged; audit the outgoing tree, history and commit metadata before any public push, then merge only into `dev` and stop before M3.
