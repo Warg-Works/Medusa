@@ -6,7 +6,7 @@ mod support;
 use support::{Folder, PROFILES, diagnostics, expect_diagnostic, run, text};
 
 const TRAP: &str =
-    "trap: index 3 is out of range for length 3, in values[index]\n  --> thin.med:2:12\n";
+    "trap: index 3 is out of range for length 3, in values[index]\n  --> thin.dusa:2:12\n";
 
 #[test]
 fn passes_on_output_and_exit_status() {

@@ -1,0 +1,4 @@
+fn main():
+    values = [10, 20, 30]
+    turned = values[to step -1].copy()
+    print(len(turned))

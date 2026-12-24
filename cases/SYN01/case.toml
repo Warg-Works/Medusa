@@ -1,0 +1,26 @@
+id = "SYN01"
+requirement = "FR-1"
+gate = 1
+level = ""
+
+# The four spacings are one program, so all four become the same text.
+[[run]]
+command = ["check", "main.dusa"]
+codes = []
+
+[[run]]
+command = ["fmt", "main.dusa"]
+codes = []
+files = { "main.dusa" = """
+record A:
+    id: u32
+
+record B:
+    id: u32
+
+record C:
+    id: u32
+
+record D:
+    id: u32
+""" }

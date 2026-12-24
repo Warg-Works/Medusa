@@ -1,6 +1,6 @@
 # Roadmap
 
-Version: 0.1.0-1
+Version: 0.1.0-2
 
 <!--
 Work has names: milestones A to Z, then AA, AB; modules M1, M2; features M1.1; tasks M1.1.1. A name never changes and says nothing about the version.
@@ -54,11 +54,53 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
 - [x] M1.5 F Fix: each concurrent run executes its own build | gate: 28488049d4ad
   - [x] M1.5.1 T medusa run starts the program it built while others build in the same folder | test: crates/cli/tests/overlap.rs | red: 4afa4c2099ed | green: 1c79da8e551f
 
-### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2
+### [x] M2 Source text and messages | depends: none | covers: FR-1, NFR-2 | deviates: D-29, D-30, D-31, D-32 | ui: none | path: full | hunts: 3 | failed hunts: 3 | hunted: 2026-12-23 0394acc88022 671379e666d8 | leftovers: M23 | docs: 2026-12-23 | gate: 5e4df21030ab | inspected: 2026-12-23 b2ae344ae281 | signoff: 2026-12-23 | version: 0.1.0-2 | review: pending
 
 Lexer, tree that keeps everything, recovery after errors, `medusa fmt`, messages as text and JSON, the runner for cases, and a small `check` for one file, which M9 completes. Settles Q-2.
 
 Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/specification/cases.md#syn02), [SYN06](../../docs/specification/cases.md#syn06), [SYN10](../../docs/specification/cases.md#syn10), [SYN11](../../docs/specification/cases.md#syn11)
+
+- [x] M2.1 F A message points at its place in the source | gate: 3ba9877626f9
+  - [x] M2.1.1 T A message with a place is written as text and as JSON | test: crates/report/tests/placed.rs | red: 44f11815dd5e | green: ed19024b4d4f
+  - [x] M2.1.2 T Messages come in one order, at most 100 of a kind, and the summary counts all | test: crates/report/tests/order.rs | red: deec4e5bb712 | green: 4ed2c43a4b92
+- [x] M2.2 F Source text becomes a tree that keeps every byte | gate: 635d5bec28ab
+  - [x] M2.2.1 T Every byte is kept, and what is no Medusa text is named | test: crates/syntax/tests/characters.rs | red: 0842c57dbe6a | green: e17fed857387
+  - [x] M2.2.2 T Strings, escapes and the fields of interpolated strings | test: crates/syntax/tests/strings.rs | retest: c94f8f39b81f3a86ffd7be7103106f155efac1c86105df2625afdf3a0ba37fcf | red: b7d60966f82f | green: a18e202d25d8
+  - [x] M2.2.3 T Lines, blocks, brackets, comments and documentation | test: crates/syntax/tests/lines.rs | red: 35417b13a1f8 | green: 36b5465eb106
+  - [x] M2.2.4 T Every operator binds as in 1.9 and every expression has its node | test: crates/syntax/tests/expressions.rs | red: fd898b6d582c | green: 3e12eed5a5c5
+  - [x] M2.2.5 T Every declaration and type has its node, and every example parses | test: crates/syntax/tests/declarations.rs | retest: f4dc4de65be8ca94a4b18439a6ae88e30fddd5d67ee491899cf590e4bfe43167 | red: 4bdff3903ad7 | green: 76155b4b4984
+  - [x] M2.2.6 T Every statement and pattern has its node | test: crates/syntax/tests/statements.rs | retest: 7a27adec15f297ea0ed25aa281d7b9195d436edbb4cdddbadb6d524a72b2a0de | red: 508a0a88164d | green: 97767f0ac715
+  - [x] M2.2.7 T One mistake gives one message, and no input crashes or hangs the parser | test: crates/syntax/tests/recovery.rs | red: 848e0e0bf37e | green: 87f6b9fa6ffe
+  - [x] M2.2.8 T The list of codes shows the real messages | test: crates/syntax/tests/codes.rs | red: f3edeb975eb8 | green: 030a85ae6803
+- [x] M2.3 F Formatting gives one layout | gate: 0cbe603be4e5
+  - [x] M2.3.1 T Spaces, indentation and empty lines | test: crates/syntax/tests/layout.rs | red: 1d1c13fa1ea8 | green: e435b1795cec
+  - [x] M2.3.2 T A line of more than 100 columns is broken in its brackets | test: crates/syntax/tests/breaking.rs | red: aa94dbb203c8 | green: 9d55da8135aa
+  - [x] M2.3.3 T Every comment stays, at its place | test: crates/syntax/tests/comments.rs | red: e5c6d8b6634c | green: cf20300a0579
+- [x] M2.4 F medusa check and medusa fmt work on one file | gate: 191098a6642d
+  - [x] M2.4.1 T check reports every mistake as text and as JSON, and a wrong command line is named | test: crates/cli/tests/check.rs | red: 79f748f94e33 | green: 348a46a04535
+  - [x] M2.4.2 T fmt writes the layout without damaging a file, and fmt --check only reports | test: crates/cli/tests/fmt.rs | red: 658471aeff24 | green: 8912deb174ba
+- [x] M2.5 F Cases run from files | gate: 09415cbeeb09
+  - [x] M2.5.1 T The runner finds out whether Medusa does what a case asks for | test: crates/conformance/tests/runner.rs | red: ee5949a21f8b | green: c1f6d38694fb
+  - [x] M2.5.2 T tools/dev.py cases runs the syntax cases and those of M1 | test: tools/cases_test.py | red: 8dcb5cd5b183 | green: dc63f265edb5
+- [x] M2.6 F Fix: Expected test failures do not swamp the host crash reporter | gate: 40cc9806f9d1
+  - [x] M2.6.1 T Container and native test children inherit a one-byte core limit | test: tools/core_limit_test.py | red: e3d061877f00 | green: 6d1e04c096f8
+- [x] M2.7 F Fix: What the first hunt found in check and fmt | gate: a0ed1fe31296
+  - [x] M2.7.1 T The target policy of main is read the same on one line and on several | test: crates/syntax/tests/policy.rs | red: 49fbf842c42b | green: c99b51bfed8e
+  - [x] M2.7.2 T Access words and copy are names where nothing follows that they describe | test: crates/syntax/tests/binders.rs | red: 0c33f8b03902 | green: 9debb3df806a
+  - [x] M2.7.3 T check accepts what fmt writes, also where a bracket takes no last comma | test: crates/cli/tests/round_trip.rs | red: 4f969e7cea47 | green: 0fd85a79d4d4
+- [x] M2.8 F Fix: What the second hunt found in check and fmt | gate: 36d29c0c188a
+  - [x] M2.8.1 T An index can call write, and a type in parentheses stays readable | test: crates/syntax/tests/write_call.rs | red: ed0c29790680 | green: 9a31e2be0c01
+- [x] M2.9 F Fix: What the review found in fmt | gate: 80f3ca9a12f0
+  - [x] M2.9.1 T A comma from the formatter does not choose another bracket | test: crates/syntax/tests/ties.rs | red: e207263a66b3 | green: 172057790d5d
+  - [x] M2.9.2 T Only the empty line at the start of a block or before a branch goes | test: crates/syntax/tests/gaps.rs | red: 6344b26759ec | green: 81dc7142a75a
+  - [x] M2.9.3 T Formatting neither attaches nor detaches documentation | test: crates/syntax/tests/detached.rs | red: 6f2e2df4ec98 | green: 65a06b835add
+  - [x] M2.9.4 T A pattern in parentheses is a group and gets no comma | test: crates/syntax/tests/pattern_group.rs | red: d942701b25f5 | green: 74a00c7bda8e
+- [x] M2.10 F Source files end in .dusa | gate: 313ac458460a
+  - [x] M2.10.1 T check and fmt read a .dusa file and refuse every other extension | test: crates/cli/tests/extension.rs | red: ee8c6dc9ab93 | green: fb8aee09fbd1
+- [x] M2.11 F Fix: What the second review found in fmt | gate: 53bdaa76a55d
+  - [x] M2.11.1 T A comment line before a closing bracket is no element | test: crates/syntax/tests/last_comment.rs | red: e1b364e3a70a | green: 6f6ed0f9993d
+  - [x] M2.11.2 T An added comma counts for its line, also with a comment behind it | test: crates/syntax/tests/comma_width.rs | red: 67c614127809 | green: f710b05b6eb2
+  - [x] M2.11.3 T A comment line before an operator stands as deep as the operator | test: crates/syntax/tests/operator_comment.rs | red: ad2d9f8fde35 | green: 9beb501b8804
 
 ### [ ] M3 Names and types | depends: M2 | covers: FR-3, FR-4, FR-54, NFR-2
 
@@ -179,6 +221,7 @@ Cases: [WEB01](../../docs/specification/cases.md#web01), [WEB02](../../docs/spec
 The archive with everything it needs, tried on a fresh Fedora 45, the published speed measurements and the test with newcomers. Settles Q-4 and closes gate 4.
 
 Cases: [INS01](../../docs/specification/cases.md#ins01)
+### [ ] M23 M2 leftovers | depends: M2 | findings: overlord/docs/reviews/M2.md
 
 ## Milestone B AMD and hybrid planning
 
@@ -242,4 +285,45 @@ Build on Windows as on Linux, and everything in the specification is done and ch
 - (M1) `crates/backend/src/driver.rs:128`, `crates/cli/src/main.rs:22` — the child's standard error and its own error are dropped, so M9001 cannot show LLVM's last message or a pipe error. Section 10 of the specification wants what a report needs.
 - (M1) `crates/cli/tests/abi01.rs:10` — does not prove that M6001 names both ABI versions: `1` also matches `IR 1`. Compare the whole phrases.
 - (M1) `crates/report/codes.toml` — the examples of M6002, M8001, M8002, M8003 and M9001 are worded differently from the real messages. Correct them before M21 shows the list, best with a test.
-- (M1) `README.md:5,43` — against the README rule it gives a reason ("to prove the path ...") and says what the program shows itself ("It prints nothing when it succeeds").
+- (M2) `crates/syntax/src/format.rs:108` — `RESULT = left @ right` formats as `RESULT = left @right`; assert normal binary space on both sides of `@`.
+- (M2) `crates/syntax/src/format/wrap.rs:212` — a standalone `#[ first ]#` inside a short list becomes inline; assert it stays on its own line before the next element.
+- (M2) `crates/syntax/src/lex.rs:349` — a bare CR in the format specifier of `$"{value:\r>5}"` is accepted despite §1.1.
+- (M2) `crates/syntax/src/parse.rs:170` — `record R:\n    $[ a ]$\n` exits 0 with only M1014; detached documentation should not prevent M1006 for an empty block.
+- (M2) `crates/syntax/src/parse/declaration.rs:355` — `fn f(*, /, x: int):` is accepted despite §1.5 requiring `/` before `*`.
+- (M2) `crates/syntax/src/parse/expression.rs:214` — `alias T = int + str` is accepted though Appendix A does not allow `+` in a type expression.
+- (M2) `crates/syntax/src/parse.rs:262` — 127 nested parentheses pass, but exactly 128 signal M1013 at the literal even though the stated limit permits 128.
+- (M2) `crates/syntax/src/lib.rs:78` — `X = ! !` reports two M1003 diagnostics on one line despite the first-message-per-line rule in M2.
+- (M2) `crates/cli/src/main.rs:84` — `build entry-policy.med` correctly exits 2 and suggests `--thin`, but neither text nor JSON names the rejected filename.
+- (M2) `crates/conformance/src/case.rs:99` — unknown `machine` reports the case and value but gives no line or column; the runner has no JSON form for this rejection.
+- (M2) `crates/conformance/src/main.rs:170` — a case with `codes = []` gets an unexpected invocation error if the case command already requests `--json`.
+- (M2) `crates/conformance/src/observe.rs:99` — an exit-0 command with a schema-1 JSON summary reporting exit 1 passes an `exit = 0, codes = []` case. Compare the summary with the observed child result.
+- (M2) `crates/conformance/src/observe.rs:29` — mutation that ignores trailing whitespace survived; add expected `"ready"` vs actual `"ready\n"`. The unmutated runner rejects this exact mismatch.
+- (M2) `crates/syntax/src/format/wrap.rs:60` — mutation permitting a break inside `is not` survived; long-input wrapping coverage does not assert that the two words stay together.
+- (M2) `crates/cli/src/source_file/replace.rs:30–36` — the identity check and atomic rename are separate; do not claim they guarantee an editor's intervening write is preserved. Defensive code inspection only; no race was exercised.
+- (M2) `crates/syntax/src/parse/statement.rs`, path after `on` — `on gpu[0,]:` is accepted though `path_index` in Appendix A has no comma. Require M1012 at the comma. `on gpu[write T]:` and other types are accepted there too.
+- (M2) `crates/syntax/src/parse/declaration.rs`, contract — `where effects borrows a.b` is rejected at `a`, though a parameter can be named `effects`.
+- (M2) `crates/syntax/src/parse/declaration.rs`, associated type — `type A: extern` in a trait is rejected, though `extern` is a contextual word and can name a type.
+- (M2) `crates/syntax/src/parse/statement.rs`, assignment — `(a, b=c) = d` is rejected at `=`, though `target` in Appendix A allows a named target without a path. Decide first whether the grammar should require the path.
+- (M2) `crates/syntax/src/parse/declaration.rs:332` — The policy tests assert M1012 and its span for a multiline `target=tpu`, but not the expected policy in the message. “Expected a name” survived; asserting “Expected a target policy, found "tpu"” in text and JSON caught it. The unmutated CLI points to `2:12–2:15`.
+- (M2) `crates/syntax/src/parse/statement.rs`, statement — an expression statement that begins with a variable `on` before an operator that is a word, such as `on is b`, is read as an `on` block and rejected. `(on is b)` works.
+- (M2) `crates/syntax/src/parse/expression.rs:380–407` — `check --json` accepts `a[write(k=dyn T)]` and `a[write(dyn T, 0)]` without a diagnostic, though neither argument list can be a single unnamed type. A bare generic default, `alias A[T=write(dyn Trait)] = T`, is also accepted; the previous parser refused it at `dyn`.
+- (M2) `crates/syntax/src/parse/expression.rs:181` — Removing the first-postfix guard in scratch left all seven existing `write_call` tests green. Require M1012 at `dyn` in `X = a[write(b)(dyn T)]` and `X = a[write.b(dyn T)]`. The unmodified CLI rejects them with JSON spans `1:16–1:19` and `1:15–1:18`, respectively; both were accepted by the mutated parser.
+- (M2) `crates/syntax/src/format/wrap.rs:401` — `alias A = G[write(dyn T  # c` with `)]` on the next line gets a comma after `dyn T`, though a parenthesized type takes none in Appendix A. Belongs with M23.
+- (M2) `crates/syntax/src/parse/expression.rs:514–518` — a function can be named `to`, but `from a import to`, `use Tensor.to` and `rename Tensor.to as move_to` give M1017.
+- (M2) `crates/syntax/src/parse/expression.rs:135` — `x: extern = ...` in a function is rejected at `=` with “Expected an ABI string”, though `extern` can name a type. Another place than `type A: extern`.
+- (M2) `crates/syntax/src/parse/expression.rs:94–102` — `X = a[shared]` gives M1012 at `]`, though `type_name` in Appendix A allows `shared` and `weak` without arguments.
+- (M2) `crates/syntax/src/parse/expression.rs:169–200` — types accept what `type_atom` does not have: `list[int][3]`, `int?[3]`, `a[]`, `(int).x`, `dyn dyn T`, `dyn fn() -> int`.
+- (M2) `crates/syntax/src/parse/expression.rs`, `group` — `a[x for x in y]` is accepted, though `indices` in Appendix A has no comprehension.
+- (M2) `crates/syntax/src/parse.rs:83` — a line with 3 spaces after a body with 4 says “Unexpected indentation without a block header”, though it is less indented.
+- (M2) `crates/syntax/src/parse/declaration.rs:17` — `@a`, `@b`, empty line, end of file marks `4:1`; M1012 should mark the place after `@b`.
+- (M2) `crates/cli/src/main.rs:108` — `medusa` without arguments names `build`, `run` and `--version`, but not `check` or `fmt`.
+- (M2) `crates/cli/src/source_file/replace.rs:25,36` — `fmt` rewrites a file with mode 0444 and exits 0, and a second hard link keeps the old text. Decide both and document them.
+- (M2) `crates/syntax/src/format.rs` — spaces at the end of a `#` comment stay, and `fmt --check` accepts them. 1.N3 does not say which is right.
+- (M2) `crates/syntax/src/format/wrap.rs`, `paint` — the part of a line before a bracket that breaks is measured without this bracket, so a line can have 101 columns although an earlier bracket in it could break. Test a first part of exactly 100 columns.
+- (M2) `crates/syntax/src/format.rs`, end of a declaration — a comment at the end of the file or detached documentation directly behind a block gets no empty line before it, though 1.N3 asks for one after each declaration with a block.
+- (M2) `crates/syntax/src/format/wrap.rs:223` — `(k=b)` in a pattern is a tuple of one. Broken by a comment it gets a comma, which then counts for the width, so a line of exactly 100 columns around it can break only on the next run. 1.N3 says that an added comma does not count.
+- (M2) `crates/syntax/src/format.rs:285–291` — a block comment before code on the same line hides the start of a block, `else` and a declaration: `fn f():`, empty line, `    #[ a ]# x = 1` keeps the empty line, so does `#[ a ]# else:`, and `#[ a ]# fn g():` gets none before it. Stable, but against 1.N3.
+- (M2) `crates/syntax/src/format/wrap.rs:319–322` — new with M2.11.3: two or more block comments, each on its own line, before an operator at which a long element breaks are joined on one line. The first `fmt` gives a line of 117 columns, `fmt --check` then gives M1019, and the second `fmt` moves the comments behind the operand before them. Fix it first: look back over the whole run of comments to the first one with `own_line`. In the reviewer's scratch copy this removed every failure.
+- (M2) `crates/syntax/src/format/wrap.rs:319–322` — one block comment on its own line before such an operator is joined to the operator's line, here 131 columns wide. Stable, but 1.N3 keeps it on its own line. The same as the item for `wrap.rs:212`, in another place.
+- (M2) `crates/syntax/src/format/wrap.rs:300–306` — older than M2.11: the added comma counts for the widest line of an element, not for the line where it stands. With `name + """sss…` of exactly 100 columns, `end"""` on the next line and no last comma, the first `fmt` breaks before `+` and the second joins it again. Add the comma to the last line of the element.
+- (M2) `crates/syntax/tests/last_comment.rs`, `crates/syntax/tests/operator_comment.rs` — no case has a block comment on its own line. Limiting the search for `own_line` to `#` comments survived at `wrap.rs:320` and `wrap.rs:414`.

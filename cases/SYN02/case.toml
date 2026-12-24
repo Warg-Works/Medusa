@@ -1,0 +1,10 @@
+id = "SYN02"
+requirement = "FR-1"
+gate = 1
+level = ""
+
+[[run]]
+command = ["check", "main.dusa"]
+exit = 1
+codes = ["M1004"]
+at = ["main.dusa:2:1"]

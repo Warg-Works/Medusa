@@ -18,9 +18,10 @@ What moves through the system.
 
 ```mermaid
 flowchart LR
-    author(["Author"]) -->|".med files, Medusa.toml"| cli["cli"]
+    author(["Author"]) -->|".dusa files, Medusa.toml"| cli["cli"]
     editor["VS Code extension"] <-->|"Text, messages"| lsp["lsp"]
     cli -->|Source text| syntax["syntax"]
+    conformance["conformance"] <-->|"Case arguments, command results"| cli
     lsp -->|Changed text| syntax
     syntax -->|Lossless trees| check["check"]
     std[("std, written in Medusa")] -->|Checked library| check
@@ -41,10 +42,10 @@ From what the user sees down to the shared basics. A component uses only its own
 <!-- Group the components in this order, with their exact names. Mark approved designs without code as planned. -->
 
 - **Around the toolchain**: site (planned), vscode (planned)
-- **Tools**: conformance (planned), cli, lsp (planned)
+- **Tools**: conformance, cli, lsp (planned)
 - **Build**: backend, plan
 - **Properties**: prove (planned), eval (planned)
-- **Front end**: check (planned), syntax (planned)
+- **Front end**: check (planned), syntax
 - **Reports**: report
 - **Native code**: MedusaNative, runtime
 
@@ -62,8 +63,8 @@ What the component map does not show.
 
 | Part | Responsibility | Workspace path | Status |
 | --- | --- | --- | --- |
-| report | Spans, diagnostics, codes, text and JSON output | `crates/report` | Diagnostics without spans |
-| syntax | Lexer, lossless tree with recovery, formatter | `crates/syntax` | Planned |
+| report | Spans, diagnostics, codes, text and JSON output | `crates/report` | Diagnostics with optional spans |
+| syntax | Lexer, lossless tree with recovery, formatter | `crates/syntax` | Lossless parsing, source diagnostics and canonical formatting |
 | check | Names, types, shapes, flow IR, ownership, facts, checked interfaces | `crates/check` | Planned |
 | eval | Evaluator over the flow IR, reference for the differential tests | `crates/eval` | Planned |
 | prove | Checks one requested property | `crates/prove` | Planned |
@@ -72,12 +73,12 @@ What the component map does not show.
 | backend | Calls the native library in a child process, compares with the plan, links | `crates/backend` | Isolated native compilation, evidence validation and Linux linking |
 | runtime | Tasks, memory, device queue and drivers, linked into programs | `crates/runtime` | Entry, writes and traps for the thin program |
 | lsp | Language server | `crates/lsp` | Planned |
-| cli | The program `medusa` | `crates/cli` | Version, thin-program build and run |
-| conformance | Runs the cases, keeps the evidence | `crates/conformance` | Planned |
+| cli | The program `medusa` | `crates/cli` | Version, thin-program build and run, single-file check and format |
+| conformance | Runs the cases, keeps the evidence | `crates/conformance` | File-based cases and Rust test cases |
 | vscode | The VS Code extension, starts `medusa lsp` | `editors/vscode` | Planned |
 | site | The documentation website | `site` | Planned |
 | Standard library | Written in Medusa, not read by the map | `std` | Planned |
-| Cases | Acceptance cases as files | `cases` | Planned |
+| Cases | Acceptance cases as files | `cases` | Five syntax cases and three thin-program cases |
 | Grammar | Coloring rules for extension and website | `grammar` | Planned |
 | Packaging | Archive and sysroot | `packaging` | Planned |
 | Development commands | `tools/dev.py` builds and checks in the output folder of D-12; `tools/check.py` runs the combined suite | `tools` | Setup and module checks |
@@ -101,7 +102,7 @@ flowchart TB
         n_vscode["vscode"]:::planned
     end
     subgraph layer1["Tools"]
-        n_conformance["conformance"]:::planned
+        n_conformance["conformance"]
         n_cli["cli"]
         n_lsp["lsp"]:::planned
     end
@@ -115,7 +116,7 @@ flowchart TB
     end
     subgraph layer4["Front end"]
         n_check["check"]:::planned
-        n_syntax["syntax"]:::planned
+        n_syntax["syntax"]
     end
     subgraph layer5["Reports"]
         n_report["report"]
@@ -127,6 +128,8 @@ flowchart TB
     n_backend --> n_plan
     n_backend --> n_report
     n_cli --> n_backend
+    n_cli --> n_syntax
+    n_syntax --> n_report
     classDef planned stroke-dasharray: 5 5
 ```
 
@@ -135,14 +138,14 @@ flowchart TB
 | site | Planned | Around the toolchain |
 | vscode | Planned | Around the toolchain |
 | [cli](../docs/map/cli.md) | The Medusa CLI entry point for the driver and its isolated compiler child. | Tools |
-| conformance | Planned | Tools |
+| [conformance](../docs/map/conformance.md) | Run the selected Medusa cases in order and report what each invocation proved. | Tools |
 | lsp | Planned | Tools |
 | [backend](../docs/map/backend.md) | Calls the native library in a child process, compares its answer with the plan, and links. | Build |
 | [plan](../docs/map/plan.md) | The plan of a program and the MLIR text that is written from it. | Build |
 | eval | Planned | Properties |
 | prove | Planned | Properties |
+| [syntax](../docs/map/syntax.md) | Read source and parse it into a lossless tree with diagnostics. @spec FR-1, NFR-2 | Front end |
 | check | Planned | Front end |
-| syntax | Planned | Front end |
 | [report](../docs/map/report.md) | Diagnostics, their codes, and their text and JSON form. | Reports |
 | [MedusaNative](../docs/map/MedusaNative.md) | - | Native code |
 | [runtime](../docs/map/runtime.md) | The runtime that is linked into every compiled program. | Native code |

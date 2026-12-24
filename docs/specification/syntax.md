@@ -8,13 +8,13 @@ Requirements · FR-1 · FR-2 · FR-3 · FR-4 · FR-5 · FR-6 · FR-7 · FR-11 ·
 
 #### 1.1 Block structure
 
-Use UTF-8. Normalize CRLF to LF. A block header ends with `:` and a logical newline. Indent each block four spaces. Dedent to a previous level. Reject indentation tabs, semicolon separators and empty blocks. Use `pass` for an empty operation.
+Use UTF-8 without a byte order mark. Normalize CRLF to LF, also inside strings, and reject a carriage return elsewhere. A file has at most 16 MiB. A block header ends with `:` and a logical newline. Indent each block four spaces. Dedent to a previous level. Reject indentation tabs, semicolon separators and empty blocks. Use `pass` for an empty operation.
 
-Ignore blank and comment-only lines for indentation. Inside balanced delimiters, physical newlines continue the statement. Backslash continuation is invalid. At EOF close the last logical line, then emit outstanding dedents.
+Ignore blank and comment-only lines for indentation. Inside balanced delimiters, physical newlines continue the statement. Backslash continuation is invalid. The indentation of a line is the spaces before its first token or block comment. A tab between tokens counts as a space. Blocks, brackets, prefixes and right associative operators nest at most 128 levels deep. At EOF close the last logical line, then emit outstanding dedents.
 
 Identifiers match ASCII `[A-Za-z_][A-Za-z0-9_]*` and are case sensitive. Leading underscores have no visibility effect. A standalone `_` discards a value.
 
-Reserve `alias`, `and`, `as`, `async`, `await`, `borrow`, `break`, `case`, `component`, `comptime`, `continue`, `defer`, `delegate`, `discard`, `dyn`, `elif`, `else`, `enum`, `fn`, `for`, `from`, `if`, `implements`, `import`, `in`, `inherit`, `is`, `launch`, `loop`, `match`, `move`, `not`, `or`, `parallel`, `pass`, `record`, `requires`, `return`, `shared`, `spawn`, `task_group`, `trait`, `unsafe`, `use`, `weak`, `where`, `while` and `with`. Treat `to` as a range keyword except in function names and member access. `step` is a range keyword only directly after `to` or `to+`, or after a completed stop bound. Elsewhere it is an ordinary identifier. Write `(step)` to use such a variable as a stop bound. Other word terminals are contextual keywords or literals (Appendix A).
+Reserve `alias`, `and`, `as`, `async`, `await`, `borrow`, `break`, `case`, `component`, `comptime`, `continue`, `defer`, `delegate`, `discard`, `dyn`, `elif`, `else`, `enum`, `fn`, `for`, `from`, `if`, `implements`, `import`, `in`, `inherit`, `is`, `launch`, `loop`, `match`, `move`, `not`, `or`, `parallel`, `pass`, `record`, `requires`, `return`, `shared`, `spawn`, `task_group`, `trait`, `unsafe`, `use`, `weak`, `where`, `while` and `with`. Treat `to` as a range keyword except in function names and member access. A field, parameter or variable cannot be named `to`. `step` is a range keyword only directly after `to` or `to+`, or after a completed stop bound. Elsewhere it is an ordinary identifier. Write `(step)` to use such a variable as a stop bound. Other word terminals are contextual keywords or literals (Appendix A).
 
 #### 1.2 Variables and constants
 
@@ -54,7 +54,7 @@ Whitespace on either side of the annotation colon is optional. Format `id:u32`, 
 | Floating point | `f8e4m3fn`, `f8e5m2` (1.2.8), `f16`, `bf16`, `f32` and `f64`. `float` aliases `f64`. |
 | Extended integers | `i128` and `u128` on the host. Device execution requires a supporting variant. |
 
-Parse decimal numbers and `0x`, `0b`, `0o` integers exactly. Allow underscores only between digits. Decimal fractions or exponents denote floating literals. Apply the sign before checking the signed minimum.
+Parse decimal numbers and `0x`, `0b`, `0o` integers exactly. Allow underscores only between digits, and a decimal point only between two digits, so `1.` and `.5` are errors and `1.abs()` calls a method. Decimal fractions or exponents denote floating literals. Apply the sign before checking the signed minimum.
 
 1. A numeric conversion receives the exact mathematical value of a direct literal argument (1.2.5).
 2. Otherwise use an expected scalar type. In arithmetic a typed operand supplies context to an untyped literal of the same kind or to an integer literal paired with a float. An integer literal must fit exactly. A floating literal rounds once to the expected floating format, nearest with ties to even. Reject overflow and implicit float-to-integer conversion.
@@ -216,7 +216,7 @@ Built-in types use lowercase, including `str`, `char`, `bytes`, `bool`, `unit`, 
 
 `str` holds immutable UTF-8. Literals may use static storage. Owned strings move. `char` represents one Unicode scalar. `len(text)` counts scalars and `byte_len(text)` counts bytes. Reject integer indexing on `str`. Use `chars`, `bytes_of` or `graphemes`. Byte ranges exposed as text must start and end at scalar boundaries.
 
-Single or double quotes delimit strings. Triple quotes allow newlines. The `r` prefix disables escape processing. Ordinary escapes include backslash, quotes, `\n`, `\r`, `\t` and `\u{...}` for a valid scalar. The `$` prefix enables interpolation. Evaluate fields once from left to right. Double braces escape braces. A format suffix can set alignment, width and precision. Formatting produces owned text unless sent directly to a writer.
+Single or double quotes delimit strings. Triple quotes allow newlines. The `r` prefix disables escape processing. Ordinary escapes include backslash, quotes, `\n`, `\r`, `\t` and `\u{...}` for a valid scalar, with one or more hexadecimal digits. Leading zeros are allowed. The `$` prefix enables interpolation. Evaluate fields once from left to right. Double braces escape braces. A field may contain strings with either quote and further fields. The first `:` outside of its brackets and strings begins the format suffix. A line break inside a field needs triple quotes. A format suffix can set alignment, width and precision. Formatting produces owned text unless sent directly to a writer.
 
 ```medusa
 message = $"Hello, {name}"
@@ -237,7 +237,7 @@ label = ','                 # A str
 
 #### 1.12 Comments and documentation
 
-`#` starts a line comment. `#[ ... ]#` delimits a nestable block comment. `$[ ... ]$` contains non-nesting Markdown documentation for the next declaration at the same scope. The closing `]$` must start a line or follow whitespace, and must end its line. Math such as `$[0, 1]$` therefore stays inside the block. A blank line before the declaration detaches it and generates a warning. Recognize multi-character delimiters first. Ignore comment delimiters inside strings.
+`#` starts a line comment. `#[ ... ]#` delimits a nestable block comment. `$[ ... ]$` contains non-nesting Markdown documentation for the next declaration at the same scope. The closing `]$` must start a line or follow whitespace, and must end its line. Math such as `$[0, 1]$` therefore stays inside the block. A blank line before the declaration detaches it and generates a warning, and so does the end of the file. A variant can have one too. Recognize multi-character delimiters first. Ignore comment delimiters inside strings.
 
 #### 1.13 Destructuring
 
@@ -386,3 +386,23 @@ The prelude supplies built-in types, constructors, variants and the names below.
 | Error types | `ArithmeticError`, `BorrowError`, `ConstraintError`, `ConversionError`, `DeviceError` |
 | Namespaces | `checked`, `wrapping`, `saturating` (1.2.4), `memory` (1.18) |
 | Device code only (7.2–7.3) | `global_id`, `barrier`, `workgroup_array` |
+
+#### 1.N3 Layout of `medusa fmt`
+
+There is one layout and no setting ([D-31](../specification.md#d-31-one-layout-without-settings)). Formatting changes spaces, line breaks and a comma before a closing bracket, nothing else. Names, numbers, strings with their fields, documentation and the inner lines of a block comment stay as written. Formatting twice gives the same text. The output ends each line with LF and the file with one LF.
+
+| Subject | Rule |
+|---|---|
+| Indentation | Four spaces for each block |
+| Spaces | One around binary operators, `=`, `->` and `=>`, one after `,` and after `:`. None inside brackets, before a call or an index, around `.`, after a sign, or around the `=` of a named argument and of `grid=`. `shared` and `weak` have a space before a list, as in `shared [1, 2]`, and none as a type, as in `list[shared[Node]]`. Their place decides which one it is (Appendix A), not the space in the source. `f()? .g` and `f()? ?` keep their space, because they mean something else without it. |
+| Empty lines | At most one in a row. None at the beginning of a file or block, at the end, or before `elif` and `else`. None before the comments in front of these two either, but one between two comments stays, and so does one between a comment or detached documentation and what follows. Exactly one before and after each declaration at the level of the file that has a block. Its documentation, its attributes and the comments that touch it stay with it. Documentation stays attached or detached as it was (1.12). |
+| Contracts | Each `where` of a signature on its own line, as deep as the signature |
+| Line length | 100 characters, without a comment at the end of the line. A bracket that fits on its line is joined, also when it was broken before. |
+| Too long a line | Break the longest bracket outside of other brackets, in a signature its parameters. Of several equally long ones break the middle one, and of an even number the first behind the middle. In this choice brackets without content do not count, and neither does a last comma that the layout adds or removes. In the length of its line an added comma counts, also with a comment behind it. Then do the same with each new line. A line without a bracket stays long. |
+| Broken bracket | Each element on its own line, one step deeper, with a comma after the last. No such comma in the target policy of `main`, in the index of a place after `on`, in `grid=(...)`, in the parameters of a callable type, in `reduce(...)`, after a parenthesized expression or after a comprehension. `(x,)` always keeps its comma. |
+| Broken expression | An element that is still too long breaks before each operator of its weakest rank, before `if` and `else` of a choice, and before `for`, `parallel for` and `if` of a comprehension. These lines stand one step deeper when the bracket has more elements. |
+| Lists of numbers | Fill their lines instead |
+| `#` comment at the end of a line | Stays behind its token, at the end of the line where this token lands, two spaces after the code. In brackets it keeps them broken. |
+| Comment on its own line | Stays before the same token, as deep as the next line, and before a closing bracket as deep as the elements. In a bracket it is no element, so it does not decide how deep the lines of a broken element stand. After a block, its own column decides to which block it belongs. |
+| Block comment beside code | Stays between its neighbors, with one space on each side. None beside a bracket. |
+| String over several lines | Never indented anew. Its first and last line count for the length. |

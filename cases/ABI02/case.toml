@@ -1,0 +1,5 @@
+id = "ABI02"
+requirement = "FR-35"
+gate = 1
+level = ""
+test = "cli::abi02"

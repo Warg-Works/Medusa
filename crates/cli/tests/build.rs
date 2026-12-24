@@ -56,7 +56,7 @@ fn an_index_outside_traps_before_the_access() {
                 text(&output.stderr),
                 format!(
                     "trap: index {index} is out of range for length 3, in values[index]\n  \
-                     --> thin.med:2:12\n"
+                     --> thin.dusa:2:12\n"
                 )
             );
         }

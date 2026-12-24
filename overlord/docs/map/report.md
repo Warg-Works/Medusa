@@ -8,7 +8,7 @@ Diagnostics, their codes, and their text and JSON form.
 - **Language:** Rust
 - **Layer:** Reports
 - **Uses:** nothing in this project
-- **Used by:** [backend](backend.md), [cli](cli.md)
+- **Used by:** [backend](backend.md), [cli](cli.md), [syntax](syntax.md)
 - **Libraries:** serde_json
 - **Overview:** [graph.md](../../tooling/graph.md)
 
@@ -18,11 +18,12 @@ In `crates/report/src`.
 
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
-| `lib.rs` | Diagnostics, their codes, and their text and JSON form. | Severity, Diagnostic, summary_json | - |
+| `lib.rs` | Diagnostics, their codes, and their text and JSON form. | Severity, Diagnostic, Related, summary_json, write | - |
+| `source.rs` | Source text and byte ranges with one-based line and scalar columns. | Source, Position, Span | - |
 
 ## Main types
 
-All types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
+The 5 most connected of 6 types, with their main fields and functions. The arrows say what a type holds. [index.html](index.html) shows every type by file.
 
 ```mermaid
 classDiagram
@@ -32,11 +33,16 @@ classDiagram
         message: String
         cause: String?
         help: String[]
+        and 2 more
         error()
-        with_cause()
-        with_help()
-        text()
-        and 1 more ()
+        warning()
+        at()
+        with_related()
+        and 4 more ()
+    }
+    class Related {
+        label: String
+        span: Span
     }
     class Severity {
         <<enumeration>>
@@ -44,9 +50,30 @@ classDiagram
         Warning
         Note
     }
+    class Source {
+        name: String
+        text: String
+        lines: usize[]
+        new()
+        name()
+        text()
+        position()
+        and 1 more ()
+    }
+    class Span {
+        source: Source
+        start: u32
+        end: u32
+        new()
+        json()
+    }
+    Diagnostic *-- "many" Related : holds
     Diagnostic *-- Severity : holds
+    Span *-- Source : holds
 ```
 
 ## Tests and examples
 
+- `tests/order.rs`: Messages come in one order, at most 100 of a kind, and the summary counts all. @spec NFR-2
+- `tests/placed.rs`: A message with a place in a file is written as text and as JSON. @spec NFR-2
 - `tests/unplaced.rs`: A message without a place in a file is written as text and as JSON. @spec NFR-2

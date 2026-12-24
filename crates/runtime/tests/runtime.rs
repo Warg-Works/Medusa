@@ -45,7 +45,7 @@ fn trap(check: &CStr, values: &[(u32, [u64; 2])]) -> ! {
     let place = Place {
         check: check.as_ptr(),
         operation: c"values[index]".as_ptr(),
-        file: c"thin.med".as_ptr(),
+        file: c"thin.dusa".as_ptr(),
         line: 2,
         column: 12,
     };
@@ -153,7 +153,7 @@ fn reports_that_nothing_could_be_written() {
 fn a_trap_names_check_values_and_place() {
     expect_trap(
         "index",
-        "trap: index -4 is out of range for length 3, in values[index]\n  --> thin.med:2:12\n",
+        "trap: index -4 is out of range for length 3, in values[index]\n  --> thin.dusa:2:12\n",
     );
 }
 
@@ -162,11 +162,11 @@ fn a_trap_writes_every_kind_of_value() {
     expect_trap(
         "kinds",
         "trap: -9223372036854775808 18446744073709551615 0.5 True -2 18446744073709551616, \
-         in values[index]\n  --> thin.med:2:12\n",
+         in values[index]\n  --> thin.dusa:2:12\n",
     );
     expect_trap(
         "char",
-        "trap: no digit: €, in values[index]\n  --> thin.med:2:12\n",
+        "trap: no digit: €, in values[index]\n  --> thin.dusa:2:12\n",
     );
 }
 
@@ -174,7 +174,7 @@ fn a_trap_writes_every_kind_of_value() {
 fn output_before_a_trap_is_not_lost() {
     let output = expect_trap(
         "write and trap",
-        "trap: assertion failed, in values[index]\n  --> thin.med:2:12\n",
+        "trap: assertion failed, in values[index]\n  --> thin.dusa:2:12\n",
     );
     assert!(text(&output.stdout).ends_with("before"));
 }
@@ -194,7 +194,7 @@ fn a_trap_is_written_in_one_piece() {
     let len = reader.recv(&mut first).unwrap();
     assert_eq!(
         text(&first[..len]),
-        "trap: index -4 is out of range for length 3, in values[index]\n  --> thin.med:2:12\n"
+        "trap: index -4 is out of range for length 3, in values[index]\n  --> thin.dusa:2:12\n"
     );
     assert!(reader.recv(&mut first).is_err(), "a second write");
 }

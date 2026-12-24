@@ -1,0 +1,8 @@
+$[
+The result lies in $[0, 1]$ and not in $[1, 2]$, (see the note
+]$
+fn share(part: f64, whole: f64) -> f64:
+    return part / whole
+
+fn main():
+    print(share(1.0, 2.0))

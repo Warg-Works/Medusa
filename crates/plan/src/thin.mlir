@@ -1,4 +1,4 @@
-// Generic LLVM dialect for thin.med, with slots for the Rust plan's values.
+// Generic LLVM dialect for thin.dusa, with slots for the Rust plan's values.
 "builtin.module"() ({
   "llvm.mlir.global"() <{addr_space = 0 : i32, constant, global_type = !llvm.array<3 x i32>, linkage = #llvm.linkage<internal>, sym_name = "numbers", value = dense<[7, 42, 9]> : tensor<3xi32>, visibility_ = 0 : i64}> ({}) : () -> () loc("$FILE":5:18)
   "llvm.mlir.global"() <{addr_space = 0 : i32, constant, global_type = !llvm.array<7 x i8>, linkage = #llvm.linkage<internal>, sym_name = "message", value = "picked\0A", visibility_ = 0 : i64}> ({}) : () -> () loc("$FILE":6:11)

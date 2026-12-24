@@ -6,7 +6,7 @@ Part of the [Medusa specification](../specification.md). Everything here has a v
 
 Diagnostics go to standard error. Reports of `test`, `bench`, `inspect`, `check --prove` and `lint` go to standard output. `--json` turns both into JSON Lines, one object in each line, in UTF-8. The text form of a diagnostic:
 
-For this file `src/main.med`
+For this file `src/main.dusa`
 
 ```medusa
 fn main():
@@ -20,12 +20,12 @@ the text form is
 
 ```text
 error[M3102]: Cannot replace num while old borrows it
-  --> src/main.med:4:5
+  --> src/main.dusa:4:5
    |
  4 |     num = f32(num)
    |     ^^^^^^^^^^^^^^
-  loan begins  src/main.med:3:11  old = borrow read num
-  last use     src/main.med:5:11  print(old)
+  loan begins  src/main.dusa:3:11  old = borrow read num
+  last use     src/main.dusa:5:11  print(old)
   cause: A replacement ends the old value, which old still reads.
   help: Move the conversion after the last use of old.
 ```
@@ -36,9 +36,9 @@ and the same as JSON, broken here for reading:
 {"schema": 1, "kind": "diagnostic", "code": "M3102", "severity": "error",
  "message": "Cannot replace num while old borrows it",
  "cause": "A replacement ends the old value, which old still reads.",
- "span": {"file": "src/main.med", "start": {"line": 4, "column": 5, "offset": 58}, "end": {"line": 4, "column": 19, "offset": 72}},
- "related": [{"label": "loan begins", "span": {"file": "src/main.med", "start": {"line": 3, "column": 11, "offset": 38}, "end": {"line": 3, "column": 26, "offset": 53}}},
-             {"label": "last use", "span": {"file": "src/main.med", "start": {"line": 5, "column": 11, "offset": 83}, "end": {"line": 5, "column": 14, "offset": 86}}}],
+ "span": {"file": "src/main.dusa", "start": {"line": 4, "column": 5, "offset": 58}, "end": {"line": 4, "column": 19, "offset": 72}},
+ "related": [{"label": "loan begins", "span": {"file": "src/main.dusa", "start": {"line": 3, "column": 11, "offset": 38}, "end": {"line": 3, "column": 26, "offset": 53}}},
+             {"label": "last use", "span": {"file": "src/main.dusa", "start": {"line": 5, "column": 11, "offset": 83}, "end": {"line": 5, "column": 14, "offset": 86}}}],
  "help": [{"message": "Move the conversion after the last use of old.", "edits": []}]}
 ```
 
@@ -47,7 +47,8 @@ and the same as JSON, broken here for reading:
 - Without a place in a file the text form has no lines between the message and `cause`. Further lines of a cause or a help begin with four spaces. A missing cause is `"cause": null`.
 - `edits` holds `{"span", "text"}`. A tool may apply them only together.
 - The last line is `{"schema": 1, "kind": "summary", "errors": 1, "warnings": 0, "exit": 1}`.
-- Order: by file, then place, then code. At most 100 errors are shown, and the summary counts all.
+- Order: by file, then place, then code. A message without a place comes first. At most the first 100 errors and 100 warnings are shown, and the summary counts all. The text form then ends with a line such as `150 more errors are not shown.`
+- A span over several lines is marked to the end of its first line, and an empty span with one `^`. Control characters of the source, such as tabs, are shown as one space each.
 - Color appears only on a terminal, never with `NO_COLOR` set, and never carries meaning alone.
 
 | Kind of report | Fields besides `schema` and `kind` |
@@ -216,7 +217,7 @@ A trap writes its message in one piece to standard error, and then aborts:
 
 ```text
 trap: index 3 is out of range for length 3, in values[index]
-  --> thin.med:2:12
+  --> thin.dusa:2:12
 ```
 
 Each `{}` of the check takes the next value: a number in decimal, `True` or `False`, or the character itself. The first of the two `bits` is the lower half.
@@ -257,7 +258,7 @@ A result counts while `inputs` still matches the files. Otherwise the case is de
 
 ## Conformance cases as files
 
-`cases/<ID>/` holds one or more `.med` files or packages and `case.toml`:
+`cases/<ID>/` holds one or more `.dusa` files or packages and `case.toml`:
 
 ```toml
 id = "OWN06"
@@ -266,11 +267,11 @@ gate = 2
 level = ""                      # needed evidence level, empty without a device
 
 [[run]]
-command = ["check", "main.med"]
+command = ["check", "main.dusa"]
 exit = 1
 codes = ["M3102"]               # in the order of the output
-at = ["main.med:4:5"]           # place of each code
-related = [["main.med:3:11", "main.med:5:11"]]
+at = ["main.dusa:4:5"]          # place of each code
+related = [["main.dusa:3:11", "main.dusa:5:11"]]
 stdout = ""                     # exact, when named
 ```
 
@@ -286,7 +287,9 @@ More fields of a `[[run]]`, all optional:
 | `fault` | One planted fault: `drop-guard:<ID>`, `detach-access:<ID>`, `abort-in:<function>`, `abi-version:<number>` |
 | `trace` | File with the steps of the simulated driver |
 
-What this cannot say, such as a race inside the runtime or a dialog with the editor, is a Rust test. Then `case.toml` has `test = "<crate>::<name>"` in place of `[[run]]`. The runner calls it, so every case has one entry point: `python3 tools/dev.py cases <ID>`.
+The runner copies the folder without `case.toml` and starts Medusa there. When `codes`, `at` or `related` is named, it adds `--json` as the last argument and compares all of that kind, so `codes = []` means no message at all. What is not named is not compared, except `exit`, which is 0. An unknown field, a path that leaves the folder and a case without a run are mistakes in the case. A run that has not ended after 60 s failed.
+
+What this cannot say, such as a race inside the runtime or a dialog with the editor, is a Rust test. Then `case.toml` has `test = "<crate>::<name>"` in place of `[[run]]`. The runner calls it, so every case has one entry point: `python3 tools/dev.py cases -- <ID>`. Without an ID all of them run. It ends with 1 when a case failed, and with 2 when a case is unknown or written wrong.
 
 `fault` and `trace` need the **test build** of Medusa. It has the Cargo feature `testing`, reads `MEDUSA_TEST_FAULT` and `MEDUSA_TEST_TRACE`, and links the simulated driver in place of the real one. A release contains neither the feature nor the driver, and the packaging fails when it finds them.
 

@@ -3,7 +3,7 @@
 
 use plan::{Plan, Profile, thin};
 
-const SOURCE: &str = include_str!("../src/thin.med");
+const SOURCE: &str = include_str!("../src/thin.dusa");
 
 fn plans() -> Vec<(i64, Plan)> {
     [1, 0, -1, 3, -4, i64::MIN, i64::MAX]
@@ -58,7 +58,7 @@ fn every_id_has_its_place_in_the_source() {
         let ids: Vec<&str> = plan.places.keys().map(String::as_str).collect();
         assert_eq!(ids, ["pick#0/a0", "pick#0/g0"]);
         for place in plan.places.values() {
-            assert_eq!(place.file, "thin.med");
+            assert_eq!(place.file, "thin.dusa");
             assert_eq!((place.line, place.column), (2, 12));
             assert_eq!(place.text, "values[index]");
             let line = SOURCE.lines().nth(place.line as usize - 1).unwrap();
@@ -89,7 +89,7 @@ fn the_module_states_the_contract_and_the_index_as_written() {
             "sym_name = \"main#0\"",
             "sym_name = \"main\"",
             "md_rt_version_1",
-            "loc(\"thin.med\":2:12)",
+            "loc(\"thin.dusa\":2:12)",
         ] {
             assert!(plan.module.contains(part), "no {part} in {}", plan.module);
         }
@@ -108,7 +108,7 @@ fn every_operation_has_a_location() {
     let operations = module.matches("\"(").count();
     assert!(operations > 10, "{module}");
     assert!(
-        module.matches("loc(\"thin.med\":").count() >= operations,
+        module.matches("loc(\"thin.dusa\":").count() >= operations,
         "{module}"
     );
 }

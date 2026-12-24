@@ -1,0 +1,13 @@
+# Tokens, the tree that keeps every byte of a source file, and the formatter.
+[package]
+name = "syntax"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+report = { path = "../report" }
+
+[dev-dependencies]
+toml = "0.9"

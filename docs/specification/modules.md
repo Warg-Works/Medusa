@@ -8,7 +8,7 @@ Requirements · FR-22 · FR-23 · FR-38 · FR-39
 
 #### 8.1 Packages, imports and visibility
 
-Each `.med` file under `src/` defines a module. Resolve `src/models/linear.med` as `models.linear`. Prefix external imports with the package name. Compare paths case-sensitively and reject case-fold collisions. A package may contain both `src/main.med` for an executable and `src/lib.med` for library exports.
+Each `.dusa` file under `src/` defines a module. Resolve `src/models/linear.dusa` as `models.linear`. Prefix external imports with the package name. Compare paths case-sensitively and reject case-fold collisions. A package may contain both `src/main.dusa` for an executable and `src/lib.dusa` for library exports.
 
 ```medusa
 import std.math as math

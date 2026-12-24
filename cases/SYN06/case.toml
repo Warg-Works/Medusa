@@ -1,0 +1,14 @@
+id = "SYN06"
+requirement = "FR-1"
+gate = 1
+level = ""
+
+[[run]]
+command = ["check", "reverse.dusa"]
+codes = []
+
+[[run]]
+command = ["check", "open.dusa"]
+exit = 1
+codes = ["M1015"]
+at = ["open.dusa:3:22"]

@@ -7,7 +7,7 @@ The Medusa CLI entry point for the driver and its isolated compiler child.
 - **Path:** `crates/cli`
 - **Language:** Rust
 - **Layer:** Tools
-- **Uses:** [backend](backend.md), [plan](plan.md), [report](report.md)
+- **Uses:** [backend](backend.md), [plan](plan.md), [report](report.md), [syntax](syntax.md)
 - **Used by:** nothing in this project
 - **Overview:** [graph.md](../../tooling/graph.md)
 
@@ -17,15 +17,32 @@ In `crates/cli/src`.
 
 | File | Does | Items | Uses |
 | --- | --- | --- | --- |
-| `main.rs` | The Medusa CLI entry point for the driver and its isolated compiler child. | - | - |
+| `main.rs` | The Medusa CLI entry point for the driver and its isolated compiler child. | - | source_file |
+| `source_file.rs` | Read and check one source file, or safely publish its canonical layout. | is_source_path, run | - |
+| `source_file/replace.rs` | Replace a source file atomically with a private, same-directory staging file. | write | - |
+
+## How the files build on each other
+
+An arrow points to what a file uses. Arrows that others already imply are left out.
+
+```mermaid
+flowchart LR
+    n_main_rs["main"]
+    n_source_file_rs["source_file"]
+    n_main_rs --> n_source_file_rs
+```
 
 ## Tests and examples
 
 - `tests/abi01.rs`: A native library of another version is refused, and nothing is published. @spec FR-35 (ABI01), NFR-2
 - `tests/abi02.rs`: A dropped guard and a detached access are refused, and nothing is published. @spec FR-35 (ABI02), NFR-2
 - `tests/build.rs`: `medusa build` makes a working program in both profiles. @spec FR-35
+- `tests/check.rs`: `medusa check FILE` reads one file and reports every mistake in it as text and as JSON. @spec FR-1, NFR-2
 - `tests/cli16.rs`: A crash of the native library is an internal fault that names the function. @spec FR-35 (CLI16), NFR-2
+- `tests/extension.rs`: Source files end in `.dusa`, and no other extension is read (D-32). @spec FR-1, NFR-2
+- `tests/fmt.rs`: `medusa fmt FILE` writes the one layout, and `fmt --check` only reports what differs. @spec FR-1, NFR-2
 - `tests/overlap.rs`: Each `medusa run` starts its own build, also while others build in the same folder. @spec FR-35
 - `tests/refusals.rs`: A wrong command line and a missing part of the installation are named. @spec FR-35, NFR-2
+- `tests/round_trip.rs`: What `medusa fmt` writes is a file that `medusa check` accepts, also where a bracket takes no last comma. @spec FR-1
 - `tests/run.rs`: `medusa run` passes on the exit status and reports a signal. @spec FR-35, NFR-2
 - `tests/startup.rs`: Smoke tests for the headless CLI and its exit status.

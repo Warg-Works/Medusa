@@ -1,95 +1,64 @@
 # Medusa
 
-Medusa is a statically typed systems language in development. It does not compile
-your `.med` files yet. So far it can build and run one built-in program on x86-64
-Linux, to prove the path from the compiler to a running program.
-See the [specification](docs/specification.md) for the language and release scope.
+Medusa is a statically typed systems language that is still being built. Today
+`medusa` checks the grammar of a `.dusa` source file and formats it. It cannot
+compile your programs yet.
 
-## Try the built-in program
+## What you need
 
-After the [setup](#develop-on-fedora-45), from the repository root:
+- Linux
+- `git`
+- Rust, installed with [rustup](https://rustup.rs)
+- a C linker, such as `gcc`
+
+## Install
 
 ```sh
-python3 tools/dev.py run -- run --thin 1
+git clone -b dev https://github.com/Warg-Works/Medusa.git
+cd Medusa
+cargo install --locked --path crates/cli
 ```
 
-It prints `picked` and exits with status 42. The program is
-[`thin.med`](crates/plan/src/thin.med); the number after `--thin` replaces the
-index in `pick([7, 42, 9], 1)`.
+This puts `medusa` into `~/.cargo/bin`, which rustup adds to your `PATH`.
 
-| Index | Result |
-|---|---|
-| `1` | prints `picked`, exit status 42 |
-| `-1` | prints `picked`, exit status 9 |
-| `3` or `-4` | stops with a bounds trap, exit status 134 |
+## Example
+
+Save this as `hello.dusa`:
 
 ```text
-trap: index 3 is out of range for length 3, in values[index]
-  --> thin.med:2:12
-error[M8001]: Program ended with signal: 6 (SIGABRT) (core dumped)
+fn main()->i32:
+    value=[1,2,3]
+    return value[0]
 ```
 
-`tools/dev.py` also prints its build steps.
+```sh
+medusa check hello.dusa   # prints nothing: the grammar is fine
+medusa fmt hello.dusa     # rewrites the file in the standard layout
+```
+
+The file now reads:
 
 ```text
-medusa build --thin INDEX [--release] [--json]
-medusa run --thin INDEX [--release] [--json]
-medusa --version
+fn main() -> i32:
+    value = [1, 2, 3]
+    return value[0]
 ```
 
-- `build` writes `target/dev/x86_64-linux/thin`, or `target/release/...` with
-  `--release`, below the current folder. It prints nothing when it succeeds. A
-  failed build leaves an earlier program as it was. Through `tools/dev.py`, the
-  current folder is `work` inside the build directory under `~/.cache/medusa-build/`.
-- `run` builds, then runs what it built, and exits with the program's status.
-- `--json` writes messages and a closing summary to standard error, one JSON
-  object on each line. The program's own output stays on standard output.
-- `medusa` exits with 2 for a wrong command line, a missing part of the
-  installation or a file it cannot write, with 3 when the compiler or linker
-  fails, and with 128 plus the signal number when the program is killed.
-  [`codes.toml`](crates/report/codes.toml) lists the message codes.
+A mistake is reported with its place. Indent with spaces: a tab gives
 
-## Develop on Fedora 45
-
-From the repository root, either build the rootless Podman image (no `sudo`
-needed):
-
-```sh
-podman build --ignorefile tools/.containerignore \
-  --tag localhost/medusa-dev:fedora45 --file tools/Containerfile .
+```text
+error[M1004]: A tab cannot indent a line
 ```
 
-Or install the same tools directly on the host:
+`check` does not look at names or types yet, so a misspelled name passes.
 
-```sh
-sudo dnf install clang cmake compiler-rt gcc-c++ lld llvm-devel mlir-devel \
-  libffi-devel libxml2-devel ninja-build python3 rustup zlib-ng-compat-devel
-rustup-init -y --no-modify-path --default-toolchain none
-~/.cargo/bin/rustup toolchain install --no-self-update
-```
+## More
 
-Rust is pinned in [`rust-toolchain.toml`](rust-toolchain.toml). The native build
-requires LLVM and MLIR 23.1. No NVIDIA driver is required for setup. If the
-native executables are missing on the host, `tools/dev.py` uses the local image
-without pulling it. The container sees the checkout read-only and writes to the
-Linux cache. The checkout stays on the Windows-formatted drive; artifacts go to
-`~/.cache/medusa-build/` in a directory for each checkout and build environment.
+- [Commands](docs/commands.md): options, exit statuses and limits
+- [Language specification](docs/specification.md): the language and what the
+  first release will contain
+- [Development](docs/development.md): building and testing Medusa itself
 
-```sh
-python3 tools/dev.py run -- --version   # prints medusa 0.0.0
-python3 tools/dev.py test              # native, Rust and ordinary-build tests
-python3 tools/dev.py test -- rust report unplaced   # one Rust test
-python3 tools/dev.py test -- native versions        # one native test
-python3 tools/dev.py test -- release   # no planted test faults in the ordinary build
-python3 tools/dev.py lint              # rustfmt and Clippy
-```
+## License
 
-On the Fedora 45 workstation, the first startup from an empty build directory
-took 3.35 s in rootless Podman with Rust 1.100.0 and LLVM/MLIR 23.1.8 (not
-including image setup).
-
-Run the full local pipeline on a clean checkout with
-`python3 overlord/tooling/pipeline.py --ci`. The accessibility and dependency
-checks also need Node.js 22, npm, and installed Google Chrome. The browser test
-audits the style-guide board in both themes at 1280 and 320 pixels. It is not
-evidence for the future Astro site or editor flows.
+[MIT](LICENSE)
