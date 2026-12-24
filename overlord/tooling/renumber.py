@@ -30,6 +30,8 @@ Omega is 1.0.0. `| release: <version>` is a version that the user chose. Each si
 of the release that it goes into: 0.4.0-1, 0.4.0-2, then 0.4.0. Version is the latest of them, Released the last release. Versions from before v0.13 stay as they are.
 Only `work.py` ticks a box, writes evidence fields and changes the versions.
 Evidence fields: gate: <id> | gate-<platform>: <id> | red: <id> green: <id> | decided: <date> | signoff: <date> | version: <its pre-release>
+Written by `work.py wait`: waits: <user, outside or a name> since <date>: <why> | answer: <the question and what the user said> | merged: <date>. Several are parted by “ // ”.
+A repair in the Backlog that the user agreed to ends with (agreed): it is done when everything else waits.
 Also written by tools: planned: <date> | was: <its number before v0.7.1>
 -->"""
 # Records that speak about features by their number. Elsewhere three numbers are more often the version of a library.
@@ -125,8 +127,9 @@ def _count(rm, groups, handed, full=0):
 def _rewrite(name, text, names, kinds, versions, releases):
     """The text of one document with the names. Plain numbers that only look like a module stay as they are."""
     new = lambda m: m[1] + names[m[2]]  # noqa: E731
-    if name.startswith("docs/checks/") or name == "docs/test-results.md":  # evidence: only its item and the heading, never the output of a test
+    if name.startswith("docs/checks/") or name == "docs/test-results.md":  # evidence: only its items and the heading, never the output of a test
         text = re.sub(rf'("item":\s*")({_known(names)})(?=")', new, text)
+        text = re.sub(r'"red":\s*\[[^\]]*\]', lambda m: re.sub(rf'(")({_known(names)})(?=")', new, m[0]), text)
         return re.sub(rf"^(# Checks for module )({_known(kinds['module'])})(?=\s*$)", new, text, count=1, flags=re.M)
     edge, end = r"(?<![\w.])", r"(?!\w|\.\d)"
     items = [*kinds["task"], *(kinds["feature"] if RECORDS.fullmatch(name) else ())]
