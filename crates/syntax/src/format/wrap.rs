@@ -298,7 +298,11 @@ impl<'a, 'b> Line<'a, 'b> {
                 self.column + first.spaces_after(left)
             });
         let long = width.columns(start)
-            + usize::from(left.is_some_and(|last| self.commas_after.contains(&last)))
+            + usize::from(
+                self.commas_after
+                    .last()
+                    .is_some_and(|comma| range.contains(comma)),
+            )
             > LIMIT;
         if let BreakOperators::Item {
             continuation,

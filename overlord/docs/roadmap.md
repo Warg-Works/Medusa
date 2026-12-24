@@ -99,7 +99,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.10.1 T check and fmt read a .dusa file and refuse every other extension | test: crates/cli/tests/extension.rs | red: ee8c6dc9ab93 | green: fb8aee09fbd1
 - [ ] M2.11 F Fix: What the second review found in fmt
   - [x] M2.11.1 T A comment line before a closing bracket is no element | test: crates/syntax/tests/last_comment.rs | red: e1b364e3a70a | green: 6f6ed0f9993d
-  - [ ] M2.11.2 T An added comma counts for its line, also with a comment behind it | test: crates/syntax/tests/comma_width.rs
+  - [x] M2.11.2 T An added comma counts for its line, also with a comment behind it | test: crates/syntax/tests/comma_width.rs | red: 67c614127809 | green: f710b05b6eb2
   - [ ] M2.11.3 T A comment line before an operator stands as deep as the operator | test: crates/syntax/tests/operator_comment.rs
 
 ### [ ] M3 Names and types | depends: M2 | covers: FR-3, FR-4, FR-54, NFR-2
