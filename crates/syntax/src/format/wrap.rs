@@ -316,10 +316,16 @@ impl<'a, 'b> Line<'a, 'b> {
             let mut index = range.start;
             while index < range.end {
                 if index > from && self.tokens[index].rank == Some(rank) {
-                    self.paint(from..index, indent, BreakOperators::No);
-                    self.newline();
-                    from = index;
-                    indent = extra + continuation;
+                    let mut split = index;
+                    while split > from && self.tokens[split - 1].own_line {
+                        split -= 1;
+                    }
+                    if split > from {
+                        self.paint(from..split, indent, BreakOperators::No);
+                        self.newline();
+                        from = split;
+                        indent = extra + continuation;
+                    }
                 }
                 index = self.next(index);
             }

@@ -100,7 +100,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
 - [ ] M2.11 F Fix: What the second review found in fmt
   - [x] M2.11.1 T A comment line before a closing bracket is no element | test: crates/syntax/tests/last_comment.rs | red: e1b364e3a70a | green: 6f6ed0f9993d
   - [x] M2.11.2 T An added comma counts for its line, also with a comment behind it | test: crates/syntax/tests/comma_width.rs | red: 67c614127809 | green: f710b05b6eb2
-  - [ ] M2.11.3 T A comment line before an operator stands as deep as the operator | test: crates/syntax/tests/operator_comment.rs
+  - [x] M2.11.3 T A comment line before an operator stands as deep as the operator | test: crates/syntax/tests/operator_comment.rs | red: ad2d9f8fde35 | green: 9beb501b8804
 
 ### [ ] M3 Names and types | depends: M2 | covers: FR-3, FR-4, FR-54, NFR-2
 
