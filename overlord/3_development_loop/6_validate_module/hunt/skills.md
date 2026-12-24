@@ -15,7 +15,7 @@ Everything here tests the project's own code, as regression tests do. Describe e
 
 ### Test the tests
 
-For logic where a wrong result would go unnoticed (calculations, limits, rules, saving), list 3 to 8 bugs of the kind that really happen, in the module's most important new code: first the kinds that were missed so far, then for example a dropped condition, a comparison that is off by one, an error path that cleans up nothing, a retry that does its work twice. Write them as JSON outside the project's source: `[{"file": "...", "old": "...", "new": "...", "name": "..."}]`. Commit first. Then `python3 overlord/tooling/work.py plant --bugs FILE --command=EXECUTABLE --command=ARG` with a test command that is quick. Each one that survives is a missing test. One that ends in a build error proves nothing. Avoid bugs that could fill the memory or disk, such as a removed limit.
+For logic where a wrong result would go unnoticed (calculations, limits, rules, saving), list 3 to 8 bugs of the kind that really happen, in the module's most important new code: first the kinds that were missed so far, then for example a dropped condition, a comparison that is off by one, an error path that cleans up nothing, a retry that does its work twice. Write them as JSON into `scratch`, the folder that you were given for all that you make here; it is deleted later, and only what a commit has is safe there: `[{"file": "...", "old": "...", "new": "...", "name": "..."}]`. Commit first. Then `python3 overlord/tooling/work.py plant --bugs FILE --command=EXECUTABLE --command=ARG` with a test command that is quick. Each one that survives is a missing test. One that ends in a build error proves nothing. Avoid bugs that could fill the memory or disk, such as a removed limit.
 
 ### Look for real ones
 
@@ -27,7 +27,7 @@ Read the changes line by line, and try:
 4. The caller's side: what comes back for nothing found, for zero, for an error that nobody looks at.
 5. Other systems: paths, line ends, time zones, a slow disk.
 
-Show each suspicion with a failing test or a small script in a temporary folder before you report it. Leave out style and "could be".
+Show each suspicion with a failing test or a small script in `scratch` before you report it. Leave out style and "could be".
 
 ### What can go
 
@@ -37,4 +37,4 @@ Report a part only if the module does the same without it and is easier to read.
 
 ## Outputs
 
-Only a serious bug fails the hunt: lost data, a skipped or wrong approval, a crash, or something that breaks in normal use. Worst first, one entry for each: `file:line`, what goes wrong, and the input that shows it. Write everything else as one line `- Backlog: <file:line and what>` each: planted bugs that survived, findings in test code, and bugs that need rare input. Then, apart from the bugs, what can go: the place, what to do, and about how many lines it saves. Say what you could not check. "No bugs found" is a good result; do not invent any.
+Only a serious bug fails the hunt: lost data, a skipped or wrong approval or a hole in security, however rare, and a crash or another fault that an ordinary user meets at usual sizes, speeds and settings, accessibility included. Worst first, one entry for each: `file:line`, what goes wrong, and the input that shows it. Write everything else as one line `- Backlog: <file:line and what>` each: planted bugs that survived, findings in test code, and bugs that need rare input or a rare combination, such as a tiny window with very large text. Then, apart from the bugs, what can go: the place, what to do, and about how many lines it saves. Say what you could not check. "No bugs found" is a good result; do not invent any.

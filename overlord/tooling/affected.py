@@ -1,6 +1,6 @@
 """What a change can break: the changed components, what builds on them, and the tests to run."""
 import json
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 
 import durable
@@ -39,7 +39,21 @@ def _tests(component, known):
     return found
 
 
-def _runners(root, own):
+def runner(command):
+    """node, unittest, pytest, or "" for a runner that cannot run single tests by name here."""
+    if not command:
+        return ""
+    name, args = Path(command[0]).name.lower(), list(command[1:])
+    if re.fullmatch(r"python(?:3(?:\.\d+)?)?(?:\.exe)?|py(?:\.exe)?", name) and args[:2] in (["-m", "unittest"], ["-m", "pytest"]):
+        return args[1]
+    if name in ("pytest", "pytest.exe"):
+        return "pytest"
+    if name in ("node", "node.exe") and "--test" in args:
+        return "node"
+    return ""
+
+
+def runners(root, own):
     """{file ending: command} that runs test files which are named behind it."""
     found = {".py": ["pytest"]}
     try:
@@ -105,27 +119,33 @@ def affected(root, project, files):
         of_components, unlinked = [], set()
     linked, through, entries = graph.affected(files, source)
     named, unfit = links.chosen(inputs, files, sorted(graph.tests))
-    run = list(dict.fromkeys([*sorted(linked | named), *of_components]))
-    commands, lists = [], {}
-    if crates := [c.name for c in first if c.language == "Rust"]:
-        commands.append(["cargo", "test", *(part for name in crates for part in ("-p", name))])
-        run = [t for t in run if not t.endswith(".rs")]
-    if "go.mod" in known and (folders := sorted({PurePosixPath(t).parent.as_posix() for t in run if t.endswith("_test.go")})):
-        commands.append(["go", "test", *(f"./{folder}" for folder in folders)])
-        run = [t for t in run if not t.endswith(".go")]
-    runners, more = _runners(root, {**({".py": UNITTEST} if overlord else {}), **own}), []
-    for name, command, group in _by_runner(run, runners):
-        lists[name] = (command, group)
-        if command and len(group) <= TESTS:
-            commands.append([*command, *group])
-        elif not command:
-            more = group
+    known_runners, lists = runners(root, {**({".py": UNITTEST} if overlord else {}), **own}), {}
+    crates = [c.name for c in first if c.language == "Rust"]
+
+    def ways(tests, kind=""):
+        """(the tests in the files, the commands that run them, those that no known command takes). `lists` gets all their names."""
+        run, commands, more = list(dict.fromkeys([*sorted(tests), *of_components])), [], []
+        if crates:
+            commands.append(["cargo", "test", *(part for name in crates for part in ("-p", name))])
+            run = [t for t in run if not t.endswith(".rs")]
+        if "go.mod" in known and (folders := sorted({PurePosixPath(t).parent.as_posix() for t in run if t.endswith("_test.go")})):
+            commands.append(["go", "test", *(f"./{folder}" for folder in folders)])
+            run = [t for t in run if not t.endswith(".go")]
+        for name, command, group in _by_runner(run, known_runners):
+            lists[kind + name] = (command, group)
+            if command and len(group) <= TESTS:
+                commands.append([*command, *group])
+            elif not command:
+                more = group
+        return run, commands, more
+    closest = ways(graph.closest(files), "closest-")[1]
+    run, commands, more = ways(linked | named)
     shared, beside = sorted(through - set(run)), sorted(unlinked - set(run) - through)
     for kind, rest in (("shared", shared), ("component", beside)):
-        for name, command, group in _by_runner(rest, runners):
+        for name, command, group in _by_runner(rest, known_runners):
             lists[f"{kind}-{name}"] = (command, group)
     found = {"changed": changed, "uses_it": rounds[1] if len(rounds) > 1 else [],
-             "uses_it_indirectly": [name for names in rounds[2:] for name in names], "commands": commands,
+             "uses_it_indirectly": [name for names in rounds[2:] for name in names], "closest": closest, "commands": commands,
              "more_tests": more[:TESTS] + ([f"and {len(more) - TESTS} more"] if len(more) > TESTS else []),
              "shared": {"through": entries, "tests": len(shared)} if shared else {}, "same_component": len(beside), "broken_tests": graph.failures(), "in_no_test": graph.alone(files), "settings_without_test": unfit,
              "outside_components": loose, "untouched": len(components) - len(seen), "lists": lists}

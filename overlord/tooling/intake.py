@@ -13,11 +13,12 @@ import time
 
 sys.dont_write_bytecode = True  # no __pycache__ in the project
 
+from apart import try_lock as _try_lock
 import assignments
 import decisions
 import durable
 import private
-from project_files import span
+from project_files import left_out, span
 import spec
 from requirements_draft import parse_draft, render_draft
 
@@ -83,6 +84,12 @@ STATUS_ANSWERS = {
         "existing", "existing project", "an existing project",
     ),
 }
+WORKED_ON = "Worked on"  # in info.md of projects that began with v0.17: how the user works on it, or blank until they said so
+TEAM = {"alone": "Alone", "team": "In a team"}
+ASK_TEAM = (
+    "Ask this in the same call as your next question: “Do you work on this project alone or in a team?” Alone: Overlord's plan and records stay on this "
+    "computer. In a team: they are committed with the project, so that everybody has the same plan. Then run work.py in_git --alone or --team."
+)
 BRIEF_FIELDS = {
     "name": "Project Name",
     "audience": "Audience",
@@ -167,6 +174,18 @@ def _intake_result(step, action=None):
     if step == SCOPE_STEP:
         result["draft_file"] = DRAFT_FILE
     return result
+
+
+def team(text, info_path):
+    """{"team": whether several people work on the project}, {"ask_team": the question} while nobody knows, or {} for a project from before v0.17.
+    One whose commits hold Overlord from the start is not asked: that is what a team needs."""
+    try:
+        said = re.search(rf"^- {WORKED_ON}:[ \t]*(.*?)[ \t]*\r?$", text[slice(*_section(text, "### Project Info"))], re.M)
+    except ValueError:
+        said = None  # no such part, or two: whoever changes a field there says so
+    if not said or not said[1] and _read_cursor(text, info_path)["step"] == "1.1":  # there the first question is what to build
+        return {}
+    return {"team": said[1] != TEAM["alone"]} if said[1] or not left_out(_root(info_path)) else {"ask_team": ASK_TEAM}
 
 
 def _root(info_path):
@@ -262,20 +281,6 @@ def _running_path(info_path):
     return _lock_path(info_path).with_suffix(".running.json")
 
 
-def _try_lock(handle):
-    try:
-        if os.name == "nt":
-            import msvcrt
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return False
-    return True
-
-
 @contextmanager
 def _lock(info_path, *, wait=3, read=False):
     """Hold the project lock. With `read`, go on without it when someone else keeps it.
@@ -307,7 +312,8 @@ def running_note(running):
         return ""
     item = f" for {running['item']}" if running.get("item") else ""
     last = f", its last run {running['last_run']}" if running.get("last_run") else ""
-    return (f"A check is running{item} since {running.get('started', 'a moment ago')}{last}: `{running['command']}`. Nothing is blocked. "
+    far = f" So far {running['progress']}." if running.get("progress") else ""
+    return (f"A check is running{item} since {running.get('started', 'a moment ago')}{last}: `{running['command']}`.{far} Nothing is blocked. "
             "Wait for it to finish, then retry. If your reply has to end before that, end it with the `running` status line of agent.md.")
 
 
@@ -329,6 +335,12 @@ def _announce(info_path, command, item, runs=()):
         yield running
     finally:
         note.unlink(missing_ok=True)
+
+
+def _progress(info_path, running, text):
+    """Say how far the check is, for whoever asks."""
+    running["progress"] = text
+    durable.write(_running_path(info_path), json.dumps(running))
 
 
 def _atomic_write(path, text, exact=False):
@@ -524,7 +536,7 @@ def resume(info_path=INFO_PATH):
     path = Path(info_path).resolve()
     text = path.read_bytes().decode("utf-8")
     documents = [name for name, there in ((SPEC_FILE, _has_spec(text, path)), (f"docs/{spec.STYLE}.md", spec.exists(_root(path), spec.STYLE))) if there]
-    return assignments.attach({**_read_cursor(text, path), "documents": documents}, path)
+    return assignments.attach({**_read_cursor(text, path), "documents": documents, **team(text, path)}, path)
 
 
 def advance(
@@ -715,7 +727,7 @@ def advance(
             if update:
                 _atomic_write(update[0], spec.like(*update))
         _atomic_write(path, text)
-        return assignments.attach(_shown(result, path, text), path)
+        return assignments.attach({**_shown(result, path, text), **team(text, path)}, path)
 
 
 def main():
