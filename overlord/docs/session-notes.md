@@ -399,3 +399,7 @@ What the next session needs and no other record says. Keep it under a page: dele
 - Repair the first of them first, with M23 or the next change of `wrap.rs`: M2.11.3 brought it in, and two block comments on lines of their own before an operator make `fmt --check` fail right after `fmt`.
 - The unpushed commits from `origin/dev` on were searched for private details, in files, history, messages and authors. There are no credentials, home paths or addresses other than the author's, which is already public. One finding: a note of the first review, from `c406038` on, names a local container image of another project of the user. Nothing goes to GitHub until the user has decided about it.
 - The user decided: the name is out of the current file, the history stays as it is, and `dev` may be pushed with it. Do not ask about it again. Before the push search only what was committed after this note.
+
+## Pause after each module
+
+- The user reaffirmed: merge the signed-off module into `dev` under the configured auto policy. After a milestone's last module, do its tidy-up and merge that into `dev` too. Then hand over and stop without planning or starting the next module. M2 is not the last module of Milestone A, so no milestone tidy-up is due now. A merge into `main` still requires explicit approval of that exact merge.

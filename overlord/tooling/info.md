@@ -32,11 +32,11 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 
 - Session type: New Project
 - Workflow:
-- Current step and substep: 3.7
-- Step file: overlord/3_development_loop/7_user_check/skills.md
+- Current step and substep: 3.1
+- Step file: overlord/3_development_loop/1_finalize_module_plan/skills.md
 - Status: Active
-- Last confirmed decision: Review of M2: passed.
-- Next action: Sign module M2 off, as the user lets you do. Then tell them what was built and how to try it.
+- Last confirmed decision: Signed off M2.
+- Next action: M2 is signed off, but m2-source-text-and-messages is not merged into dev on GitHub, and merging into dev is auto. Push m2-source-text-and-messages, open a pull request into dev, merge it once the checks on this computer passed on its last commit (overlord/guides/merging.md), then plan the next module. A merge on this computer alone does not count.
 - Skipped steps or substeps:
 
 ### Step Checklist
