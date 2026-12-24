@@ -376,3 +376,9 @@ What the next session needs and no other record says. Keep it under a page: dele
 - A trial in a scratch copy, since removed, passed all tests of `syntax`. Before M2.11.2, all 90 unstable files of 144,613 with block comments were gone with that one change; files with only `#` comments were stable with M2.11.1 alone.
 - After M2.11: what `resume` says about hunt and documentation, a fresh `tools/check.py` module check, and the review of this fix only. The plan of the user stays: then sign off, look for private details in what goes out, merge into `dev`, hand over and stop before M3.
 - Worth telling the user at the signoff: the Backlog row about the README, whose `git clone` gives `main`, which has no code before Milestone A ends.
+
+## M2.11, formatter repairs built and gated
+
+- M2.11.1 (`6f6ed0f9993d`) lays out comment lines before the closing bracket separately from the elements. M2.11.2 (`f710b05b6eb2`) counts a pending comma in the measured range even with an inline block comment behind it. M2.11.3 (`9beb501b8804`) keeps an own-line comment with its following operator when wrapping, without moving an end-of-line comment. The regression tests were unchanged.
+- Workspace lint and the combined syntax and CLI feature check (`53bdaa76a55d`) passed, including all nine M2.11 regression tests and the `.dusa` tests. The feature is gated and committed locally; the check is not the fresh M2 module receipt.
+- The cursor requires documentation for the new fixes before the fresh Linux module check and independent review of M2.11. FR-56 is already approved. Nothing pushed or merged. After signoff, check the outgoing files and history for private details before any push, merge into `dev` under the existing policy, hand over and stop before M3. M23 remains open.
