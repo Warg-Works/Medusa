@@ -14,7 +14,7 @@ compile your programs yet.
 ## Install
 
 ```sh
-git clone https://github.com/Warg-Works/Medusa.git
+git clone -b dev https://github.com/Warg-Works/Medusa.git
 cd Medusa
 cargo install --locked --path crates/cli
 ```

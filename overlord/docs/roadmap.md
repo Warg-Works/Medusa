@@ -54,7 +54,7 @@ Cases: [ABI01](../../docs/specification/cases.md#abi01), [ABI02](../../docs/spec
 - [x] M1.5 F Fix: each concurrent run executes its own build | gate: 28488049d4ad
   - [x] M1.5.1 T medusa run starts the program it built while others build in the same folder | test: crates/cli/tests/overlap.rs | red: 4afa4c2099ed | green: 1c79da8e551f
 
-### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2 | deviates: D-29, D-30, D-31, D-32 | ui: none | path: full | hunts: 3 | failed hunts: 3 | hunted: 2026-12-23 0394acc88022 671379e666d8 | leftovers: M23
+### [ ] M2 Source text and messages | depends: none | covers: FR-1, NFR-2 | deviates: D-29, D-30, D-31, D-32 | ui: none | path: full | hunts: 3 | failed hunts: 3 | hunted: 2026-12-23 0394acc88022 671379e666d8 | leftovers: M23 | docs: 2026-12-23
 
 Lexer, tree that keeps everything, recovery after errors, `medusa fmt`, messages as text and JSON, the runner for cases, and a small `check` for one file, which M9 completes. Settles Q-2.
 
@@ -323,4 +323,3 @@ Build on Windows as on Linux, and everything in the specification is done and ch
 - (M2) `crates/syntax/src/format.rs`, end of a declaration — a comment at the end of the file or detached documentation directly behind a block gets no empty line before it, though 1.N3 asks for one after each declaration with a block.
 - (M2) `crates/syntax/src/format/wrap.rs:223` — `(k=b)` in a pattern is a tuple of one. Broken by a comment it gets a comma, which then counts for the width, so a line of exactly 100 columns around it can break only on the next run. 1.N3 says that an added comma does not count.
 - (M2) `crates/syntax/src/format.rs:285–291` — a block comment before code on the same line hides the start of a block, `else` and a declaration: `fn f():`, empty line, `    #[ a ]# x = 1` keeps the empty line, so does `#[ a ]# else:`, and `#[ a ]# fn g():` gets none before it. Stable, but against 1.N3.
-- (M2) `README.md`, Install — `git clone` gives `main`, which holds only the licence until Milestone A ends, so whoever reads the README on `dev` cannot follow it. Name the branch (`git clone -b dev`) until then.

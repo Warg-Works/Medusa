@@ -382,3 +382,8 @@ What the next session needs and no other record says. Keep it under a page: dele
 - M2.11.1 (`6f6ed0f9993d`) lays out comment lines before the closing bracket separately from the elements. M2.11.2 (`f710b05b6eb2`) counts a pending comma in the measured range even with an inline block comment behind it. M2.11.3 (`9beb501b8804`) keeps an own-line comment with its following operator when wrapping, without moving an end-of-line comment. The regression tests were unchanged.
 - Workspace lint and the combined syntax and CLI feature check (`53bdaa76a55d`) passed, including all nine M2.11 regression tests and the `.dusa` tests. The feature is gated and committed locally; the check is not the fresh M2 module receipt.
 - The cursor requires documentation for the new fixes before the fresh Linux module check and independent review of M2.11. FR-56 is already approved. Nothing pushed or merged. After signoff, check the outgoing files and history for private details before any push, merge into `dev` under the existing policy, hand over and stop before M3. M23 remains open.
+
+## M2, documentation after M2.11
+
+- M2.11 only repairs where `fmt` puts comments and commas, so `docs/commands.md` and `docs/development.md` stay as they are. The README install now clones `dev` (`git clone -b dev`), because `main` has no code before Milestone A ends; this closes that Backlog row. Change it back to a plain clone when Milestone A goes into `main`.
+- The README example gave its shown result with the current build. Not run: the clone from GitHub, which needs the push of `dev`. This is not the module check.
