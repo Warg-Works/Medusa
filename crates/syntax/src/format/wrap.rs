@@ -396,8 +396,16 @@ impl<'a, 'b> Line<'a, 'b> {
                 at = end;
             }
         }
-        if item < group.close {
-            items.push(item..group.close);
+        // Only a comment on its own line ends the final element.
+        let comments = last.map_or(from, |last| {
+            let after = last + 1;
+            self.tokens[after..group.close]
+                .iter()
+                .position(|piece| piece.own_line)
+                .map_or(group.close, |offset| after + offset)
+        });
+        if item < comments {
+            items.push(item..comments);
         }
         let comma =
             if self.tokens[open].allow_trailing && !group.comprehension && group.trailing.is_none()
@@ -427,6 +435,7 @@ impl<'a, 'b> Line<'a, 'b> {
                 self.newline();
             }
         }
+        self.flat(comments..group.close, extra);
         if comma.is_some() {
             self.commas_after.pop();
         }
