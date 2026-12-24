@@ -97,7 +97,7 @@ Cases: [SYN01](../../docs/specification/cases.md#syn01), [SYN02](../../docs/spec
   - [x] M2.9.4 T A pattern in parentheses is a group and gets no comma | test: crates/syntax/tests/pattern_group.rs | red: d942701b25f5 | green: 74a00c7bda8e
 - [x] M2.10 F Source files end in .dusa | gate: 313ac458460a
   - [x] M2.10.1 T check and fmt read a .dusa file and refuse every other extension | test: crates/cli/tests/extension.rs | red: ee8c6dc9ab93 | green: fb8aee09fbd1
-- [ ] M2.11 F Fix: What the second review found in fmt
+- [x] M2.11 F Fix: What the second review found in fmt | gate: 53bdaa76a55d
   - [x] M2.11.1 T A comment line before a closing bracket is no element | test: crates/syntax/tests/last_comment.rs | red: e1b364e3a70a | green: 6f6ed0f9993d
   - [x] M2.11.2 T An added comma counts for its line, also with a comment behind it | test: crates/syntax/tests/comma_width.rs | red: 67c614127809 | green: f710b05b6eb2
   - [x] M2.11.3 T A comment line before an operator stands as deep as the operator | test: crates/syntax/tests/operator_comment.rs | red: ad2d9f8fde35 | green: 9beb501b8804
