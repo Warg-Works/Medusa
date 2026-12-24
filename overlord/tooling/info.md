@@ -32,11 +32,11 @@ Use Active, Blocked, or Complete. Record one next action and the workspace-relat
 
 - Session type: New Project
 - Workflow:
-- Current step and substep: 3.6
-- Step file: overlord/3_development_loop/6_validate_module/skills.md
+- Current step and substep: 3.7
+- Step file: overlord/3_development_loop/7_user_check/skills.md
 - Status: Active
-- Last confirmed decision: Gated M2.
-- Next action: Review module M2 with fresh eyes: run work.py review --id M2 and give what it returns to an agent that did not build the module.
+- Last confirmed decision: Review of M2: passed.
+- Next action: Sign module M2 off, as the user lets you do. Then tell them what was built and how to try it.
 - Skipped steps or substeps:
 
 ### Step Checklist

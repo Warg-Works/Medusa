@@ -392,3 +392,9 @@ What the next session needs and no other record says. Keep it under a page: dele
 
 - Fresh Linux module check `5e4df21030ab` passed on `0f5bac5`: the one-byte core-limit preflight, all five native tests, Rust workspace, ordinary build, eight conformance cases and case selection, headless startup, and the four style-board accessibility configurations. The M2 gate accepted this receipt.
 - Next: independent review of M2.11, then delegated signoff if it passes. The README now points to `dev`; the public clone has not been verified. M23 remains open. Nothing pushed or merged; audit the outgoing tree, history and commit metadata before any public push, then merge only into `dev` and stop before M3.
+
+## M2, third review passed
+
+- The independent review of M2.11 found no serious defect. Three defects of `fmt` that need rare input and one gap in the tests went to the Backlog; the three were run again with the built `medusa`. No code or test changed, so no new hunt, documentation or module check is due.
+- Repair the first of them first, with M23 or the next change of `wrap.rs`: M2.11.3 brought it in, and two block comments on lines of their own before an operator make `fmt --check` fail right after `fmt`.
+- The unpushed commits from `origin/dev` on were searched for private details, in files, history, messages and authors. There are no credentials, home paths or addresses other than the author's, which is already public. One finding: a note of the first review, from `c406038` on, names a local container image of another project of the user. Nothing goes to GitHub until the user has decided about it.
