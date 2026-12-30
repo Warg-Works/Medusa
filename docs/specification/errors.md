@@ -4,7 +4,7 @@ Part of the [Medusa specification](../specification.md). Clause numbers are fixe
 
 ### 4. Errors and cleanup
 
-Requirements · FR-10 · FR-13 · FR-24
+Requirements · FR-10 · FR-13 · FR-24 · FR-59
 
 #### 4.1 Failure categories
 
@@ -37,3 +37,22 @@ Reject unused `result` values. `_ = expression` explicitly discards a result but
 Apply 3.12 on every non-aborting exit. A `defer` action cannot suspend, return or propagate failure. Operations requiring a successful commit expose an explicit fallible `finish()` or `close()`. Destructors release resources without committing pending writes.
 
 `async with` waits for asynchronous cleanup even during cancellation. A fallible cleanup requires an enclosing result with a compatible error type. If the body succeeds, a cleanup error replaces success. If the body already failed or was cancelled, preserve that outcome and report cleanup errors as secondary diagnostics.
+
+#### 4.4 Cleanup after a failure
+
+`errdefer expression` registers an action as `defer` does, in one common order with it. It runs only when the function ends with `Err`, by `?` or by `return`, or when its task is cancelled. It does not run after `Ok`, after `None`, or when a loop or block ends without leaving the function. An action registered in a block that has ended is gone.
+
+```text
+fn save(path: str, data: bytes) -> result[unit, IoError]:
+    temporary = path + ".new"
+    fs.write_bytes(temporary, data)?
+    errdefer remove_quietly(temporary)
+    check_file(temporary)?
+    return publish(temporary, path)
+```
+
+- Accept it only in a function that returns `result`, and in an `async` function.
+- The rules of 4.3 for `defer` hold: no suspension, no return, no propagation. The action cannot change the error that is being returned.
+- Check names, moves and loans of the action at each exit where it can run.
+- An action that consumes a place with `move` is skipped on a path where that place was moved before. So `errdefer (move transaction).abort()` may stand before `return (move transaction).commit()`: a failed `commit` has taken the transaction, and its contract says what became of it.
+- An aborting trap runs no action (3.12).

@@ -296,3 +296,7 @@ A custom `Widget` implements the same rendering, lifetime and event contracts as
 Cache layout, glyphs, pipelines and reusable draw data by their actual dependencies. Invalidate affected entries on changes to content, scale, fonts, theme or device generation. Batch only compatible draws that preserve visible ordering. Bound caches by configured memory budgets.
 
 Unmounting invalidates callbacks immediately. Reclaim backing resources only after outstanding loans, tasks and device events complete. Device loss invalidates dependent resources. Recreate from valid sources or surface a failure under 6.5. Never replay partially completed state changes. Expose input latency, frame times, redraw counts, queue depth and live resource bytes through profiling.
+
+#### UI.17 Changing a running interface
+
+A development build of a UI program can take over changed source while it runs, with `medusa run --reload`. Check the whole package first. When it has an error, the old program goes on and the error is shown. Otherwise drain or cancel the outstanding work of changed components under UI.13 and 5.3, then mount the new tree. State stays where the identity (UI.4) and the type of the state are the same. Any other state starts new, and the report names it. When a change cannot be taken over, such as another entry or layout of a shared type, restart the program and say so. A release build contains none of this.

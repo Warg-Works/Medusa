@@ -50,6 +50,12 @@ In `strict` and `deterministic` modes, visit selected axes in logical row-major 
 
 Load scientific and ML modules on demand. Unrelated programs require no interpreter, device driver or differentiation runtime.
 
+##### 10.2.1 Services that a test can replace
+
+Milestone C. `std.service` has the traits `FileSystem`, `Clock` and `Random`. `std` implements each with the real service, and with one for tests: files in memory that can be told to fail, a clock that only moves when it is told to, and random numbers from a seed. Code that wants to be tested takes the service as an ordinary parameter, `read fs: dyn FileSystem` or a generic one. There is no hidden provider: a signature shows what a function uses.
+
+Effects follow the trait, not the implementation. A function with `where effects none` cannot call a `Clock`, also when a test passes one that stands still (3.2.1).
+
 #### 10.3 Arrays, tables and random streams
 
 **Tensors.** Constructors include `zeros`, `ones`, `full`, `from_list` and seeded sampling. Arithmetic is elementwise unless specified as a reduction or contraction. Scalars broadcast as rank zero. For `@`, first resolve a common element type (1.2.6), then multiply and accumulate in its sum accumulator (10.1). The result uses that accumulator type. Narrow explicitly.

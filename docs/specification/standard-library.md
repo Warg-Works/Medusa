@@ -135,6 +135,7 @@ The checker cannot see what a loan of `p[]` or a raw slice borrows from. A funct
 | Join handle of `spawn` | `cancel()` requests cancellation, `owned join_status() -> task[JoinStatus[T]]` with `Completed(value: T)` and `Cancelled` | 5.1 |
 | Event of `launch` | `cancel()` cancels this launch only and takes effect at once, as if the task had observed it (5.3). Awaiting it then gives the cancellation to the task, as with a child. `owned join_status() -> task[JoinStatus[result[unit, DeviceError]]]` gives it as a value instead. A device that is lost afterwards gives `Completed(Err(DeviceLost))`, so that the program learns of quarantined storage | 5.3 |
 | `std.task` | `async sleep(duration)`, `async checkpoint()` observes a pending cancellation, `async run_blocking(f) -> T` in a bounded pool | 5.1 |
+| `std.task`, racing | `async timeout(limit: Duration, owned work: task[T]) -> result[T, Elapsed]`, `async race(owned tasks: list[task[T]]) -> T`, `async first_ok(owned tasks: list[task[result[T, E]]]) -> result[T, list[E]]` | 5.1.1 |
 | `atomic[T]` | `atomic(value)`, `load(order=seq_cst)`, `store(value, order=seq_cst)`, `swap`, `fetch_add`, `fetch_sub`, `fetch_and`, `fetch_or`, `fetch_xor` `(value, order=seq_cst) -> T`, `compare_exchange(expected, desired, success=seq_cst, failure=seq_cst) -> result[T, T]` | 5.4 |
 | `mutex[T]` | `mutex(owned value)`, `lock()` and `try_lock() -> guard?` for `with m.lock() as value:` | 3.9 |
 | `rwlock[T]` | `rwlock(owned value)`, `read()`, `write()`, `try_read()`, `try_write()` | 3.9 |
@@ -154,5 +155,6 @@ Cancelling the task that awaits an event has the same effect on the launch as `c
 | `std.time` | `Duration` with `seconds(x: f64)`, `millis(x: int)`, `as_seconds() -> f64`. `Instant.now()` and `elapsed() -> Duration`, monotonic |
 | `std.env` | `args() -> list[str]` without the program name, `var(name) -> str?` |
 | `std.compute` | `devices() -> list[DeviceInfo]` with `index: str` such as `gpu.nvidia[0]`, `name: str`, `memory: u64`, `capability: str`, `level: str` (12.2.1) |
+| `std.test` | `reach(name: str)` marks that a run came by, with a literal name (11.2.4). Outside of `medusa test` it does nothing |
 
 `Arena.place` and the borrows of `cell` have the effect `interior`, `print` and file functions the effect `io`, `Instant.now` the effect `clock` (3.2.1).

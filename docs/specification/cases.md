@@ -307,6 +307,34 @@ Each row is an independent fixture. A rejection identifies the failing operation
 | <a id="own16"></a>OWN16 | FR-11 | Reset an arena while a view into it is used later | Reject the reset and name the later use |
 | <a id="own17"></a>OWN17 | FR-11 | Store a read loan of a list in a variable in one pass of a loop, change the list in the next pass, then use the variable | Reject the change and name the loan and the later use, although the change stands before the loan in the text |
 | <a id="own18"></a>OWN18 | FR-11 | Move an owner inside a loop body, then assign it again before the next pass in a second version | Reject the first as a use after move in the second pass. Accept the second |
+| <a id="lin01"></a>LIN01 | FR-58 | Return early between creating and redeeming a `Ticket` of 3.13, then redeem it on both paths | Reject the first and name the value, its creation and the exit. Accept the second |
+| <a id="lin02"></a>LIN02 | FR-58 | Use `drop(ticket)`, `_ = move ticket`, and assign a new ticket over a live one | Reject each at its place |
+| <a id="lin03"></a>LIN03 | FR-58 | Put a `Ticket` into a record without `@linear`, then return `result[Ticket, int]` and match it | Reject the record and name the field. The arm `Err` owes nothing, the arm `Ok` owes the ticket |
+| <a id="lin04"></a>LIN04 | FR-58 | Use `Ticket` as type argument of an own generic record | Reject the argument |
+| <a id="lin05"></a>LIN05 | FR-58 | Redeem a ticket inside a loop that can run twice, then after a `?` that can leave before it | Reject the first as a use after move, the second at the `?` |
+| <a id="lin06"></a>LIN06 | FR-58 | Hold a ticket across an `await`, then again with an `errdefer` that consumes it | Reject the first at the `await`, accept the second. After a cancellation the action ran once |
+| <a id="err02"></a>ERR02 | FR-59 | Register `defer` A, `errdefer` B and `defer` C, then leave with `Ok`, with `return Err` and by `?` | C, A for `Ok`. C, B, A for the two others, and the error is unchanged |
+| <a id="err03"></a>ERR03 | FR-59 | `errdefer (move t).abort()`, then a step that fails, then in a second run `return (move t).commit()` with a `commit` that fails | The first run aborts once. The second does not call `abort` |
+| <a id="err04"></a>ERR04 | FR-59 | Use `errdefer` in a function that returns `int`, then put a `?` into its action | Reject both |
+| <a id="tst01"></a>TST01 | FR-60 | A property that fails for each list with a negative number after a positive one, with 1,000 trials | Fail with a list of two elements, name the seed, write a replay file, exit 1. A second run gives the same report except for the time |
+| <a id="tst02"></a>TST02 | FR-60 | A property that traps by reading past the end for lists longer than 3 | The runner survives and reports a list of 4 elements with the failed check |
+| <a id="tst03"></a>TST03 | FR-60 | Run the replay file of TST01, then again after the parameter became `list[str]` | The same failure with exit 1, then exit 2 naming the file |
+| <a id="tst04"></a>TST04 | FR-60 | A property over a refinement that accepts no value that is found, and one with `reach` for a name that is never met | Both fail, each with its own reason |
+| <a id="tst05"></a>TST05 | FR-60 | A property over two tensors of rank two that fails only for an axis of length zero, with an unrelated shape error for other shapes | The report keeps the first failure and does not end at the shape error |
+| <a id="tst06"></a>TST06 | FR-61 | `@budget(heap_allocations=0)` on a test that appends to an empty list, then on one that only adds numbers | Fail the first and name `append`, the limit 0 and the count. Pass the second |
+| <a id="tst07"></a>TST07 | FR-61 | A test with `@budget(buffer_copies=1)` whose two child tasks copy one list each | Fail with the count 2 |
+| <a id="tst08"></a>TST08 | FR-61 | `bench --save a`, add one `.copy()`, `bench --compare a`, then `--compare b` | Show one more copy than before and exit 0. The last names `b` and exits 2 |
+| <a id="tst09"></a>TST09 | FR-62 | Two tasks load an `atomic`, reach a checkpoint and store the value plus one, under `@test(schedules=100)` | Find an order that loses an update, and repeat it with `--replay` |
+| <a id="tst10"></a>TST10 | FR-62 | Sleep for one hour under `schedules`, then wait for a channel that nobody closes or sends to | The first passes in less than a second. The second fails and names the `receive` |
+| <a id="asy11"></a>ASY11 | FR-63 | `timeout` on a task that sleeps longer, whose `defer` writes a mark | `Err(Elapsed)`, and the mark was written before the call returned |
+| <a id="asy12"></a>ASY12 | FR-63 | `first_ok` with one task that fails, one that succeeds and one that would sleep, then with two that fail | The success, with the sleeper cancelled and drained. Then both errors in the order of the tasks |
+| <a id="cmp01"></a>CMP01 | FR-64 | `@compare` with a planted fault in one backend that shows only for odd lengths | Name the backend, the smallest odd length and both results |
+| <a id="cmp02"></a>CMP02 | FR-64 | `@compare` for `cpu` and `gpu.amd` on a machine without an AMD GPU | Compare the CPU with the reference and name `gpu.amd` as skipped |
+| <a id="bud01"></a>BUD01 | FR-65 | A function with `@budget(transfer_bytes=0)` whose inputs lie on two devices | Reject it and name the operation that needs the transfer |
+| <a id="svc01"></a>SVC01 | FR-66 | Run one function with the real `FileSystem` and with files in memory that fail at the second read | The same result for good files, then the `Err` of the failed read |
+| <a id="svc02"></a>SVC02 | FR-66 | Call `Clock.now` in a function with `where effects none` and pass a clock that stands still | Reject the call |
+| <a id="sel01"></a>SEL01 | FR-67 | Change a body that one of two tests reaches through a generated helper, then run `test --affected` | Run this test and reuse the other. A test that reads a file runs in any case |
+| <a id="hot01"></a>HOT01 | FR-68 | Change the text of a widget while a counter stands at 3 and a task runs, then change the type of the state | Keep 3 and finish or cancel the task once. Then start the state new and say so |
 | <a id="lsp05"></a>LSP05 | FR-52 | Type an error and correct it while the check of the wrong text still runs | The message of the wrong text never appears after the correction |
 | <a id="cli16"></a>CLI16 | FR-35 | Let the native library abort during `medusa build` by a planted fault | Report an internal fault that names the function, exit 3, publish nothing |
 | <a id="gpu24"></a>GPU24 | FR-20 | Call `std.math.sin` in a kernel | Name it as unsupported in kernels in this release, exit 1 |

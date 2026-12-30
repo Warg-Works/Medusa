@@ -118,6 +118,24 @@ The first release is public on GitHub under the MIT licence. Its first users are
   - Check: INS01: on Fedora 45 without LLVM or Rust, B.1 prints its output after the steps.
 - **FR-56**: `check`, `build`, `run`, `fmt` and `lint` shall accept a single `.dusa` file without a package (provisional, Q-8). Rules: [11.2](specification/tools.md#112-command-contract).
   - Check: CLI15: `medusa run b1.dusa` in a folder without a manifest prints the B.1 output.
+- **FR-58**: A value of a `@linear` type shall be consumed on every path, and never be dropped silently. Rules: [3.13](specification/ownership.md#313-linear-types).
+  - Check: LIN01: an early return between creating and redeeming a ticket is rejected, with the value, its creation and the exit.
+  - From: proposed
+- **FR-59**: An `errdefer` action shall run exactly when its function fails or is cancelled, in one order with `defer`. Rules: [4.4](specification/errors.md#44-cleanup-after-a-failure).
+  - Check: ERR02: A, B and C registered as `defer`, `errdefer` and `defer` run as C, A after `Ok` and as C, B, A after `Err`.
+  - From: proposed
+- **FR-60**: `medusa test` shall make inputs for a `@property`, reduce a failing one to a small input with the same failure, and repeat it from a file. Rules: [11.2.4](specification/tools.md#1124-generated-tests).
+  - Check: TST01: a fault that needs a positive and then a negative number is reported with a list of two elements.
+  - From: proposed
+- **FR-61**: Tests and benchmarks shall count allocations and copies, fail when a `@budget` is exceeded, and compare with a saved report. Rules: [11.2.5](specification/tools.md#1125-budgets-and-saved-measurements).
+  - Check: TST06: `append` under `heap_allocations=0` fails and is named with limit and count.
+  - From: proposed
+- **FR-62**: `medusa test` shall run an `async` test in many orders of its tasks with virtual time, and repeat a failing order. Rules: [11.2.6](specification/tools.md#1126-repeating-the-order-of-tasks).
+  - Check: TST09: an update that is lost only in some orders is found and repeated.
+  - From: proposed
+- **FR-63**: `timeout`, `race` and `first_ok` shall end the tasks that are no longer needed before they return. Rules: [5.1.1](specification/concurrency.md#511-racing-and-time-limits).
+  - Check: ASY11: a task that is over its time has run its cleanup when `timeout` returns.
+  - From: proposed
 
 ### 3.2 Quality requirements
 
@@ -188,6 +206,21 @@ These belong to later milestones ([section 16](#16-milestones)). FR-43 to FR-49 
   - Check: TGT02 pass, as [cases](specification/cases.md) describes.
 - **FR-57**: A program without an operating system shall build and run with its own entry, abort handler and allocator. Milestone C, [0.4](specification/targets.md#04-runtime-profiles).
   - Check: TGT05 passes, as [cases](specification/cases.md) describes.
+- **FR-64**: `@compare` shall run a generated test on several targets and report the smallest input whose results differ. Milestone B, [11.2.7](specification/tools.md#1127-comparing-targets).
+  - Check: CMP01 and CMP02 pass, as [cases](specification/cases.md) describes.
+  - From: proposed
+- **FR-65**: A budget shall also limit launches, transfers and device memory, and the planner shall reject a function that no legal plan keeps within it. Milestone B, [11.2.5](specification/tools.md#1125-budgets-and-saved-measurements).
+  - Check: BUD01 passes, as [cases](specification/cases.md) describes.
+  - From: proposed
+- **FR-66**: Files, time and random numbers shall be available as traits that a test can replace. Milestone C, [10.2.1](specification/library.md#1021-services-that-a-test-can-replace).
+  - Check: SVC01 and SVC02 pass, as [cases](specification/cases.md) describes.
+  - From: proposed
+- **FR-67**: `medusa test --affected` shall reuse a result only when nothing that it depended on has changed. Milestone F, [11.2.8](specification/tools.md#1128-running-only-affected-tests).
+  - Check: SEL01 passes, as [cases](specification/cases.md) describes.
+  - From: proposed
+- **FR-68**: A running interface shall take over changed source and keep the state whose identity and type are the same. Milestone H, [UI.17](specification/ui.md#ui17-changing-a-running-interface).
+  - Check: HOT01 passes, as [cases](specification/cases.md) describes.
+  - From: proposed
 
 ## 4. Platforms and constraints
 
@@ -241,6 +274,10 @@ What the author can rely on at step 2, and what happens otherwise:
 ### Correct a rejected program
 
 The message names the operation, the rule, the conflicting place and often a suggestion, as in [B.4](specification/programs.md#b4-diagnostics). In VS Code the same message appears while typing (FR-52). `inspect --compiler` shows which checks were proven, which stay as guards and which are assumed at unsafe boundaries. A construct of a later release is named as unsupported (FR-54).
+
+### Test a package
+
+`medusa test` runs marked functions (FR-38). For a `@property` it makes the inputs and gives back a small one that fails, with a file that repeats it (FR-60). It can hold a function to a number of allocations and copies (FR-61), and try an `async` test in many orders (FR-62). These results are samples. Only `check --prove` says `proven`.
 
 ### Prove a property
 
@@ -465,6 +502,15 @@ Unsafe and foreign code is trusted as it declares. `inspect` lists these assumpt
 ## 11. Decisions
 
 D-1 to D-11 come from the draft (D01 to D11). D-12 to D-17 were made at intake, D-18 to D-25 in the design. Later ones name their module.
+
+Decisions from D-33 on stand in files of their own:
+
+- [D-33](specification/decisions/D-33.md): Linear types are an attribute, for chosen types only
+- [D-34](specification/decisions/D-34.md): `errdefer` for cleanup after a failure
+- [D-35](specification/decisions/D-35.md): Generated tests stand beside proofs and never replace them
+- [D-36](specification/decisions/D-36.md): Budgets are measured in tests first
+- [D-37](specification/decisions/D-37.md): One recorded order of tasks for each run
+- [D-38](specification/decisions/D-38.md): Replaceable services are ordinary parameters
 
 ### D-1 Infer routine facts, keep properties optional
 
@@ -739,6 +785,7 @@ Module: M2. Ask the user: yes, it changes the name of every source file. The use
 The structure of the draft follows [arc42](https://arc42.org/overview/) and [C4](https://c4model.com/diagrams). [Rattle](https://github.com/anthropics/rattle/blob/main/rattle/README.md), [TLA+](https://lamport.azurewebsites.net/tla/tools.html) and [Lean](https://lean-lang.org/doc/reference/latest/Tactic-Proofs/) are the sources of the checking approach.
 Approved by the agent on 2026-12-23 (approval of 3-plan is auto): its choice stands. <!-- overlord:agreed 4b7c6bb6 -->
 
+
 ## 12. Exact contracts
 
 | Contract | Where |
@@ -832,6 +879,12 @@ Required results of this release. An evidence level stands only where a device i
 | FR-54 | 2, 4 | [CLI12](specification/cases.md#cli12), [CLI13](specification/cases.md#cli13) to CLI14 | – |
 | FR-55 | 4 | [INS01](specification/cases.md#ins01) | – |
 | FR-56 | 2 | [CLI15](specification/cases.md#cli15) | – |
+| FR-58 | 2, 4 | [LIN01](specification/cases.md#lin01) to LIN05, [LIN06](specification/cases.md#lin06) | – |
+| FR-59 | 2 | [ERR02](specification/cases.md#err02) to ERR04 | – |
+| FR-60 | 3 | [TST01](specification/cases.md#tst01) to TST05 | – |
+| FR-61 | 3, 4 | [TST06](specification/cases.md#tst06) to TST08 | – |
+| FR-62 | 4 | [TST09](specification/cases.md#tst09) to TST10 | – |
+| FR-63 | 4 | [ASY11](specification/cases.md#asy11) to ASY12 | – |
 | NFR-1 | 2, 3 | B.1 and B.2 unchanged in both profiles | – |
 | NFR-2 | 1 to 4 | Every case above that expects a rejection, in text and JSON | – |
 | NFR-3 | 4 | TLC with [DeviceLoan](specification/models/DeviceLoan.tla), its eight planted defects, replay, 1,000 random cancellations | `simulated`, then `hardware` |
@@ -914,6 +967,7 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | ABI | Application binary interface between separately compiled code |
 | AOT / JIT | Compilation ahead of time / optional specialization at run time |
 | Baseline | The checked variant that always remains legal |
+| Budget | A limit on what a function may use, counted while a test runs (11.2.5) |
 | Case | A row of [cases](specification/cases.md) with an ID such as OWN06, one required result |
 | Commit | The decision that makes the output of an operation available or discards it, separate from a checkpoint or channel commit |
 | Component | A language construct with behavior (OOP.1), not a part of the compiler |
@@ -923,10 +977,12 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | Guard | A condition checked at run time before a dependent action |
 | IR | Intermediate representation of the checked program |
 | Kernel | A function that runs on a device for each index of a grid |
+| Linear type | A type whose values must be consumed and are never dropped automatically (3.13) |
 | Loan | Permission to access storage for a bounded time |
 | Obligation | A condition attached to one operation |
 | Plan | The chosen schedule with its devices, transfers and guards |
 | Profile | Core, Host or Device (0.4), or a build profile (11.1) |
+| Property test | A test with generated inputs. It samples, while a property check (11.2.1) proves |
 | Quarantine | Permanent isolation of storage that a device may still access |
 | Quiescence | Confirmation that an operation can no longer access its storage |
 | Record | A language construct that holds data |
@@ -958,3 +1014,4 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2026-12-23 | 1.N3 says which of several equally long brackets breaks, and which empty lines around comments and documentation stay. Appendix A says that `(p)` in a pattern is a group. The grammar is unchanged. | The review of M2 |
 | 2026-12-23 | Added D-32: source files end in `.dusa` instead of `.med`, everywhere and without an alias. This changes FR-56, 8.1, 9.1, 11.1, 11.2, the formats, the cases and the examples. | The user's decision before the signoff of M2 |
 | 2026-12-23 | 1.N3 says how deep a comment line before a closing bracket stands, that it is no element, and that an added comma counts for the length of its line. | The second review of M2 |
+| 2026-12-30 | Added linear types (3.13), `errdefer` (4.4), racing and time limits (5.1.1), generated tests, budgets, repeatable orders of tasks (11.2.4 to 11.2.6), and for later releases comparing targets, device budgets, replaceable services, affected tests and changing a running interface. FR-58 to FR-68, D-33 to D-38, the cases LIN, TST, CMP, BUD, SVC, SEL and HOT, ERR02 to ERR04, ASY11 and ASY12. No earlier requirement changed. | The user asked for the features of Blood that help Medusa |

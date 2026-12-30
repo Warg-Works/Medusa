@@ -77,7 +77,7 @@ statement     = simple NL | conditional | iteration | match_stmt | scoped
                 [ "->" type_expr ] suite
 builder_call  = path [ type_args ] arguments suite
 simple        = assignment | expression | "return" [ expression ] | "break" [ expression ]
-              | "pass" | "continue" | "discard" | "defer" expression
+              | "pass" | "continue" | "discard" | ( "defer" | "errdefer" ) expression
 assignment    = field | target { "," target } "="
                 expression { "," expression } | place assign_op expression
 place         = ID { "[" [ indices ] "]" | "." ID }

@@ -32,6 +32,11 @@ The front end parses and formats all of the grammar. The checker reports these c
 | 0.2 | The check that a packaged program needs no newer system symbols. The programs themselves keep the baseline | C |
 | 1.18, 2.6, 6.5 | Everything that is reported in the execution plan or the memory plan | B |
 | 11.4 | The comparison of public interfaces between versions, migrations of editions | C |
+| 11.2.7 | `@compare` | B |
+| 11.2.5 | `@budget` on a function that is no test or benchmark, and its limits for devices | B |
+| 10.2.1 | `std.service` | C |
+| 11.2.8 | `test --affected` | F |
+| UI.17 | `run --reload` | H |
 
 ## Standard library
 

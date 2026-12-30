@@ -46,3 +46,13 @@ Part of the [Medusa specification](../specification.md). A clause is binding eve
 | FR-40, FR-49 | [0.2](targets.md#02-target-platforms), [0.4](targets.md#04-runtime-profiles), [10.2](library.md#102-library-boundaries), [UI.1](ui.md#ui1-architecture), [11.1](tools.md#111-project-format) |
 | FR-41 | [1.N1](syntax.md#1n1-built-in-names), [1.11](syntax.md#111-strings), [1.14](syntax.md#114-collections)–[1.16](syntax.md#116-comprehensions), [1.18](syntax.md#118-equality-and-identity) |
 | FR-42 | [12.2](gates.md#122-implementation-sequence)–[12.3.1](compiler.md#1231-checking-compiler-rules-and-runtime-protocols) |
+| FR-58 | [3.13](ownership.md#313-linear-types) |
+| FR-59 | [4.4](errors.md#44-cleanup-after-a-failure) |
+| FR-60 | [11.2.4](tools.md#1124-generated-tests) |
+| FR-61, FR-65 | [11.2.5](tools.md#1125-budgets-and-saved-measurements) |
+| FR-62 | [11.2.6](tools.md#1126-repeating-the-order-of-tasks) |
+| FR-63 | [5.1.1](concurrency.md#511-racing-and-time-limits) |
+| FR-64 | [11.2.7](tools.md#1127-comparing-targets) |
+| FR-66 | [10.2.1](library.md#1021-services-that-a-test-can-replace) |
+| FR-67 | [11.2.8](tools.md#1128-running-only-affected-tests) |
+| FR-68 | [UI.17](ui.md#ui17-changing-a-running-interface) |

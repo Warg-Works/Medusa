@@ -4,7 +4,7 @@ Part of the [Medusa specification](../specification.md). Clause numbers are fixe
 
 ### 11. Projects and tools
 
-Requirements · FR-9 · FR-10 · FR-18 · FR-21 · FR-22 · FR-34 · FR-38 · FR-39 · FR-40
+Requirements · FR-9 · FR-10 · FR-18 · FR-21 · FR-22 · FR-34 · FR-38 · FR-39 · FR-40 · FR-60 · FR-61 · FR-62
 
 #### 11.1 Project format
 
@@ -78,7 +78,7 @@ The root package sets the `[runtime]` table. `profile` is `host` or `core` (0.4)
 | `build`, `run` | Build artifacts or build and execute locally |
 | `fmt`, `fmt --check` | Write the layout of 1.N3, or report the first line of each file that deviates, exit with 1 and modify nothing. A file with errors is reported and stays as it is. A formatted file is not written again. |
 | `lint`, `doc` | Report suspicious constructs, exiting with 1 when there are any, or generate API documentation |
-| `test [NAME]`, `bench [NAME]` | Run tests (11.2.3) or measure performance under 12.3, optionally limited to matching names |
+| `test [NAME]`, `bench [NAME]` | Run tests (11.2.3) or measure performance under 12.3, optionally limited to matching names. `test --seed N` and `test --replay FILE` (11.2.4), `bench --save NAME` and `bench --compare NAME` (11.2.5) |
 | `inspect` | Select `--types` for interface contracts, `--execution-plan` or `--memory-plan` for 6.5 reports, `--shaders` for stage and binding maps, `--compiler` for artifacts and safety conditions (11.2.2) |
 | `package`, `publish` | Create a local archive or explicitly submit it to the configured registry |
 | `lsp` | Run the language server on standard input and output |
@@ -141,6 +141,79 @@ fn zero_leaves_everything():
 - A test passes on normal return and fails on `Err` or a trap. Run each test in its own process, because a trap aborts (4.1). `@test(traps=True)` passes only if the test traps.
 - `@test(target=gpu.amd)` requires that target. If it is missing, report the test as skipped, never as passed. Skipped tests appear in the summary and leave the exit status unchanged.
 - Include the evidence level of each device result (12.2.1).
+
+##### 11.2.4 Generated tests
+
+`@property` marks a test with parameters. The runner makes the arguments. In all else 11.2.3 holds, also for `target` and `traps`.
+
+```medusa
+import std.test as test
+
+@property(trials=1000, reach=["empty"])
+fn reverse_twice(values: list[int]):
+    if len(values) == 0:
+        test.reach("empty")
+    work = values.copy()
+    work.reverse()
+    work.reverse()
+    assert(work == values)
+```
+
+- `trials` is a positive constant and defaults to 100 (proposed). Parameters may be numbers, `bool`, `char`, `str`, optionals, tuples, arrays, lists, dictionaries, sets, tensors of known rank, and records, enums and refinements made of these, when the test can see every field. Reject another type at the parameter.
+- Try the edges first: zero, one, the limits of a type, NaN, infinities and signed zero, empty and one-element collections, axes of length zero. A refinement is made from its base and tried again up to 100 times (proposed) when it rejects. Then the test fails with the reason that too few inputs were accepted.
+- The seed follows from the qualified name of the test, so that every run tries the same inputs. `--seed N` chooses another. Every report names it.
+- Keep each input outside of the process of the test before the test begins, since a trap aborts (4.1).
+- After a failure look for a smaller input that fails in the same way: the same kind of failure at the same place in the source. Another failure is no smaller case. Make collections shorter, numbers nearer to zero, text plainer and axes shorter. Stop after 1,000 runs or 30 seconds (proposed), and say when the search was cut off.
+- Write the smallest input to `target/test/replay/`, with the test, seed, numerical mode, target, profile, failure and version of the format. `medusa test --replay FILE` runs exactly this input. A file that no longer fits the parameters or the format is an invocation error.
+- `reach` lists names that `std.test.reach` has to meet in at least one trial. A name that is never met fails the test, also when each trial passed. `@test` accepts `reach` too.
+
+A passed generated test is reported as `passed` with its number of trials, never as `proven`. It removes no guard and is no evidence for 11.2.1 or 11.2.2.
+
+##### 11.2.5 Budgets and saved measurements
+
+`@budget` beside `@test`, `@property` or `@bench` limits what the function may use. Exceeding a limit fails it.
+
+```medusa
+@test
+@budget(heap_allocations=0, buffer_copies=0)
+fn update_needs_no_memory():
+    total = 0
+    for i in 0 to 1000:
+        total += i
+    assert(total == 499500)
+```
+
+| Name | Counts |
+|---|---|
+| `heap_allocations`, `heap_bytes` | Allocations of the Medusa runtime, and the bytes that they asked for. Growing a collection counts as one |
+| `buffer_copies`, `copied_bytes` | Copies of the contents of a string, collection, buffer or tensor |
+
+Count from the first statement of the body to its return, with all callees and child tasks. The work of the runner, the arguments of a generated test and memory of foreign code do not count. In a generated test each trial has the whole budget. Counting must not change the plan or the code that is measured, apart from the counters. The report names the counter, the limit, the count, the profile and the operation in the source that went over it.
+
+Without `@budget`, `bench` reports the four counts beside the times. `bench --save NAME` keeps a report in `target/bench/NAME.json`, and `bench --compare NAME` shows the change of each value against it. A slower time does not change the exit status. A saved report of another machine, profile or target is compared with a warning. A missing one is an invocation error.
+
+From milestone B on, `@budget` also has `launches`, `transfer_bytes` and `device_bytes`, the last for the highest use of device memory at one time. It may then stand on any function: when every legal plan exceeds a limit, the planner rejects the function and names the operation. A limit that depends on run-time values is checked only in tests. `@no_transfer` (6.1) stays the way to forbid implicit transfers.
+
+##### 11.2.6 Repeating the order of tasks
+
+`@test(schedules=N)` runs an `async` test `N` times, each time with another order of its tasks. One thread runs them. Wherever several tasks could go on, the seed decides, and the runner records the choice. Time is virtual: `sleep`, `timeout` and `Instant.now` follow a clock that jumps to the next deadline when no task can run.
+
+- A failure names the seed and the order, tries to leave out choices that do not matter, and writes a file for `--replay` as in 11.2.4.
+- When no task can run and no deadline is left, fail and name what each task waits for.
+- Asynchronous files, `run_blocking` and `launch` have an order of their own. Reaching one fails the test and names the call. Device work is tested on the simulated driver ([formats](contracts.md#conformance-cases-as-files)).
+- Such a test shows that the tried orders are right, not all orders, and says nothing about time or real drivers.
+
+##### 11.2.7 Comparing targets
+
+Milestone B. `@compare(targets=[...], rel=R, abs=A)` beside `@property` runs the function, which here returns a value, with each input on every target and in both profiles. The scalar evaluator in `strict` mode is the reference.
+
+Integers, shapes, tags and the kind and place of a failure must agree exactly. Floating values must agree within `rel` or `abs`, which default to zero. NaN agrees with NaN, and zeros agree whatever their sign unless both limits are zero. Where the numerical mode promises equal bits (1.2.7), the limits do not apply. No limit excuses another failure or a missing check.
+
+Report the smallest input that differs, both results, the plan of each and the evidence level (12.2.1). A target that is missing is skipped and named in the summary. When only the reference is left, the whole test is skipped.
+
+##### 11.2.8 Running only affected tests
+
+Milestone F. `medusa test --affected` uses the last passed result of a test again while everything it depended on is the same: the source and transitive bodies, dependencies, macro outputs, target, profile, numerical mode, compiler and the seed. A test with the effect `io`, `clock`, `device` or `foreign` always runs. When in doubt, run. The report names each reused result. Plain `medusa test` always runs everything, and so do the checks of a release.
 
 #### 11.3 Resolution and reproducibility
 

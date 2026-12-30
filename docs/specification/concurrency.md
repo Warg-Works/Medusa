@@ -4,7 +4,7 @@ Part of the [Medusa specification](../specification.md). Clause numbers are fixe
 
 ### 5. Concurrency and memory ordering
 
-Requirements · FR-16 · FR-17 · FR-20 · FR-33 · FR-36
+Requirements · FR-16 · FR-17 · FR-20 · FR-33 · FR-36 · FR-63
 
 #### 5.1 Tasks and scopes
 
@@ -25,6 +25,18 @@ A group owns every child until completion. Dropping a handle never detaches the 
 When the group exits by propagation, error return or cancellation, request cancellation of unfinished children and drain the group. Preserve the initiating outcome. Report additional unhandled child failures in spawn order. Cancellation is cooperative. It takes effect when the task observes the request at a suspension point or explicit cancellation check.
 
 Awaiting a cancelled child propagates cancellation. `await (move handle).join_status()` consumes the handle and yields `Completed(T)` or `Cancelled` for explicit handling. Cancellation has no implicit domain error conversion.
+
+##### 5.1.1 Racing and time limits
+
+`std.task` has three operations that end work which is no longer needed. Each owns its tasks in a group of its own. It cancels the rest and drains it before it returns, so no child outlives the call. The names and types stand in [the library](standard-library.md#tasks-and-synchronization).
+
+| Operation | Outcome |
+|---|---|
+| `timeout` | The value of the task, or `Err(Elapsed)` when the time ends first |
+| `race` | The value of the first task that completes. An empty list traps |
+| `first_ok` | The first `Ok`. When all fail, `Err` with every error in the order of the tasks. An empty list gives `Err([])` |
+
+When several complete at the same step of the executor, the first in the list wins. Cancellation is cooperative, so `timeout` can return later than its limit. A device operation is drained as in 5.3. Cancelling the caller cancels every task.
 
 #### 5.2 Threads and parallelism
 

@@ -53,8 +53,8 @@ and the same as JSON, broken here for reading:
 
 | Kind of report | Fields besides `schema` and `kind` |
 |---|---|
-| `test` | `name`, `result` (`passed`, `failed`, `skipped`), `reason`, `millis`, `level` or null |
-| `bench` | `name`, `samples`, `median_ns`, `p95_ns`, `spread_ns` (distance between the quartiles) |
+| `test` | `name`, `result` (`passed`, `failed`, `skipped`), `reason`, `millis`, `level` or null. Generated tests and tests with `schedules` add `trials`, `seed`, and after a failure `input` as source text and `replay` as path. A failed budget adds `counter`, `limit`, `count` and `span` |
+| `bench` | `name`, `samples`, `median_ns`, `p95_ns`, `spread_ns` (distance between the quartiles), `heap_allocations`, `heap_bytes`, `buffer_copies`, `copied_bytes` of one sample, and with `--compare` a `baseline` with the same fields |
 | `property` | `name`, `span`, `verdict`, `reason`, `arguments`, `call_path` (11.2.1) |
 | `condition` | `function`, `specialization`, `operation`, `span`, `condition`, `state` (`proven`, `guarded`, `assumed`), `reason`, `depends_on` (11.2.2) |
 | `interface` (`inspect --types`) | `name`, `span`, `signature` as source text, `access`, `lifetimes`, `effects`, `errors`, `math`, `targets` |

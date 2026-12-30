@@ -4,7 +4,7 @@ Part of the [Medusa specification](../specification.md). Clause numbers are fixe
 
 ### 3. Ownership and memory
 
-Requirements · FR-6 · FR-7 · FR-8 · FR-11 · FR-12 · FR-13 · FR-36
+Requirements · FR-6 · FR-7 · FR-8 · FR-11 · FR-12 · FR-13 · FR-36 · FR-58
 
 #### 3.1 Assignment
 
@@ -150,6 +150,31 @@ Use `unsafe:` for raw dereferences (`p[]`), unchecked initialization, raw slice 
 
 #### 3.12 Destruction and outstanding work
 
-On scope exit, return, propagation, loop exit or cooperative cancellation, drop live locals and run `defer` actions in reverse initialization or registration order. Skip moved and uninitialized places. Drop fields in reverse declaration order after custom cleanup (OOP.4), and array elements in reverse index order. Validate a replacement before dropping the previous value. Reject lifetime conflicts instead of reordering observable cleanup.
+On scope exit, return, propagation, loop exit or cooperative cancellation, drop live locals and run `defer` and, where 4.4 says so, `errdefer` actions in reverse initialization or registration order. Skip moved and uninitialized places. Drop fields in reverse declaration order after custom cleanup (OOP.4), and array elements in reverse index order. Validate a replacement before dropping the previous value. Reject lifetime conflicts instead of reordering observable cleanup.
 
 `drop(value)` consumes its argument without a separate `move` marker. `with resource as handle:` binds the resource until scope exit. Neither may invalidate live loans. Destructors cannot suspend, propagate errors or wait for device completion. Use `async with` or `await handle.close()` for fallible asynchronous cleanup (4.3). Reclaim storage used by submitted work only after finalization under 5.3. Aborting traps provide no cleanup guarantee.
+
+#### 3.13 Linear types
+
+`@linear` before a record, enum or component declares a type whose values must be consumed. The compiler never drops one. Use it where silently dropping a value would leave a decision open, such as a transaction that is neither committed nor aborted. All other types keep the automatic cleanup of 3.12.
+
+```medusa
+@linear
+record Ticket:
+    id: u64
+
+fn redeem(owned ticket: Ticket) -> u64:
+    Ticket(id) = move ticket
+    return id
+```
+
+A value is consumed when it is moved into an `owned` parameter or receiver, returned, or moved into a place that is linear itself. Taking it apart with a pattern that names every field (1.13), or matching an enum, ends the obligation of the whole. An action of `defer` or `errdefer` that consumes the value counts at each exit where it runs. Linear parts then carry their own. Only code that can see every field can take a value apart, so private fields leave the choice of valid endings to the methods of the type.
+
+- On every path that leaves the scope of a live linear value, by the end of a block, `return`, `?`, `break` or `continue`, reject the exit. Name the value, the place where it was created and the exit. An aborting trap owes nothing.
+- Reject `drop`, `_ = value`, assigning over a live value, an unused temporary and a destructor (OOP.4) for a linear type.
+- A record, enum or component with a linear part must be `@linear` too. Optionals, results, tuples and `box` are linear when a part is. An arm of a `match` without a linear part owes nothing.
+- Reject a linear type as any other type argument, in `shared`, in a constant, as a capture of a closure or a parallel loop, and as an argument of an `async fn`. A task that never starts would drop it (5.3). An `async fn` may create one in its body.
+- A cancellation ends a task at a suspension point. A linear value may be live there only when an `errdefer` action (4.4) consumes it.
+- Export the attribute with the type. Adding or removing it breaks compatibility (11.4).
+
+Consuming a handle says nothing about a device. Loans, finalization and quarantine of submitted work follow 5.3 alone.

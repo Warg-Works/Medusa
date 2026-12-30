@@ -28,7 +28,7 @@ Hosted `main` takes no runtime arguments. For synchronous or asynchronous entry,
 
 #### 8.3 Attributes and documentation
 
-Attributes apply to the next declaration, field or parameter. Compiler attributes include `@link` (9.1), `@test` and `@bench` (11.2.3). Resolve compiler attributes and imported procedural macros before rejecting unknown attributes. Express capability requirements through variants or explicit features. Target filtering cannot silently remove public declarations. Generate API documentation from the interface metadata in 11.4. Compile documentation tests in isolated example modules.
+Attributes apply to the next declaration, field or parameter. Compiler attributes include `@link` (9.1), `@test` and `@bench` (11.2.3), `@property` (11.2.4), `@budget` (11.2.5), `@compare` (11.2.7) and `@linear` (3.13). Resolve compiler attributes and imported procedural macros before rejecting unknown attributes. Express capability requirements through variants or explicit features. Target filtering cannot silently remove public declarations. Generate API documentation from the interface metadata in 11.4. Compile documentation tests in isolated example modules.
 
 #### 8.4 Procedural macros
 
