@@ -68,6 +68,6 @@ python3 tools/dev.py run -- run --thin 1
 `python3 tools/check.py` runs the compiler tests, the cases, startup and the
 style-board accessibility test.
 
-`python3 overlord/tooling/pipeline.py --ci` runs the full local pipeline on a
-clean checkout. The accessibility and dependency checks also need Node.js 22,
-npm and Google Chrome.
+Also run `python3 tools/dev.py lint` and `python3 tools/dev.py audit`, which
+checks the JavaScript test dependencies. The accessibility and dependency checks
+need Node.js 22, npm and Google Chrome.

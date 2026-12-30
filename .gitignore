@@ -1,1 +1,8 @@
 /target/
+
+# Overlord helps to build this project and stays out of its commits. To have it in them: python3 overlord/tooling/work.py in_git --on
+/overlord/
+/.claude/agents/overlord.md
+/.agents/skills/overlord/
+/.opencode/opencode.jsonc
+/.opencode/plugins/overlord-*
