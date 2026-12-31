@@ -97,8 +97,14 @@ impl Parser<'_> {
             }
             _ => {
                 let write_in_index = mode == Mode::Index && self.text() == "write";
+                let type_name = mode == Mode::Type
+                    && self.kind() == Some(TokenKind::Word)
+                    && (!reserved(self.text()) || matches!(self.text(), "shared" | "weak"))
+                    && !(access(self.text()) && self.peek(1) == "fn")
+                    && !(self.text() == "extern"
+                        && self.token(1).is_some_and(|token| token.kind == TokenKind::String));
                 self.atom(mode);
-                self.postfix(mark, mode, write_in_index);
+                self.postfix(mark, mode, write_in_index, type_name);
             }
         }
     }
@@ -143,7 +149,16 @@ impl Parser<'_> {
             }
             (_, "dyn") if mode.type_items() => {
                 self.bump();
-                self.form(POWER, Mode::Type);
+                if self.kind() != Some(TokenKind::Word)
+                    || (reserved(self.text()) && !matches!(self.text(), "shared" | "weak"))
+                {
+                    self.expected("a type name");
+                } else {
+                    let name = self.mark();
+                    self.bump();
+                    self.finish(name, Name);
+                    self.postfix(name, Mode::Type, false, true);
+                }
                 self.finish(mark, DynType);
                 return;
             }
@@ -171,11 +186,13 @@ impl Parser<'_> {
         self.finish(mark, NodeKind::Paren);
     }
 
-    fn postfix(&mut self, base: Mark, mode: Mode, write_in_index: bool) {
+    fn postfix(&mut self, base: Mark, mode: Mode, write_in_index: bool, type_name: bool) {
         let first = self.cursor;
+        let mut path = type_name;
+        let mut arguments = type_name;
         while !self.failed {
             match self.text() {
-                "." | "?." if mode != Mode::Type || self.text() == "." => {
+                "." | "?." if mode != Mode::Type || (self.text() == "." && path) => {
                     let mark = self.mark();
                     self.bump();
                     self.checked_name(mode != Mode::Type);
@@ -190,11 +207,27 @@ impl Parser<'_> {
                     };
                     self.group("(", ")", NodeKind::Arguments, arguments);
                 }
-                "[" => self.group("[", "]", NodeKind::Brackets, Mode::Index),
-                "?" => self.bump(),
+                "[" if mode != Mode::Type || arguments => {
+                    path = false;
+                    arguments = false;
+                    self.group_items(
+                        "[",
+                        "]",
+                        NodeKind::Brackets,
+                        Mode::Index,
+                        mode == Mode::Type,
+                    );
+                }
+                "?" => {
+                    path = false;
+                    arguments = false;
+                    self.bump();
+                }
                 "??" if mode == Mode::Type
                     || (mode.type_items() && matches!(self.peek(1), "]" | "," | ")" | "|")) =>
                 {
+                    path = false;
+                    arguments = false;
                     self.bump();
                 }
                 _ => break,
@@ -319,7 +352,18 @@ impl Parser<'_> {
         }
     }
 
-    fn group(&mut self, open: &str, close: &str, mut kind: NodeKind, mode: Mode) {
+    fn group(&mut self, open: &str, close: &str, kind: NodeKind, mode: Mode) {
+        self.group_items(open, close, kind, mode, false);
+    }
+
+    fn group_items(
+        &mut self,
+        open: &str,
+        close: &str,
+        mut kind: NodeKind,
+        mode: Mode,
+        require_item: bool,
+    ) {
         use NodeKind::*;
         let start = self.mark();
         let Some((outer, pair)) = self.open_group(open) else {
@@ -327,6 +371,9 @@ impl Parser<'_> {
         };
         let mut comma = false;
         let empty = self.text() == close;
+        if empty && require_item {
+            self.expected("a type argument");
+        }
         while !self.failed && !self.eol() && self.text() != close {
             let before = self.cursor;
             let item = self.mark();
