@@ -1,0 +1,3 @@
+@vertex
+fn shade():
+    pass

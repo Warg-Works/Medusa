@@ -1,0 +1,18 @@
+id = "NUM04"
+requirement = "FR-4"
+gate = 2
+level = ""
+
+[[run]]
+command = ["check", "main.dusa"]
+exit = 1
+stdout = ""
+stderr = ["error[M2011]: Adding i64 and f32 could lose precision", "--> main.dusa:4:11", "main.dusa:2:5", "main.dusa:3:5"]
+
+[[run]]
+command = ["check", "main.dusa"]
+exit = 1
+stdout = ""
+codes = ["M2011"]
+at = ["main.dusa:4:11"]
+related = [["main.dusa:2:5","main.dusa:3:5"]]

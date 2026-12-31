@@ -1,0 +1,18 @@
+id = "TYP06"
+requirement = "FR-3"
+gate = 2
+level = ""
+
+[[run]]
+command = ["check", "main.dusa"]
+exit = 1
+stdout = ""
+stderr = ["error[M2021]: Cannot call sum because its type is f64", "--> main.dusa:4:20", "main.dusa:3:5"]
+
+[[run]]
+command = ["check", "main.dusa"]
+exit = 1
+stdout = ""
+codes = ["M2021"]
+at = ["main.dusa:4:20"]
+related = [["main.dusa:3:5"]]

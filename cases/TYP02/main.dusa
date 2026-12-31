@@ -1,0 +1,3 @@
+fn main():
+    NUM: int = 7
+    NUM = f32(NUM)

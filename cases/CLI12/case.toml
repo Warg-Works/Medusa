@@ -1,0 +1,32 @@
+id = "CLI12"
+requirement = "FR-54"
+gate = 2
+level = ""
+
+[[run]]
+command = ["check", "macro.dusa"]
+exit = 1
+stdout = ""
+stderr = ["error[M8005]: @proc_macro is unsupported in this release", "--> macro.dusa:1:1"]
+
+[[run]]
+command = ["check", "macro.dusa"]
+exit = 1
+stdout = ""
+codes = ["M8005"]
+at = ["macro.dusa:1:1"]
+related = [[]]
+
+[[run]]
+command = ["check", "vertex.dusa"]
+exit = 1
+stdout = ""
+stderr = ["error[M8005]: @vertex is unsupported in this release", "--> vertex.dusa:1:1"]
+
+[[run]]
+command = ["check", "vertex.dusa"]
+exit = 1
+stdout = ""
+codes = ["M8005"]
+at = ["vertex.dusa:1:1"]
+related = [[]]

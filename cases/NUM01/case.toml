@@ -1,0 +1,32 @@
+id = "NUM01"
+requirement = "FR-4"
+gate = 2
+level = ""
+
+[[run]]
+command = ["check", "main.dusa"]
+exit = 1
+stdout = ""
+stderr = ["error[M2012]: 255 + 1 exceeds the u8 maximum of 255", "--> main.dusa:2:17"]
+
+[[run]]
+command = ["check", "main.dusa"]
+exit = 1
+stdout = ""
+codes = ["M2012"]
+at = ["main.dusa:2:17"]
+related = [[]]
+
+[[run]]
+command = ["check", "main.dusa", "--release"]
+exit = 1
+stdout = ""
+stderr = ["error[M2012]: 255 + 1 exceeds the u8 maximum of 255", "--> main.dusa:2:17"]
+
+[[run]]
+command = ["check", "main.dusa", "--release"]
+exit = 1
+stdout = ""
+codes = ["M2012"]
+at = ["main.dusa:2:17"]
+related = [[]]
