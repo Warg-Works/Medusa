@@ -132,7 +132,12 @@ impl Parser<'_> {
             (_, "{") if mode != Mode::Type => return self.delimited("{", "}", Set),
             (_, "launch") if mode != Mode::Type => return self.launch(),
             (_, "fn") if mode.type_items() => return self.callable(),
-            (_, "extern") if mode.type_items() && self.peek(2) == "fn" => return self.callable(),
+            (_, "extern")
+                if mode.type_items()
+                    && self.token(1).is_some_and(|token| token.kind == TokenKind::String) =>
+            {
+                return self.callable();
+            }
             (_, word) if mode.type_items() && access(word) && self.peek(1) == "fn" => {
                 return self.callable();
             }
