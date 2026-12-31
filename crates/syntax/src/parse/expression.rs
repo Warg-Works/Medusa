@@ -1,7 +1,7 @@
 //! Parse ranked expressions and the forms that only appear in their delimiters.
 
 use super::{Mark, Parser, declaration::access, reserved};
-use crate::tree::{NodeKind, TokenKind};
+use crate::tree::{NodeKind, Pending, TokenKind};
 use report::{Diagnostic, Span};
 
 const FALLBACK: u8 = 1;
@@ -17,15 +17,20 @@ enum Mode {
     WriteArgument,
     Shape,
     Type,
+    TypeBound,
     CallableParameter,
     Binder,
 }
 
 impl Mode {
+    fn is_type(self) -> bool {
+        matches!(self, Self::Type | Self::TypeBound)
+    }
+
     fn type_items(self) -> bool {
         matches!(
             self,
-            Self::Index | Self::WriteArgument | Self::Shape | Self::Type
+            Self::Index | Self::WriteArgument | Self::Shape | Self::Type | Self::TypeBound
         )
     }
 }
@@ -41,6 +46,10 @@ impl Parser<'_> {
 
     pub(super) fn type_expr(&mut self) {
         self.form(0, Mode::Type);
+    }
+
+    pub(super) fn type_bound(&mut self) {
+        self.form(0, Mode::TypeBound);
     }
 
     pub(super) fn type_or_value(&mut self) {
@@ -60,12 +69,12 @@ impl Parser<'_> {
             return;
         }
         let mark = self.mark();
-        if minimum == 0 && mode != Mode::Type && closure && self.starts_closure() {
+        if minimum == 0 && !mode.is_type() && closure && self.starts_closure() {
             self.closure(mark);
         } else {
             self.operand(mark, minimum, mode);
             self.infix(mark, minimum, mode);
-            if minimum == 0 && mode != Mode::Type && !self.failed && self.eat("if") {
+            if minimum == 0 && !mode.is_type() && !self.failed && self.eat("if") {
                 self.expression(FALLBACK);
                 if self.require("else") {
                     self.form_with_closure(0, Mode::Value, closure);
@@ -81,12 +90,12 @@ impl Parser<'_> {
             mode.type_items() && matches!(self.text(), "shared" | "weak") && self.peek(1) == "[";
         match self.text() {
             "to" | "to+" if mode == Mode::Index && minimum <= RANGE => self.range(mark, mode),
-            "not" if minimum <= COMPARE && mode != Mode::Type => {
+            "not" if minimum <= COMPARE && !mode.is_type() => {
                 self.bump();
                 self.form(COMPARE, mode);
                 self.finish(mark, NodeKind::Prefix);
             }
-            word if mode != Mode::Type && prefix(word) && !shared_type => {
+            word if !mode.is_type() && prefix(word) && !shared_type => {
                 let borrow = word == "borrow";
                 self.bump();
                 if borrow && matches!(self.text(), "read" | "write") {
@@ -97,14 +106,16 @@ impl Parser<'_> {
             }
             _ => {
                 let write_in_index = mode == Mode::Index && self.text() == "write";
-                let type_name = mode == Mode::Type
+                let type_name = mode.is_type()
                     && self.kind() == Some(TokenKind::Word)
                     && (!reserved(self.text()) || matches!(self.text(), "shared" | "weak"))
                     && !(access(self.text()) && self.peek(1) == "fn")
                     && !(self.text() == "extern"
-                        && self.token(1).is_some_and(|token| token.kind == TokenKind::String));
+                        && self
+                            .token(1)
+                            .is_some_and(|token| token.kind == TokenKind::String));
                 self.atom(mode);
-                self.postfix(mark, mode, write_in_index, type_name);
+                self.postfix(mark, mode, write_in_index, type_name, true);
             }
         }
     }
@@ -117,15 +128,15 @@ impl Parser<'_> {
                 self.failed = true;
                 Error
             }
-            (Some(TokenKind::StringOpen), _) if mode != Mode::Type => return self.interpolated(),
+            (Some(TokenKind::StringOpen), _) if !mode.is_type() => return self.interpolated(),
             (Some(TokenKind::Word), "True" | "False" | "None")
             | (Some(TokenKind::Number | TokenKind::String), _)
-                if mode != Mode::Type =>
+                if !mode.is_type() =>
             {
                 Literal
             }
             (_, "?") if mode == Mode::Shape => Literal,
-            (_, "(") if mode == Mode::Type => return self.type_parens(),
+            (_, "(") if mode.is_type() => return self.type_parens(),
             (_, "(") => {
                 let items = if mode.type_items() {
                     Mode::Shape
@@ -134,13 +145,15 @@ impl Parser<'_> {
                 };
                 return self.group("(", ")", Paren, items);
             }
-            (_, "[") if mode != Mode::Type => return self.delimited("[", "]", List),
-            (_, "{") if mode != Mode::Type => return self.delimited("{", "}", Set),
-            (_, "launch") if mode != Mode::Type => return self.launch(),
+            (_, "[") if !mode.is_type() => return self.delimited("[", "]", List),
+            (_, "{") if !mode.is_type() => return self.delimited("{", "}", Set),
+            (_, "launch") if !mode.is_type() => return self.launch(),
             (_, "fn") if mode.type_items() => return self.callable(),
             (_, "extern")
                 if mode.type_items()
-                    && self.token(1).is_some_and(|token| token.kind == TokenKind::String) =>
+                    && self
+                        .token(1)
+                        .is_some_and(|token| token.kind == TokenKind::String) =>
             {
                 return self.callable();
             }
@@ -157,7 +170,7 @@ impl Parser<'_> {
                     let name = self.mark();
                     self.bump();
                     self.finish(name, Name);
-                    self.postfix(name, Mode::Type, false, true);
+                    self.postfix(name, Mode::Type, false, true, true);
                 }
                 self.finish(mark, DynType);
                 return;
@@ -165,7 +178,7 @@ impl Parser<'_> {
             (_, "shared" | "weak") if mode.type_items() => Name,
             (Some(TokenKind::Word), word) if !reserved(word) => Name,
             _ => {
-                self.expected(if mode == Mode::Type {
+                self.expected(if mode.is_type() {
                     "a type"
                 } else {
                     "an expression"
@@ -186,19 +199,26 @@ impl Parser<'_> {
         self.finish(mark, NodeKind::Paren);
     }
 
-    fn postfix(&mut self, base: Mark, mode: Mode, write_in_index: bool, type_name: bool) {
+    fn postfix(
+        &mut self,
+        base: Mark,
+        mode: Mode,
+        write_in_index: bool,
+        type_name: bool,
+        suffixes: bool,
+    ) {
         let first = self.cursor;
         let mut path = type_name;
         let mut arguments = type_name;
         while !self.failed {
             match self.text() {
-                "." | "?." if mode != Mode::Type || (self.text() == "." && path) => {
+                "." | "?." if !mode.is_type() || (self.text() == "." && path) => {
                     let mark = self.mark();
                     self.bump();
-                    self.checked_name(mode != Mode::Type);
+                    self.checked_name(!mode.is_type());
                     self.finish(mark, NodeKind::Member);
                 }
-                "(" if mode != Mode::Type => {
+                "(" if !mode.is_type() => {
                     // The first call on bare `write` can also carry a parenthesized type.
                     let arguments = if write_in_index && self.cursor == first {
                         Mode::WriteArgument
@@ -207,24 +227,20 @@ impl Parser<'_> {
                     };
                     self.group("(", ")", NodeKind::Arguments, arguments);
                 }
-                "[" if mode != Mode::Type || arguments => {
+                "[" if !mode.is_type() || arguments => {
                     path = false;
                     arguments = false;
-                    self.group_items(
-                        "[",
-                        "]",
-                        NodeKind::Brackets,
-                        Mode::Index,
-                        mode == Mode::Type,
-                    );
+                    self.group_items("[", "]", NodeKind::Brackets, Mode::Index, mode.is_type());
                 }
-                "?" => {
+                "?" if suffixes => {
                     path = false;
                     arguments = false;
                     self.bump();
                 }
-                "??" if mode == Mode::Type
-                    || (mode.type_items() && matches!(self.peek(1), "]" | "," | ")" | "|")) =>
+                "??" if suffixes
+                    && (mode.is_type()
+                        || (mode.type_items()
+                            && matches!(self.peek(1), "]" | "," | ")" | "|"))) =>
                 {
                     path = false;
                     arguments = false;
@@ -243,6 +259,17 @@ impl Parser<'_> {
             .operator(mode, 0)
             .filter(|(rank, _)| !self.failed && *rank >= minimum)
         {
+            if mode.is_type() && self.text() == "+" {
+                if mode != Mode::TypeBound && !self.allows_bounds(mark) {
+                    self.error("M1012", "Expected the end of the type, found +".to_string());
+                    break;
+                }
+                while !self.failed && self.eat("+") {
+                    self.bound_path();
+                }
+                self.finish(mark, NodeKind::Binary);
+                continue;
+            }
             if kind == NodeKind::Range {
                 self.range(mark, mode);
                 continue;
@@ -262,9 +289,41 @@ impl Parser<'_> {
         }
     }
 
+    fn allows_bounds(&self, mark: Mark) -> bool {
+        let mut roots = self.builder.roots_since(mark.roots);
+        let Some(root) = roots.next() else {
+            return false;
+        };
+        roots.next().is_none() && (root.kind == NodeKind::DynType || self.grouped_callable(root))
+    }
+
+    fn grouped_callable(&self, node: &Pending) -> bool {
+        if !matches!(node.kind, NodeKind::Paren | NodeKind::Chain) {
+            return false;
+        }
+        let mut children = self.builder.children(node);
+        let Some(child) = children.next() else {
+            return false;
+        };
+        children.next().is_none()
+            && (node.kind == NodeKind::Paren && child.kind == NodeKind::FunctionType
+                || self.grouped_callable(child))
+    }
+
+    fn bound_path(&mut self) {
+        if self.kind() != Some(TokenKind::Word) || reserved(self.text()) {
+            self.expected("a bound name");
+            return;
+        }
+        let mark = self.mark();
+        self.bump();
+        self.finish(mark, NodeKind::Name);
+        self.postfix(mark, Mode::Type, false, true, false);
+    }
+
     fn operator(&self, mode: Mode, offset: usize) -> Option<(u8, NodeKind)> {
         let word = self.peek(offset);
-        if mode == Mode::Type && !matches!(word, "+" | "|") {
+        if mode.is_type() && !matches!(word, "+" | "|") {
             return None;
         }
         let rank = match word {
