@@ -37,13 +37,19 @@ impl<'a> Part<'a> {
                 let ty = body.type_for_contract(node, expected.unwrap_or(""));
                 Value {
                     ty,
-                    pending: body.tracked_input(node),
+                    pending: match body.states.at(node) {
+                        TypeState::Open(pending) => Some(pending),
+                        _ => None,
+                    },
                     known: body.known_value(node),
                     converted: direct && body.conversions.contains(&node.id()),
                     failed: body.has_failure(node),
                     empty_list: node.kind() == NodeKind::List && nodes(node).next().is_none(),
                     site: Some(node.range()),
-                    later: body.later_module(node),
+                    later: match body.type_state(node) {
+                        TypeState::Later(module) => Some(module),
+                        _ => None,
+                    },
                 }
             }
             Self::Projected(state) => {
@@ -144,7 +150,10 @@ impl<'a> Multiple<'a> {
             } else if let Part::Direct(value) | Part::Item(value) = part {
                 body.write_expression(target, value);
             } else {
-                let expected = body.expression_type(target);
+                let expected = match body.type_state(target) {
+                    TypeState::Known(ty) => Some(ty),
+                    _ => None,
+                };
                 let value = part.value(body, expected.as_deref());
                 self.write(body, target, value);
             }
@@ -196,10 +205,13 @@ impl<'a> Multiple<'a> {
         } else if !value.failed
             && let Some(input) = value.pending
         {
-            let target_input = body.open_type(target);
-            body.defer(std::iter::once(input).chain(target_input), move |body| {
+            let mut inputs = body.open_inputs([target]);
+            inputs.push(input);
+            body.defer(inputs, move |body| {
                 let actual = body.inference.known(input)?;
-                let expected = body.expression_type(target)?;
+                let TypeState::Known(expected) = body.type_state(target) else {
+                    return None;
+                };
                 let actual = body.fit_type(target, actual, &expected, false);
                 body.write_place(target, Some(actual));
                 None
@@ -333,7 +345,10 @@ fn place_type(body: &Body<'_, '_>, target: Node<'_>) -> Option<ValueType> {
     match target.kind() {
         NodeKind::Name => {
             let binding = body.local(target.text())?;
-            binding.ty(&body.inference)
+            match binding.state.resolve(&body.inference) {
+                TypeState::Known(ty) => Some(ty),
+                _ => None,
+            }
         }
         NodeKind::Chain => {
             let mut parts = nodes(target);

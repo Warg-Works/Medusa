@@ -4,6 +4,7 @@ use super::{
     BindingKind, Body, annotated_value, child, context::function_values, file_function, nodes,
     tokens, words,
 };
+use crate::states::TypeState;
 use crate::{
     declarations::compile_time,
     has_syntax_error, intact_parameters,
@@ -273,7 +274,7 @@ impl<'a> Body<'a, '_> {
     ) {
         if !self.has_failure(node)
             && let Some(element) = super::list_element(expected)
-            && let Some(pending) = self.open_type(node)
+            && let TypeState::Open(pending) = self.type_state(node)
         {
             self.inference.give_element(
                 pending,
@@ -291,7 +292,10 @@ impl<'a> Body<'a, '_> {
         origin: Option<Range<u32>>,
     ) -> Option<crate::inference::Pending> {
         self.apply_list_context(node, expected, origin);
-        self.open_type(node).filter(|&pending| {
+        let TypeState::Open(pending) = self.type_state(node) else {
+            return None;
+        };
+        Some(pending).filter(|&pending| {
             self.inference
                 .incompatible_list(pending, expected)
                 .is_none()
@@ -312,7 +316,7 @@ impl<'a> Body<'a, '_> {
             self.remember(node, ty);
         }
         self.apply_list_context(node, expected, None);
-        if let Some(ty) = self.expression_type(node) {
+        if let TypeState::Known(ty) = self.type_state(node) {
             return Some(self.fit_type(
                 node,
                 ty,
@@ -323,7 +327,7 @@ impl<'a> Body<'a, '_> {
         if !expected.is_empty() && self.bare_none(node) {
             return Some(self.fit_type(node, "None".into(), expected, true));
         }
-        if let Some(pending) = self.open_type(node)
+        if let TypeState::Open(pending) = self.type_state(node)
             && let Some(shape) = self.inference.incompatible_list(pending, expected)
         {
             // The incompatible list shape is known, even though its element is not.
@@ -340,7 +344,7 @@ impl<'a> Body<'a, '_> {
             };
             node = inner;
         }
-        node.kind() == NodeKind::Name
+        matches!(node.kind(), NodeKind::Name | NodeKind::Literal)
             && node.text() == "None"
             && !self.origins.contains_key(&node.id())
     }

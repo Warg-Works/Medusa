@@ -16,6 +16,7 @@ pub(super) struct TypeNames<'a> {
     refinements: HashSet<&'a str>,
     nominals: HashSet<&'a str>,
     enums: HashSet<&'a str>,
+    traits: HashSet<&'a str>,
     component_traits: HashMap<&'a str, Vec<ValueType>>,
     file_names: HashSet<&'a str>,
 }
@@ -48,6 +49,7 @@ impl<'a> TypeNames<'a> {
             refinements: HashSet::new(),
             nominals: HashSet::new(),
             enums: HashSet::new(),
+            traits: HashSet::new(),
             component_traits: HashMap::new(),
             file_names: declarations
                 .iter()
@@ -113,6 +115,9 @@ impl<'a> TypeNames<'a> {
                     if node.kind() == NodeKind::Enum {
                         types.enums.insert(name.text());
                     }
+                }
+                NodeKind::Trait => {
+                    types.traits.insert(name.text());
                 }
                 _ => {}
             }
@@ -331,8 +336,14 @@ impl<'a> TypeNames<'a> {
         self.nominals.contains(name)
     }
 
-    pub(super) fn is_enum(&self, name: &str) -> bool {
-        self.enums.contains(name)
+    /// The module that types a member written after a type's name, such as a
+    /// variant, a static method or a trait-qualified call.
+    pub(super) fn qualified_module(&self, name: &str) -> Option<&'static str> {
+        if self.traits.contains(name) {
+            Some("M10")
+        } else {
+            (self.nominals.contains(name) || self.refinements.contains(name)).then_some("M6")
+        }
     }
 
     pub(super) fn is_component(&self, name: &str) -> bool {
@@ -427,7 +438,7 @@ pub(super) fn scalar_name(name: &str) -> &str {
     }
 }
 
-fn scalar_type(name: &str) -> bool {
+pub(super) fn scalar_type(name: &str) -> bool {
     matches!(
         scalar_name(name),
         "i8" | "i16"

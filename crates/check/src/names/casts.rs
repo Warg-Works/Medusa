@@ -5,6 +5,7 @@ use super::{
     members::{one_scalar, string_literal},
     nodes, words,
 };
+use crate::states::TypeState;
 use crate::{
     conversion::{Mode, literal_cast, needs_mode, value_cast},
     numbers::{float_max, integer_type},
@@ -97,11 +98,13 @@ impl<'a> Body<'a, '_> {
         } else {
             Mode::Plain
         };
-        if let Some(module) = self.later_module(argument) {
+        if let TypeState::Later(module) = self.type_state(argument) {
             self.leave_to(site.arguments, module);
             return None;
         }
-        let mut from = self.expression_type(argument)?;
+        let TypeState::Known(mut from) = self.type_state(argument) else {
+            return None;
+        };
         let base = self
             .types
             .distinct_base(&to)

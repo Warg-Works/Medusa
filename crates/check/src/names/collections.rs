@@ -8,6 +8,7 @@ use super::{
     indexing::dictionary,
     list_element, nodes,
 };
+use crate::states::TypeState;
 use crate::{
     numbers::{Number, integer_type},
     types::ValueType,
@@ -72,8 +73,7 @@ impl<'a> Body<'a, '_> {
         if literal.kind() != NodeKind::List
             || expected.is_some_and(|expected| array_items(&expected.ty).is_some())
             || !items.iter().all(|&item| {
-                self.open_type(item)
-                    .is_some_and(|input| self.inference.is_open_list(input))
+                matches!(self.type_state(item), TypeState::Open(input) if self.inference.is_open_list(input))
             })
         {
             return false;
@@ -98,7 +98,7 @@ impl<'a> Body<'a, '_> {
             self.mark_failed(node);
             return None;
         }
-        if let Some(module) = items.clone().find_map(|item| self.later_module(item)) {
+        if let TypeState::Later(module) = self.first_later(items.clone()) {
             self.leave_to(node, module);
             return None;
         }
@@ -117,7 +117,10 @@ impl<'a> Body<'a, '_> {
                     body.dictionary_item([value], contract.map(|(_, value)| value), origin)?;
                 format!("tuple[{key_type}, {value_type}]").into()
             } else {
-                body.expression_type(value)?
+                let TypeState::Known(ty) = body.type_state(value) else {
+                    return None;
+                };
+                ty
             };
             Some(format!("generator[{item}]").into())
         };
@@ -139,11 +142,13 @@ impl<'a> Body<'a, '_> {
             return None;
         };
         if let Some(generator) = dictionary_generator(first) {
-            if let Some(module) = self.later_module(generator) {
+            if let TypeState::Later(module) = self.type_state(generator) {
                 self.leave_to(literal, module);
                 return None;
             }
-            let ty = self.expression_type(generator)?;
+            let TypeState::Known(ty) = self.type_state(generator) else {
+                return None;
+            };
             let pair = generated_item(&ty)?
                 .strip_prefix("tuple[")?
                 .strip_suffix(']')?;
@@ -216,7 +221,9 @@ impl<'a> Body<'a, '_> {
             .next()
             .filter(|node| node.kind() == NodeKind::Generator)
         {
-            let ty = self.expression_type(generator)?;
+            let TypeState::Known(ty) = self.type_state(generator) else {
+                return None;
+            };
             let item = generated_item(&ty)?;
             if let Some(supplied) = supplied
                 && item != supplied
@@ -289,16 +296,21 @@ impl<'a> Body<'a, '_> {
         first: Node<'a>,
         rest: impl Iterator<Item = Node<'a>>,
     ) -> Option<(Node<'a>, ValueType)> {
-        let first_type = self.expression_type(first)?;
+        let TypeState::Known(first_type) = self.type_state(first) else {
+            return None;
+        };
         if self.literals.untyped(first).is_none() {
             return Some((first, first_type));
         }
         // A non-numeric item does not change where a heterogeneous collection starts.
         let mut floating_literal = None;
         for item in rest {
-            let Some(ty) = self.expression_type(item).filter(|ty| numeric(ty)) else {
+            let TypeState::Known(ty) = self.type_state(item) else {
                 break;
             };
+            if !numeric(&ty) {
+                break;
+            }
             if self.literals.untyped(item).is_none() {
                 return Some((item, ty));
             }
@@ -345,7 +357,10 @@ impl<'a> Body<'a, '_> {
             if index != 0 {
                 ty.push_str(", ");
             }
-            ty.push_str(&self.expression_type(item)?);
+            let TypeState::Known(item_type) = self.type_state(item) else {
+                return None;
+            };
+            ty.push_str(&item_type);
         }
         ty.push(']');
         Some(ty.into())

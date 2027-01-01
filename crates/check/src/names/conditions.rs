@@ -1,6 +1,7 @@
 //! Check Boolean conditions and agree on the result type of both conditional arms.
 
 use super::{Body, child, context::Expected, nodes, tokens};
+use crate::states::TypeState;
 use crate::{scalar::Known, types::ValueType};
 use report::{Diagnostic, Span};
 use syntax::{Element, Node, NodeKind};
@@ -26,7 +27,7 @@ pub(super) fn match_values(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
 
 impl<'a> Body<'a, '_> {
     pub(super) fn check_condition(&mut self, condition: Node<'a>) {
-        if let Some(input) = self.open_type(condition) {
+        if let TypeState::Open(input) = self.type_state(condition) {
             self.defer([input], move |body| {
                 body.require_bool(condition);
                 None
@@ -44,7 +45,10 @@ impl<'a> Body<'a, '_> {
         let values = || match_values(node);
         let context = values()
             .filter(|&value| self.literals.untyped(value).is_none())
-            .find_map(|value| self.expression_type(value));
+            .find_map(|value| match self.type_state(value) {
+                TypeState::Known(ty) => Some(ty),
+                _ => None,
+            });
         let expected = expected
             .map(|expected| expected.ty.as_ref())
             .or(context.as_deref());
@@ -80,10 +84,13 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn require_bool(&mut self, condition: Node<'a>) -> bool {
-        if self.has_failure(condition) || self.later_module(condition).is_some() {
+        if matches!(
+            self.type_state(condition),
+            TypeState::Failed | TypeState::Later(_)
+        ) {
             return false;
         }
-        if let Some(ty) = self.expression_type(condition)
+        if let TypeState::Known(ty) = self.type_state(condition)
             && ty.as_ref() != "bool"
         {
             if let super::rules::Rule::Later(module) =

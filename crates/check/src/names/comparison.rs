@@ -7,6 +7,7 @@ use super::{
     members::sequence_element,
     rules::{Rule, option_inner},
 };
+use crate::states::TypeState;
 use crate::{inference::Pending, numbers::integer_type, scalar::Known};
 use report::{Diagnostic, Span};
 use syntax::{Element, Node, NodeKind, Token};
@@ -95,7 +96,7 @@ impl<'a> Comparison<'a> {
             return;
         }
         let pending = body.defer(std::mem::take(&mut self.waiting), move |body| {
-            if body.later_module(expression).is_some() {
+            if matches!(body.type_state(expression), TypeState::Later(_)) {
                 return None;
             }
             Some("bool".into())
@@ -113,10 +114,7 @@ impl<'a> Body<'a, '_> {
         right: Node<'a>,
     ) -> (bool, Option<Pending>) {
         let membership = matches!(operator.first.text(), "in" | "not");
-        let inputs: Vec<_> = [left, right]
-            .into_iter()
-            .filter_map(|node| self.open_type(node))
-            .collect();
+        let inputs = self.open_inputs([left, right]);
         if inputs.is_empty() {
             if membership {
                 self.check_membership(expression, operator, left, right);
@@ -135,9 +133,7 @@ impl<'a> Body<'a, '_> {
                 Some("bool".into())
             } else {
                 body.comparison_pair(expression, operator.first, left, right);
-                body.later_module(expression)
-                    .is_none()
-                    .then(|| "bool".into())
+                (!matches!(body.type_state(expression), TypeState::Later(_))).then(|| "bool".into())
             }
         });
         (false, Some(pending))
@@ -153,7 +149,7 @@ impl<'a> Body<'a, '_> {
         if self.has_failure(left) || self.has_failure(right) {
             return None;
         }
-        if let Some(module) = self.later_module(right).or_else(|| self.later_module(left)) {
+        if let TypeState::Later(module) = self.first_later([right, left]) {
             self.leave_to(expression, module);
             self.hold_peer_literals([left, right], module);
             return None;
@@ -162,7 +158,9 @@ impl<'a> Body<'a, '_> {
             self.leave_to(expression, "M11");
             return None;
         }
-        let container = self.expression_type(right)?;
+        let TypeState::Known(container) = self.type_state(right) else {
+            return None;
+        };
         let actual = match self.type_rule(&container, true, |base| {
             base == "str" || membership_item(base).is_some()
         }) {
@@ -187,7 +185,12 @@ impl<'a> Body<'a, '_> {
                 }
                 actual
             }
-            Rule::Refused => self.expression_type(left)?,
+            Rule::Refused => {
+                let TypeState::Known(ty) = self.type_state(left) else {
+                    return None;
+                };
+                ty
+            }
         };
         let name = if operator.first.text() == "not" {
             "not in"
@@ -215,14 +218,17 @@ impl<'a> Body<'a, '_> {
         if self.has_failure(left) || self.has_failure(right) {
             return false;
         }
-        if let Some(module) = self.later_module(left).or_else(|| self.later_module(right)) {
+        if let TypeState::Later(module) = self.first_later([left, right]) {
             self.leave_to(expression, module);
             self.hold_peer_literals([left, right], module);
             return false;
         }
         let identity = op == "is";
         let equality = matches!(op, "==" | "!=");
-        let (a, b) = (self.expression_type(left), self.expression_type(right));
+        let [a, b] = [left, right].map(|side| match self.type_state(side) {
+            TypeState::Known(ty) => Some(ty),
+            _ => None,
+        });
         // `None` can be an operand of an absence test before it has a value type.
         if identity
             && [a.as_deref(), b.as_deref()]

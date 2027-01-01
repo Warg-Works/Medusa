@@ -23,11 +23,15 @@ pub(super) struct Deferred<'a, 'b> {
 }
 
 impl<'a: 'b, 'b> Body<'a, 'b> {
-    pub(super) fn open_type(&self, node: Node<'_>) -> Option<Pending> {
-        match self.type_state(node) {
-            TypeState::Open(pending) => Some(pending),
-            _ => None,
-        }
+    /// The unsettled inputs among these values, in their order.
+    pub(super) fn open_inputs(&self, values: impl IntoIterator<Item = Node<'a>>) -> Vec<Pending> {
+        values
+            .into_iter()
+            .filter_map(|value| match self.type_state(value) {
+                TypeState::Open(pending) => Some(pending),
+                _ => None,
+            })
+            .collect()
     }
 
     pub(super) fn require(
@@ -104,10 +108,7 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
         operands: impl IntoIterator<Item = Node<'a>>,
         check: impl FnOnce(&mut Self) -> Option<ValueType> + 'b,
     ) -> bool {
-        let inputs: Vec<_> = operands
-            .into_iter()
-            .filter_map(|operand| self.open_type(operand))
-            .collect();
+        let inputs = self.open_inputs(operands);
         if inputs.is_empty() {
             return false;
         }

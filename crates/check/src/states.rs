@@ -4,7 +4,10 @@ use crate::{
     inference::{Inference, Pending},
     types::ValueType,
 };
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 use syntax::Node;
 
 /// A value's state before the graph and occurrence table are published.
@@ -53,9 +56,31 @@ pub(super) enum Site {
 pub(super) struct States {
     values: HashMap<Site, (Range<u32>, TypeState)>,
     occurrences: HashMap<u32, (Range<u32>, Site)>,
+    expected_values: HashSet<Site>,
 }
 
 impl States {
+    pub(super) fn expect(&mut self, node: Node<'_>) {
+        let site = Site::Expression(node.id());
+        self.values
+            .entry(site)
+            .or_insert_with(|| (node.range(), TypeState::Missing));
+        self.expected_values.insert(site);
+    }
+
+    pub(super) fn missing(&self, inference: &Inference<'_>) -> Vec<Range<u32>> {
+        let mut missing: Vec<_> = self
+            .expected_values
+            .iter()
+            .filter_map(|site| {
+                let (range, state) = &self.values[site];
+                matches!(state.final_state(inference), TypeState::Missing).then(|| range.clone())
+            })
+            .collect();
+        missing.sort_unstable_by_key(|range| (range.start, range.end));
+        missing
+    }
+
     pub(super) fn at(&self, node: Node<'_>) -> TypeState {
         self.value(Site::Expression(node.id()))
     }

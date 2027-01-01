@@ -4,6 +4,7 @@ use super::{
     Body, arithmetic::numeric, collections::generated_item, members::sequence_element, nodes,
     signatures::Passing, words,
 };
+use crate::states::TypeState;
 use crate::{numbers::integer_type, types::ValueType};
 use syntax::{Node, NodeKind};
 
@@ -190,8 +191,9 @@ impl<'a> Body<'a, '_> {
                     && nodes(first)
                         .next()
                         .and_then(super::argument_value)
-                        .and_then(|arg| self.expression_type(arg))
-                        .is_some_and(|ty| generated_item(&ty).is_some());
+                        .is_some_and(|arg| {
+matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(&ty).is_some())
+});
                 let parameters = if generator {
                     const { &[positional("values", Kind::Generator)] }
                 } else if matches!(name.text(), "min" | "max") {
@@ -229,7 +231,9 @@ impl<'a> Body<'a, '_> {
         let mut positional = nodes(args).filter(|arg| arg.kind() != NodeKind::Argument);
         let a = positional.next()?;
         let Some(b) = positional.next() else {
-            let ty = self.expression_type(a)?;
+            let TypeState::Known(ty) = self.type_state(a) else {
+                return None;
+            };
             return sequence_element(&ty)
                 .or_else(|| generated_item(&ty))
                 .or((ty.as_ref() == "bytes").then_some("u8"))

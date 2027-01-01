@@ -6,6 +6,7 @@ use super::{
     indexing::dictionary,
     nodes, tokens, words,
 };
+use crate::states::TypeState;
 use crate::types::ValueType;
 use std::{collections::HashMap, ops::Range};
 use syntax::{Element, Node, NodeKind, Token};
@@ -106,7 +107,9 @@ impl<'a> Body<'a, '_> {
                     return None;
                 }
                 let local = self.local(target.text())?;
-                let ty = local.ty(&self.inference)?;
+                let TypeState::Known(ty) = local.state.resolve(&self.inference) else {
+                    return None;
+                };
                 let direct = match operator.text() {
                     "=" if binding.is_some() => Direct::Literal,
                     op => compound(op)?,

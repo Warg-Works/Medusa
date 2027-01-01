@@ -8,6 +8,7 @@ use super::{
     signatures::{Parameter, Passing, Signature},
     words,
 };
+use crate::states::TypeState;
 use crate::{has_syntax_error, types::ValueType};
 use report::{Diagnostic, Span};
 use std::{collections::HashMap, ops::Range};
@@ -302,7 +303,10 @@ impl<'a, 'b> Body<'a, 'b> {
             let pending = if let Some(ty) = matched.input.ty() {
                 self.contract_input(matched.value, ty, matched.input.origin().map(Token::range))
             } else {
-                self.open_type(matched.value)
+                match self.type_state(matched.value) {
+                    TypeState::Open(pending) => Some(pending),
+                    _ => None,
+                }
             };
             if let Some(pending) = pending {
                 self.defer([pending], move |body| {
@@ -325,13 +329,13 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         let actual = match &input {
             Input::Named(Formal::Builtin(parameter)) => {
-                if let Some(module) = self.later_module(value) {
+                if let TypeState::Later(module) = self.type_state(value) {
                     if let Some(arguments) = arguments {
                         self.leave_to(arguments, module);
                     }
                     return;
                 }
-                let Some(ty) = self.expression_type(value) else {
+                let TypeState::Known(ty) = self.type_state(value) else {
                     return;
                 };
                 match self.type_rule(&ty, parameter.kind.takes_tensor(), |base| {
@@ -400,7 +404,9 @@ impl<'a, 'b> Body<'a, 'b> {
         callee: Node<'a>,
         arguments: Node<'a>,
     ) -> Option<Vec<Matched<'a, 'b>>> {
-        let callee_type = self.expression_type(callee)?;
+        let TypeState::Known(callee_type) = self.type_state(callee) else {
+            return None;
+        };
         self.bind_positional(
             callee.range(),
             arguments,

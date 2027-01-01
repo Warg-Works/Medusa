@@ -159,7 +159,7 @@ impl<'a> Body<'a, '_> {
     ) -> Option<ValueType> {
         let mut fallback: Option<ValueType> = None;
         for peer in peers {
-            let Some(ty) = self.expression_type(peer) else {
+            let TypeState::Known(ty) = self.type_state(peer) else {
                 continue;
             };
             if self.literals.untyped(peer).is_none()
@@ -229,7 +229,7 @@ impl<'a> Body<'a, '_> {
         let Some(&start) = self.literals.origins.get(&node.id()) else {
             return true;
         };
-        if self.later_module(node).is_some() {
+        if matches!(self.type_state(node), TypeState::Later(_)) {
             return false;
         }
         let expected = expected.map(|ty| super::rules::literal_base(self.types, ty));

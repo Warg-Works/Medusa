@@ -9,6 +9,7 @@ use super::{
     nodes,
     rules::Rule,
 };
+use crate::states::TypeState;
 use crate::{has_syntax_error, numbers::integer_type, scalar::Known, types::ValueType};
 use report::{Diagnostic, Span};
 use std::ops::Range;
@@ -123,7 +124,7 @@ impl<'a> Body<'a, '_> {
                     format!("Expected a key of type {key}, not a slice"),
                 ));
             }
-            let Some(actual) = self.expression_type(index) else {
+            let TypeState::Known(actual) = self.type_state(index) else {
                 return Ok(Some(element.into()));
             };
             if actual.as_ref() != key {
@@ -180,7 +181,7 @@ impl<'a> Body<'a, '_> {
     }
 
     fn integer_index(&self, node: Node<'_>) -> Result<bool, IndexError> {
-        let Some(ty) = self.expression_type(node) else {
+        let TypeState::Known(ty) = self.type_state(node) else {
             return Ok(false);
         };
         if integer_type(&ty).is_some() {
@@ -200,7 +201,7 @@ impl<'a> Body<'a, '_> {
         if iterable.kind() == NodeKind::Range {
             return Ok(Some("i64".into()));
         }
-        let Some(ty) = self.expression_type(iterable) else {
+        let TypeState::Known(ty) = self.type_state(iterable) else {
             return Ok(None);
         };
         let rule = self.type_rule(&ty, true, |base| {

@@ -10,6 +10,7 @@ use super::{
     list_element,
     rules::Rule,
 };
+use crate::states::TypeState;
 use crate::types::{TypeNames, ValueType};
 use report::{Diagnostic, Span};
 use std::collections::{HashMap, hash_map::Entry};
@@ -161,8 +162,11 @@ impl<'a> Postfix<'a> {
             return;
         };
         if part.id() == self.base.id() {
-            self.ty = body.expression_type(part);
-            self.pending = body.open_type(part);
+            (self.ty, self.pending) = match body.type_state(part) {
+                TypeState::Known(ty) => (Some(ty), None),
+                TypeState::Open(pending) => (None, Some(pending)),
+                _ => (None, None),
+            };
             self.constant = body.constant_place(part);
             self.origin = body.origins.get(&part.id()).copied();
             self.failed = body.has_failure(part);
@@ -218,8 +222,11 @@ impl<'a> Postfix<'a> {
         self.end = part.range().end;
         if direct && matches!(part.kind(), NodeKind::Arguments | NodeKind::Brackets) {
             body.collect_list_evidence(self.chain);
-            self.ty = body.expression_type(self.base);
-            self.pending = body.open_type(self.base);
+            (self.ty, self.pending) = match body.type_state(self.base) {
+                TypeState::Known(ty) => (Some(ty), None),
+                TypeState::Open(pending) => (None, Some(pending)),
+                _ => (None, None),
+            };
         } else if part.kind() == NodeKind::Arguments
             && self.member.is_some_and(|member| member.text() == "append")
             && let Some(receiver) = self.pending
@@ -281,17 +288,14 @@ impl<'a> Postfix<'a> {
         if recovering {
             body.conversions.insert(self.chain.id());
         }
-        let inputs: Vec<_> = values
-            .into_iter()
-            .filter_map(|value| body.open_type(value))
-            .collect();
+        let inputs = body.open_inputs(values);
         let result = last.then_some(self.chain);
         let chain = self.chain;
         let arguments = site.arguments;
         self.pending = None;
         if inputs.is_empty() {
             self.ty = body.check_conversion(result, site, ty.clone(), reachable);
-            if let Some(module) = body.later_module(arguments) {
+            if let TypeState::Later(module) = body.type_state(arguments) {
                 body.leave_to(chain, module);
             } else if self.ty.is_none() && recovering {
                 self.ty = Some(ty);
@@ -300,7 +304,7 @@ impl<'a> Postfix<'a> {
             let expected = ty.clone();
             let output = body.defer(inputs, move |body| {
                 let ty = body.check_conversion(result, site, expected, reachable);
-                if let Some(module) = body.later_module(arguments) {
+                if let TypeState::Later(module) = body.type_state(arguments) {
                     body.leave_to(chain, module);
                 }
                 ty
@@ -318,7 +322,7 @@ impl<'a> Postfix<'a> {
             for &value in &values {
                 body.hint_list_input(value, module);
             }
-            if self.member.is_some() && body.types.is_enum(self.base.text())
+            if self.member.is_some() && body.types.qualified_module(self.base.text()).is_some()
                 || link.prelude && matches!(self.base.text(), "Some" | "None" | "Ok" | "Err")
             {
                 body.leave_to(self.chain, module);
@@ -345,7 +349,10 @@ impl<'a> Postfix<'a> {
                             || link.prelude
                             || self.member.is_some()
                     })
-                    .filter_map(|value| body.open_type(value)),
+                    .filter_map(|value| match body.type_state(value) {
+                        TypeState::Open(pending) => Some(pending),
+                        _ => None,
+                    }),
             )
             .collect();
         if inputs.is_empty() {
@@ -430,7 +437,7 @@ impl<'a> Postfix<'a> {
             return None;
         }
         if self.member.is_some() {
-            return body.types.is_enum(name).then_some("M6");
+            return body.types.qualified_module(name);
         }
         if !link.direct {
             return None;
@@ -493,14 +500,27 @@ impl<'a> Postfix<'a> {
         }: Link<'a>,
     ) -> Option<ValueType> {
         let member = self.member.take();
-        if let Some(module) = body
-            .later_module(self.chain)
-            .or_else(|| body.later_module(self.base))
-        {
+        if self.base.kind() == NodeKind::Name && body.local(self.base.text()).is_none() {
+            if let Some(module) = body
+                .headers
+                .get(self.base.text())
+                .and_then(|header| header.later)
+            {
+                body.leave_to(self.chain, module);
+                return None;
+            }
+            if let Some(module) = body.types.qualified_module(self.base.text())
+                && (member.is_some() || part.kind() == NodeKind::Member)
+            {
+                body.leave_to(self.chain, module);
+                return None;
+            }
+        }
+        if let TypeState::Later(module) = body.first_later([self.chain, self.base]) {
             body.leave_to(self.chain, module);
             return None;
         }
-        if prelude && self.base.text() == "tensor" {
+        if prelude && matches!(self.base.text(), "tensor" | "vec" | "matrix") {
             body.leave_to(self.chain, "M12");
             return None;
         }
@@ -508,7 +528,7 @@ impl<'a> Postfix<'a> {
             if !body.prelude_arguments(self.chain) {
                 return None;
             }
-            if let Some(module) = body.later_module(part) {
+            if let TypeState::Later(module) = body.type_state(part) {
                 if matches!(self.base.text(), "min" | "max") {
                     body.hold_peer_literals(nodes(part).filter_map(super::argument_value), module);
                 }
@@ -549,7 +569,10 @@ impl<'a> Postfix<'a> {
                 }
                 return None;
             }
-            let receiver = self.ty.as_ref()?;
+            let Some(receiver) = self.ty.as_ref() else {
+                body.leave_type_member(self.chain, self.base);
+                return None;
+            };
             let args = (part.kind() == NodeKind::Arguments).then_some(part);
             if let Some(field) = body
                 .records
@@ -618,10 +641,11 @@ impl<'a> Postfix<'a> {
             return None;
         }
         append_argument(arguments)?;
-        let origin = body
-            .tracked_input(self.base)
-            .and_then(|pending| body.inference.evidence_place(pending))
-            .or_else(|| self.origin.map(Token::range));
+        let evidence = match body.states.at(self.base) {
+            TypeState::Open(pending) => body.inference.evidence_place(pending),
+            _ => None,
+        };
+        let origin = evidence.or_else(|| self.origin.map(Token::range));
         Some(Expected {
             ty: list_element(self.ty.as_deref()?)?.into(),
             direct: Direct::Append,
@@ -656,6 +680,41 @@ impl<'a> Body<'a, '_> {
         } else {
             false
         }
+    }
+
+    /// The later module that types this value or decides what its type allows.
+    fn deciding_module(&self, value: Node<'_>) -> Option<&'static str> {
+        match self.type_state(value) {
+            TypeState::Later(module) => Some(module),
+            TypeState::Known(ty) => match self.type_rule(&ty, true, |_| true) {
+                Rule::Later(module) => Some(module),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// A member after the name of a scalar, alias or library type comes with a
+    /// later module.
+    fn leave_type_member(&mut self, chain: Node<'_>, base: Node<'_>) {
+        let name = base.text();
+        if base.kind() != NodeKind::Name || self.local(name).is_some() {
+            return;
+        }
+        let Some(ty) = self
+            .types
+            .cast_target(name)
+            .or_else(|| super::builtin_type_name(name).then(|| name.into()))
+        else {
+            return;
+        };
+        let module = self.types.qualified_module(&ty).unwrap_or_else(|| {
+            match self.type_rule(&ty, true, |_| true) {
+                Rule::Later(module) => module,
+                _ => library_module(&ty),
+            }
+        });
+        self.leave_to(chain, module);
     }
 
     pub(super) fn place_field_type(&self, receiver: &str, field: &str) -> Option<ValueType> {
@@ -732,6 +791,23 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         let name = callee.text();
+        if matches!(name, "global_id" | "barrier" | "workgroup_array") {
+            self.leave_to(chain, "M20");
+            return None;
+        }
+        if let Some(module) = match name {
+            "map" | "parse" => Some("M8"),
+            "get" | "box" | "pin" | "split_at_mut" | "try_borrow_regions" | "memory" => Some("M11"),
+            "replace_fields" | "project" | "typeof" | "bitcast" => Some("M6"),
+            _ => None,
+        } {
+            self.leave_to(chain, module);
+            return None;
+        }
+        if matches!(name, "linspace" | "fma" | "broadcast_to" | "eq_elements") {
+            self.leave_to(chain, "M12");
+            return None;
+        }
         let axis = nodes(arguments).any(|arg| {
             arg.kind() == NodeKind::Argument
                 && words(arg)
@@ -753,7 +829,14 @@ impl<'a> Body<'a, '_> {
                 | "try_std"
         ) || (axis && matches!(name, "sum" | "min" | "max"))
         {
-            self.leave_to(chain, if axis { "M12" } else { "M8" });
+            let module = if axis {
+                Some("M12")
+            } else {
+                nodes(arguments)
+                    .filter_map(super::argument_value)
+                    .find_map(|value| self.deciding_module(value))
+            };
+            self.leave_to(chain, module.unwrap_or("M8"));
             return None;
         }
         if matches!(name, "Some" | "None" | "Ok" | "Err") {
@@ -765,13 +848,7 @@ impl<'a> Body<'a, '_> {
         }
         if matches!(name, "min" | "max") {
             for value in nodes(arguments).filter_map(super::argument_value) {
-                if let Some(module) = self.later_module(value).or_else(|| {
-                    let ty = self.expression_type(value)?;
-                    match self.type_rule(&ty, true, |_| true) {
-                        Rule::Later(module) => Some(module),
-                        _ => None,
-                    }
-                }) {
+                if let Some(module) = self.deciding_module(value) {
                     self.leave_to(chain, module);
                     self.hold_peer_literals(
                         nodes(arguments).filter_map(super::argument_value),
@@ -785,7 +862,10 @@ impl<'a> Body<'a, '_> {
         let mut supplied = nodes(arguments);
         let input = supplied
             .next()
-            .and_then(|value| self.expression_type(value));
+            .and_then(|value| match self.type_state(value) {
+                TypeState::Known(ty) => Some(ty),
+                _ => None,
+            });
         builtin_result(name, input.as_deref(), supplied.next().is_none()).map(ValueType::from)
     }
 

@@ -6,10 +6,8 @@ use super::{
     flow::BlockId,
     nodes, tokens,
 };
-use crate::{
-    inference::{Inference, Pending},
-    types::ValueType,
-};
+use crate::states::TypeState;
+use crate::{inference::Inference, types::ValueType};
 use report::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::ops::Range;
@@ -271,7 +269,10 @@ impl<'a> Body<'a, '_> {
                 let inputs: Vec<_> = edges
                     .iter()
                     .flat_map(|edge| [&edge.header, &edge.incoming])
-                    .filter_map(|binding| binding_open(&self.inference, binding))
+                    .filter_map(|binding| match binding.state.resolve(&self.inference) {
+                        TypeState::Open(pending) => Some(pending),
+                        _ => None,
+                    })
                     .collect();
                 if !inputs.is_empty() {
                     self.defer(inputs, move |body| {
@@ -300,7 +301,7 @@ impl<'a> Body<'a, '_> {
             self.scopes[scope]
                 .get_mut(name)
                 .expect("loop entry binding")
-                .state = crate::states::TypeState::Failed;
+                .state = TypeState::Failed;
         }
         self.graph.after(join.target)
     }
@@ -310,10 +311,7 @@ impl<'a> Body<'a, '_> {
             .iter()
             .filter_map(|&jump| nodes(jump).next())
             .collect();
-        let inputs: Vec<_> = values
-            .iter()
-            .filter_map(|&value| self.open_type(value))
-            .collect();
+        let inputs = self.open_inputs(values.iter().copied());
         if !inputs.is_empty() {
             for value in values {
                 self.literals.hold(value);
@@ -406,25 +404,28 @@ impl<'a> Body<'a, '_> {
             }
             if let Some(other) = result.conflict {
                 self.join_error(node, name, &result.first, &other, "exit");
-                result.first.state = crate::states::TypeState::Failed;
+                result.first.state = TypeState::Failed;
             } else if !result.waiting.is_empty() {
                 let inputs: Vec<_> = std::iter::once(&result.first)
                     .chain(&result.waiting)
-                    .filter_map(|binding| binding_open(&self.inference, binding))
+                    .filter_map(|binding| match binding.state.resolve(&self.inference) {
+                        TypeState::Open(pending) => Some(pending),
+                        _ => None,
+                    })
                     .collect();
                 if inputs.is_empty() {
                     if self
                         .exit_type(node, name, &result.first, &result.waiting)
                         .is_none()
                     {
-                        result.first.state = crate::states::TypeState::Failed;
+                        result.first.state = TypeState::Failed;
                     }
                 } else {
                     let first = result.first.clone();
                     let pending = self.defer(inputs, move |body| {
                         body.exit_type(node, name, &first, &result.waiting)
                     });
-                    result.first.state = crate::states::TypeState::Open(pending);
+                    result.first.state = TypeState::Open(pending);
                 }
             }
             self.before_change(scope, name);
@@ -439,7 +440,9 @@ impl<'a> Body<'a, '_> {
         first: &Binding<'a>,
         others: &[Binding<'a>],
     ) -> Option<ValueType> {
-        let ty = binding_type(&self.inference, first)?;
+        let TypeState::Known(ty) = first.state.resolve(&self.inference) else {
+            return None;
+        };
         if let Some(other) = others
             .iter()
             .find(|other| types_disagree(&self.inference, first, other))
@@ -469,7 +472,9 @@ impl<'a> Body<'a, '_> {
         let mut origins = [a, b]
             .into_iter()
             .filter_map(|binding| {
-                let ty = binding_type(&self.inference, binding)?;
+                let TypeState::Known(ty) = binding.state.resolve(&self.inference) else {
+                    return None;
+                };
                 let origin = binding.type_origin.or(binding.origin)?;
                 Some((origin.range(), ty))
             })
@@ -492,29 +497,33 @@ fn compare_path<'a>(
     incoming: Binding<'a>,
 ) {
     agreement.paths += 1;
-    let current = binding_type(inference, &agreement.first);
-    let next = binding_type(inference, &incoming);
-    if current.is_some() && next.is_some() && current != next {
+    if types_disagree(inference, &agreement.first, &incoming) {
         agreement.conflict.get_or_insert(incoming);
     } else if waits_for_path_types(inference, &agreement.first, &incoming) {
         agreement.waiting.push(incoming);
-    } else if current.is_none() && next.is_some() {
+    } else if !matches!(
+        agreement.first.state.resolve(inference),
+        TypeState::Known(_)
+    ) && matches!(incoming.state.resolve(inference), TypeState::Known(_))
+    {
         agreement.first = incoming;
     }
 }
 
 fn types_disagree(inference: &Inference<'_>, a: &Binding<'_>, b: &Binding<'_>) -> bool {
-    binding_type(inference, a)
-        .zip(binding_type(inference, b))
-        .is_some_and(|(a, b)| a != b)
+    matches!(
+        (a.state.resolve(inference), b.state.resolve(inference)),
+        (TypeState::Known(a), TypeState::Known(b)) if a != b
+    )
 }
 
 fn waits_for_path_types(inference: &Inference<'_>, a: &Binding<'_>, b: &Binding<'_>) -> bool {
-    let (first, last) = (binding_open(inference, a), binding_open(inference, b));
-    first != last
-        && (first.is_some() || last.is_some())
-        && (first.is_some() || binding_type(inference, a).is_some())
-        && (last.is_some() || binding_type(inference, b).is_some())
+    use TypeState::{Known, Open};
+    match (a.state.resolve(inference), b.state.resolve(inference)) {
+        (Open(first), Open(last)) => first != last,
+        (Open(_), Known(_)) | (Known(_), Open(_)) => true,
+        _ => false,
+    }
 }
 
 fn back_edge(site: Node<'_>) -> &'static str {
@@ -523,17 +532,6 @@ fn back_edge(site: Node<'_>) -> &'static str {
     } else {
         "fallthrough back edge"
     }
-}
-
-fn binding_open(inference: &Inference<'_>, binding: &Binding<'_>) -> Option<Pending> {
-    match binding.state.resolve(inference) {
-        crate::states::TypeState::Open(pending) => Some(pending),
-        _ => None,
-    }
-}
-
-fn binding_type(inference: &Inference<'_>, binding: &Binding<'_>) -> Option<ValueType> {
-    binding.ty(inference)
 }
 
 fn join_place(node: Node<'_>) -> Range<u32> {

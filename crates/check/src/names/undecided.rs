@@ -5,11 +5,14 @@ use crate::{Undecided, states::TypeState};
 use syntax::{Node, NodeKind};
 
 impl<'a> Body<'a, '_> {
-    pub(super) fn later_module(&self, node: Node<'_>) -> Option<&'static str> {
-        match self.type_state(node) {
-            TypeState::Later(module) => Some(module),
-            _ => None,
-        }
+    /// The state of the first of these values that a later module types, or no
+    /// value when none does.
+    pub(super) fn first_later(&self, values: impl IntoIterator<Item = Node<'a>>) -> TypeState {
+        values
+            .into_iter()
+            .map(|value| self.type_state(value))
+            .find(|state| matches!(state, TypeState::Later(_)))
+            .unwrap_or(TypeState::NoValue)
     }
 
     pub(super) fn leave_to(&mut self, node: Node<'_>, module: &'static str) {
@@ -22,9 +25,9 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn inherit_undecided(&mut self, node: Node<'a>) {
-        let module = match node.kind() {
-            NodeKind::Match => match_values(node).find_map(|value| self.later_module(value)),
-            NodeKind::Dict => dictionary_operands(node).find_map(|value| self.later_module(value)),
+        let state = match node.kind() {
+            NodeKind::Match => self.first_later(match_values(node)),
+            NodeKind::Dict => self.first_later(dictionary_operands(node)),
             NodeKind::Paren
             | NodeKind::Prefix
             | NodeKind::Binary
@@ -32,11 +35,11 @@ impl<'a> Body<'a, '_> {
             | NodeKind::Generator
             | NodeKind::List
             | NodeKind::Set
-            | NodeKind::Tuple => nodes(node).find_map(|child| self.later_module(child)),
-            NodeKind::Chain => nodes(node).next().and_then(|base| self.later_module(base)),
-            _ => None,
+            | NodeKind::Tuple => self.first_later(nodes(node)),
+            NodeKind::Chain => self.first_later(nodes(node).next()),
+            _ => TypeState::NoValue,
         };
-        if let Some(module) = module {
+        if let TypeState::Later(module) = state {
             self.leave_to(node, module);
         }
     }

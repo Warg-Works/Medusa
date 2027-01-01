@@ -1,6 +1,7 @@
 //! Track compile-time scalar values and skip reporting failures on excluded paths.
 
 use super::{Body, comparison::Comparison, flow::BlockId, nodes, tokens};
+use crate::states::TypeState;
 use crate::{
     numbers::integer_type,
     scalar::{Integer, Known},
@@ -255,7 +256,10 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn known_value(&self, node: Node<'_>) -> Option<Known> {
-        if self.has_failure(node) || self.never(node) || self.later_module(node).is_some() {
+        if matches!(
+            self.type_state(node),
+            TypeState::Failed | TypeState::Never | TypeState::Later(_)
+        ) {
             return None;
         }
         if let Some(value) = self.known.get(&node.id()) {
@@ -268,14 +272,17 @@ impl<'a> Body<'a, '_> {
                 _ => {}
             }
         }
-        if self.expression_type(node).as_deref() == Some("char")
+        if matches!(self.type_state(node), TypeState::Known(ty) if ty.as_ref() == "char")
             && let Some(value) =
                 super::members::string_literal(node).and_then(super::members::one_scalar)
         {
             return Some(super::casts::known_scalar(value));
         }
         let number = self.literals.number(node)?;
-        Known::number(number, &self.expression_type(node)?)
+        let TypeState::Known(ty) = self.type_state(node) else {
+            return None;
+        };
+        Known::number(number, &ty)
     }
 
     pub(super) fn remember_value(&mut self, node: Node<'_>, value: Option<Known>) {
@@ -329,7 +336,9 @@ impl<'a> Body<'a, '_> {
         inner: Node<'_>,
         reachable: bool,
     ) -> Option<ValueType> {
-        let ty = self.expression_type(inner)?;
+        let TypeState::Known(ty) = self.type_state(inner) else {
+            return None;
+        };
         // A literal wrapper can still take context from a containing operator.
         if self.literals.number(node).is_some() {
             return Some(ty);
@@ -423,21 +432,21 @@ impl<'a> Body<'a, '_> {
         let mut later = None;
         for child in nodes(node) {
             last = operators.next().unwrap_or(last);
-            if let Some(ty) = self
-                .expression_type(child)
-                .filter(|ty| ty.as_ref() != "bool")
+            let state = self.type_state(child);
+            if let TypeState::Known(ty) = &state
+                && ty.as_ref() != "bool"
             {
-                match self.type_rule(&ty, false, |base| base == "bool") {
+                match self.type_rule(ty, false, |base| base == "bool") {
                     super::rules::Rule::Later(module) => {
                         later.get_or_insert(module);
                     }
                     _ if !self.has_failure(child) => {
-                        self.boolean_error(last, &ty);
+                        self.boolean_error(last, ty);
                         return None;
                     }
                     _ => {}
                 }
-            } else if let Some(module) = self.later_module(child) {
+            } else if let TypeState::Later(module) = state {
                 later.get_or_insert(module);
             }
             if value == Some(!stop) {

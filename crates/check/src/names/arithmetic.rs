@@ -1,6 +1,7 @@
 //! Select a lossless common scalar type without widening either source binding.
 
 use super::{Body, bits::integer_bits, nodes, rules::Rule, tokens, words};
+use crate::states::TypeState;
 use crate::{
     numbers::integer_type,
     scalar::{Integer, Known},
@@ -37,7 +38,10 @@ impl<'a> Body<'a, '_> {
             if matches!(method, "pow" | "shl" | "shr") {
                 self.literal_context(a, None);
                 self.literal_context(b, None);
-                self.expression_type(a)?
+                let TypeState::Known(ty) = self.type_state(a) else {
+                    return None;
+                };
+                ty
             } else {
                 let (a_ty, b_ty) = self.numeric_call_types(a, b)?;
                 let Some(common) =
@@ -55,7 +59,10 @@ impl<'a> Body<'a, '_> {
                 common.into()
             }
         } else {
-            self.expression_type(a)?
+            let TypeState::Known(ty) = self.type_state(a) else {
+                return None;
+            };
+            ty
         };
         if name == "checked" {
             return Some(format!("result[{common}, ArithmeticError]").into());
@@ -73,7 +80,11 @@ impl<'a> Body<'a, '_> {
         a: Node<'_>,
         b: Node<'_>,
     ) -> Option<(ValueType, ValueType)> {
-        let (a_ty, b_ty) = (self.expression_type(a)?, self.expression_type(b)?);
+        let (TypeState::Known(a_ty), TypeState::Known(b_ty)) =
+            (self.type_state(a), self.type_state(b))
+        else {
+            return None;
+        };
         let (a_literal, b_literal) = (
             self.literals.untyped(a).is_some(),
             self.literals.untyped(b).is_some(),
@@ -81,11 +92,16 @@ impl<'a> Body<'a, '_> {
         if a_literal && !self.contextualize_operand(a, &a_ty, (!b_literal).then_some(&b_ty)) {
             return None;
         }
-        let a_ty = self.expression_type(a)?;
+        let TypeState::Known(a_ty) = self.type_state(a) else {
+            return None;
+        };
         if b_literal && !self.contextualize_operand(b, &b_ty, Some(&a_ty)) {
             return None;
         }
-        Some((a_ty, self.expression_type(b)?))
+        let TypeState::Known(b_ty) = self.type_state(b) else {
+            return None;
+        };
+        Some((a_ty, b_ty))
     }
 
     pub(super) fn arithmetic_type(
@@ -99,7 +115,9 @@ impl<'a> Body<'a, '_> {
             return None;
         };
         let mut left = first;
-        let mut ty = self.expression_type(first)?;
+        let TypeState::Known(mut ty) = self.type_state(first) else {
+            return None;
+        };
         let mut known = None;
         let mut first_pair = true;
         let mut value_failed = false;
@@ -107,7 +125,9 @@ impl<'a> Body<'a, '_> {
             (elements.next(), elements.next())
         {
             arithmetic_action(operator.text())?;
-            let right_ty = self.expression_type(right)?;
+            let TypeState::Known(right_ty) = self.type_state(right) else {
+                return None;
+            };
             if self.has_failure(left) || self.has_failure(right) {
                 return None;
             }
@@ -158,7 +178,10 @@ impl<'a> Body<'a, '_> {
                 if !self.contextualize_operand(left, &ty, left_context) {
                     return None;
                 }
-                ty = self.expression_type(left)?;
+                let TypeState::Known(settled) = self.type_state(left) else {
+                    return None;
+                };
+                ty = settled;
             }
             if right_literal {
                 let left_context = arithmetic_input(&ty);
@@ -173,7 +196,9 @@ impl<'a> Body<'a, '_> {
                     return None;
                 }
             }
-            let right_ty = self.expression_type(right)?;
+            let TypeState::Known(right_ty) = self.type_state(right) else {
+                return None;
+            };
             let common = self.binary_result(
                 node,
                 operator,

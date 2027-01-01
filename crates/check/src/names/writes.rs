@@ -47,8 +47,7 @@ impl<'a> Body<'a, '_> {
             self.assignment_error(name.text(), name.range(), expected, &actual, Some(name));
             return None;
         }
-        self.later_module(value)
-            .is_none()
+        (!matches!(self.type_state(value), TypeState::Later(_)))
             .then(|| self.known_value(value))
             .flatten()
     }
@@ -65,7 +64,9 @@ impl<'a> Body<'a, '_> {
         if rhs.id() != child.id() || target.kind() == NodeKind::Name {
             return None;
         }
-        let ty = self.expression_type(target)?;
+        let TypeState::Known(ty) = self.type_state(target) else {
+            return None;
+        };
         Some(Expected {
             ty,
             direct: if operator.text() == "=" {
@@ -88,11 +89,13 @@ impl<'a> Body<'a, '_> {
             self.write_expression(target, value);
             return;
         };
-        if self.open_type(target).is_some() || self.open_type(value).is_some() {
+        if !self.open_inputs([target, value]).is_empty() {
             self.literals.hold(value);
         }
         let applied = self.require([target, value], move |body| {
-            let expected = body.expression_type(target)?;
+            let TypeState::Known(expected) = body.type_state(target) else {
+                return None;
+            };
             body.select_literal(
                 value,
                 &Expected {
@@ -101,7 +104,9 @@ impl<'a> Body<'a, '_> {
                     origin: None,
                 },
             );
-            let input = body.expression_type(value)?;
+            let TypeState::Known(input) = body.type_state(value) else {
+                return None;
+            };
             let result =
                 body.binary_result(node, operator, Some(target), value, &expected, &input)?;
             let errors = body.checked.diagnostics.len();
@@ -124,13 +129,12 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn write_expression(&mut self, target: Node<'a>, value: Node<'a>) {
-        if let Some(owner) = self
-            .open_type(target)
-            .and_then(|pending| self.inference.element_owner(pending))
+        if let TypeState::Open(pending) = self.type_state(target)
+            && let Some(owner) = self.inference.element_owner(pending)
         {
             self.element_evidence(owner, value);
         }
-        if self.open_type(target).is_some() || self.open_type(value).is_some() {
+        if !self.open_inputs([target, value]).is_empty() {
             self.literals.hold(value);
             self.require([target, value], move |body| {
                 body.check_place_value(target, value);
@@ -142,7 +146,7 @@ impl<'a> Body<'a, '_> {
     }
 
     fn check_place_value(&mut self, target: Node<'a>, value: Node<'a>) {
-        let Some(expected) = self.expression_type(target) else {
+        let TypeState::Known(expected) = self.type_state(target) else {
             return;
         };
         self.literal_context(value, Some(&expected));
@@ -155,7 +159,10 @@ impl<'a> Body<'a, '_> {
         if self.has_failure(target) || self.never(target) {
             return;
         }
-        let expected = self.expression_type(target);
+        let expected = match self.type_state(target) {
+            TypeState::Known(ty) => Some(ty),
+            _ => None,
+        };
         let origin = place_root(target).and_then(|root| {
             self.local(root.text())
                 .and_then(|binding| binding.origin)
@@ -239,7 +246,10 @@ impl<'a> Body<'a, '_> {
     pub(super) fn constant_place(&self, target: Node<'a>) -> Option<ConstantPlace<'a>> {
         let base = place_root(target)?;
         let origin = self.shadowed_constant(base.text())?;
-        let pending = self.local(base.text()).and_then(super::Binding::input);
+        let pending = match self.local(base.text()).map(|binding| &binding.state) {
+            Some(TypeState::Open(pending)) => Some(*pending),
+            _ => None,
+        };
         Some(ConstantPlace {
             base,
             origin,

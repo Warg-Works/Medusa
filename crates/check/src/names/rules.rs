@@ -1,6 +1,7 @@
 //! Decide which type rules this checker owns and which need a later module.
 
 use super::{Body, calls::top_level, child, members::string_literal, nodes, signatures::Signature};
+use crate::states::TypeState;
 use crate::types::{TypeNames, ValueType};
 use std::collections::{HashMap, HashSet};
 use syntax::{Node, NodeKind};
@@ -166,7 +167,7 @@ impl<'a> Body<'a, '_> {
     fn generic_type(&self, ty: &str) -> bool {
         let name = ty.split('.').next().unwrap_or(ty);
         self.local(name)
-            .is_some_and(|binding| binding.later() == Some("M7"))
+            .is_some_and(|binding| matches!(binding.state, TypeState::Later("M7")))
     }
 
     pub(super) fn type_view<'t>(&'t self, mut ty: &'t str) -> TypeView<'t> {
@@ -190,10 +191,10 @@ impl<'a> Body<'a, '_> {
                     "shared" | "weak" | "cell" => Some("M11"),
                     "atomic" | "mutex" | "rwlock" => Some("M14"),
                     _ if ty.starts_with("dyn ") => Some("M10"),
-                    _ => self
-                        .local(name)
-                        .and_then(super::Binding::later)
-                        .or_else(|| self.headers.get(name).and_then(|header| header.later)),
+                    _ => match self.local(name).map(|binding| &binding.state) {
+                        Some(TypeState::Later(module)) => Some(*module),
+                        _ => self.headers.get(name).and_then(|header| header.later),
+                    },
                 };
             }
             wrapper = Some("M6");
