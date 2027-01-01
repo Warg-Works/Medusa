@@ -4,7 +4,7 @@ use crate::types::{TypeNames, ValueType, builtin_name};
 use crate::{
     Checked,
     numbers::{Number, integer_type},
-    states::{CheckResult, Stop, TypeState},
+    states::{CheckResult, Failure, Stop, TypeState},
 };
 use report::{Diagnostic, Source, Span};
 use std::{
@@ -28,7 +28,7 @@ struct Variable<'a> {
     kind: VariableKind<'a>,
     parent: usize,
     size: usize,
-    failed: bool,
+    failure: Option<Failure>,
     reported: bool,
     later: Option<&'static str>,
     shape: Option<Shape>,
@@ -268,7 +268,7 @@ impl<'a, 'b> Inference<'a, 'b> {
             kind,
             parent: index,
             size: 1,
-            failed: false,
+            failure: None,
             reported: false,
             later: None,
             shape: None,
@@ -330,7 +330,11 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 
     pub(super) fn failed(&self, pending: Pending) -> bool {
-        self.variables[self.root(pending).index].failed
+        self.failure(pending).is_some()
+    }
+
+    pub(super) fn failure(&self, pending: Pending) -> Option<Failure> {
+        self.variables[self.root(pending).index].failure
     }
 
     pub(super) fn stopped(&self, pending: Pending) -> Option<Stop> {
@@ -786,7 +790,7 @@ impl<'a, 'b> Inference<'a, 'b> {
         else {
             return;
         };
-        if var.failed || evidence.is_some() {
+        if var.failure.is_some() || evidence.is_some() {
             return;
         }
         let collection = match *kind {
@@ -813,7 +817,7 @@ impl<'a, 'b> Inference<'a, 'b> {
         let VariableKind::List { evidence, .. } = &mut var.kind else {
             unreachable!("an open list has an element");
         };
-        if evidence.is_some() || var.failed {
+        if evidence.is_some() || var.failure.is_some() {
             return;
         }
         *evidence = Some(Evidence {
@@ -847,7 +851,7 @@ impl<'a, 'b> Inference<'a, 'b> {
 
     /// A failed operand cannot supply a type to the anonymous literal beside it.
     /// Keep a reported literal open: the diagnostic can still read its parts.
-    pub(super) fn abandon_anonymous_list(&mut self, pending: Pending) {
+    pub(super) fn abandon_anonymous_list(&mut self, pending: Pending, cause: Failure) {
         let mut work = vec![pending];
         let mut seen = HashSet::new();
         while let Some(input) = work.pop() {
@@ -863,7 +867,7 @@ impl<'a, 'b> Inference<'a, 'b> {
                 && !self.variables[list.index].reported
             {
                 work.extend(self.nested(list));
-                self.variables[list.index].failed = true;
+                self.variables[list.index].failure = Some(cause);
                 self.release(list);
             } else if let Some(shape) = self.shape(input) {
                 work.extend(shape.parts().iter().filter_map(|part| match part {
@@ -920,7 +924,10 @@ impl<'a, 'b> Inference<'a, 'b> {
         );
         let var = &mut self.variables[pending.index];
         if let VariableKind::Operation(result) = &mut var.kind {
-            var.failed = matches!(answer, Err(Stop::Failed(_)));
+            var.failure = match answer {
+                Err(Stop::Failed(cause)) => Some(cause),
+                _ => None,
+            };
             *result = Some(answer);
             self.release(pending);
         }
@@ -931,7 +938,7 @@ impl<'a, 'b> Inference<'a, 'b> {
         pending: Pending,
         evidence: Node<'_>,
         ty: Option<ValueType>,
-        failed: bool,
+        failure: Option<Failure>,
         source: &Arc<Source>,
         checked: &mut Checked,
     ) {
@@ -944,7 +951,7 @@ impl<'a, 'b> Inference<'a, 'b> {
             .zip(nested.and_then(|nested| self.partial_type(nested)))
             .is_some_and(|(ty, shape)| !self.types.parts_can_match(*ty, shape));
         let var = &mut self.variables[pending.index];
-        if var.failed {
+        if var.failure.is_some() {
             return;
         }
         let VariableKind::List {
@@ -956,8 +963,8 @@ impl<'a, 'b> Inference<'a, 'b> {
         else {
             return;
         };
-        if failed {
-            var.failed = true;
+        if let Some(cause) = failure {
+            var.failure = Some(cause);
             self.release(pending);
             return;
         }
@@ -973,8 +980,8 @@ impl<'a, 'b> Inference<'a, 'b> {
                 .zip(nested.as_ref().map(|(_, place)| place.clone()))
         };
         if let Some((expected, place)) = conflict {
-            var.failed = true;
-            checked.diagnostics.push(
+            var.failure = Some(crate::states::report_error(
+                checked,
                 Diagnostic::error(
                     "M2008",
                     format!(
@@ -985,7 +992,7 @@ impl<'a, 'b> Inference<'a, 'b> {
                 )
                 .at(Span::new(source, evidence.range()))
                 .with_related("Element type inferred here", Span::new(source, place)),
-            );
+            ));
             self.release(pending);
         } else {
             self.give_element(pending, ty, evidence.range());
@@ -998,7 +1005,7 @@ impl<'a, 'b> Inference<'a, 'b> {
         let mut later = vec![None; self.variables.len()];
         let mut work = VecDeque::new();
         for (index, var) in self.variables.iter().enumerate() {
-            if index != var.parent || var.failed {
+            if index != var.parent || var.failure.is_some() {
                 continue;
             }
             let list = Pending {
@@ -1049,7 +1056,7 @@ impl<'a, 'b> Inference<'a, 'b> {
         let mut messages = Vec::new();
         for (index, var) in self.variables.iter().enumerate() {
             if index == var.parent
-                && !var.failed
+                && var.failure.is_none()
                 && !var.reported
                 && later[index].is_none()
                 && parents[index].is_empty()
@@ -1065,7 +1072,7 @@ impl<'a, 'b> Inference<'a, 'b> {
                 {
                     leaf = next;
                 }
-                if self.variables[leaf].failed || self.variables[leaf].reported {
+                if self.variables[leaf].failure.is_some() || self.variables[leaf].reported {
                     continue;
                 }
                 let VariableKind::List { name, .. } = self.variables[leaf].kind else {
@@ -1082,7 +1089,7 @@ impl<'a, 'b> Inference<'a, 'b> {
                     );
                 }
             }
-            if !var.failed
+            if var.failure.is_none()
                 && !var.reported
                 && let VariableKind::Collection {
                     kind,
@@ -1130,7 +1137,7 @@ impl<'a, 'b> Inference<'a, 'b> {
 
 impl Variable<'_> {
     fn known(&self, pending: Pending) -> Option<&ValueType> {
-        if self.failed {
+        if self.failure.is_some() {
             return None;
         }
         match &self.kind {

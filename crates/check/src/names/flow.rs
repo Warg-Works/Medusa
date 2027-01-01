@@ -373,7 +373,10 @@ impl<'a> Body<'a, '_> {
                     if let Some(value) = value
                         && let TypeState::Open(input) = self.type_state(value)
                     {
-                        self.inference.abandon_anonymous_list(input);
+                        let cause = self
+                            .failure(node)
+                            .unwrap_or(crate::states::Failure::Declaration);
+                        self.inference.abandon_anonymous_list(input, cause);
                     }
                     return;
                 }

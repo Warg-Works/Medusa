@@ -28,12 +28,12 @@ pub(super) enum Failure {
     Waiting(usize),
     Syntax,
     Declaration,
-    Unclassified,
     Unreported,
 }
 
-impl Stop {
-    pub(super) const UNCLASSIFIED_FAILURE: Self = Self::Failed(Failure::Unclassified);
+pub(super) fn report_error(checked: &mut crate::Checked, error: report::Diagnostic) -> Failure {
+    checked.diagnostics.push(error);
+    Failure::Message
 }
 
 pub(super) type CheckResult = Result<ValueType, Stop>;
@@ -51,8 +51,6 @@ pub(super) enum TypeState {
 }
 
 impl TypeState {
-    pub(super) const UNCLASSIFIED_FAILURE: Self = Self::Failed(Failure::Unclassified);
-
     pub(super) fn answer(self) -> CheckResult {
         match self {
             Self::Known(ty) => Ok(ty),
@@ -82,8 +80,8 @@ impl TypeState {
             Self::Open(pending) => {
                 if let Some(stop) = inference.stopped(*pending) {
                     Self::checked(Err(stop))
-                } else if inference.failed(*pending) {
-                    Self::UNCLASSIFIED_FAILURE
+                } else if let Some(cause) = inference.failure(*pending) {
+                    Self::Failed(cause)
                 } else {
                     inference
                         .known(*pending)
@@ -108,8 +106,6 @@ impl TypeState {
 #[derive(Default)]
 pub(super) struct Gaps {
     ranges: Vec<Range<u32>>,
-    // Older checks do not yet distinguish the root failure from its dependents.
-    unexplained: Option<Range<u32>>,
 }
 
 impl Gaps {
@@ -120,23 +116,12 @@ impl Gaps {
     fn add(&mut self, state: TypeState, range: &Range<u32>, recovering: bool) {
         match state {
             TypeState::Missing if !recovering => self.ranges.push(range.clone()),
-            TypeState::Failed(Failure::Unclassified)
-                if self
-                    .unexplained
-                    .as_ref()
-                    .is_none_or(|first| (range.start, range.end) < (first.start, first.end)) =>
-            {
-                self.unexplained = Some(range.clone());
-            }
             TypeState::Failed(Failure::Unreported) => self.ranges.push(range.clone()),
             _ => {}
         }
     }
 
-    pub(super) fn places(mut self, no_source_errors: bool) -> Vec<Range<u32>> {
-        if no_source_errors && let Some(range) = self.unexplained.take() {
-            self.unreported(range);
-        }
+    pub(super) fn places(mut self) -> Vec<Range<u32>> {
         self.ranges
             .sort_unstable_by_key(|range| (range.start, range.end));
         self.ranges.dedup();

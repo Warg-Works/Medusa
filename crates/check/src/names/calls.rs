@@ -8,7 +8,7 @@ use super::{
     signatures::{Parameter, Passing, Signature},
     words,
 };
-use crate::states::{Stop, TypeState};
+use crate::states::{Failure, Stop, TypeState};
 use crate::{
     has_syntax_error,
     types::{TypeNames, ValueType, builtin_name},
@@ -232,6 +232,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             _ => format!("Unknown argument {}", label.text()),
                         };
                         self.argument_error(
+                            arguments,
                             label.range(),
                             message,
                             parameter.and_then(Formal::origin),
@@ -244,6 +245,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 match parameters.get(positional) {
                     Some(parameter) if parameter.passing() == Passing::NamedOnly => {
                         self.argument_error(
+                            arguments,
                             value.range(),
                             format!("Parameter {} must be supplied by name", parameter.name()),
                             parameter.origin(),
@@ -260,6 +262,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     }
                     None => {
                         self.argument_error(
+                            arguments,
                             value.range(),
                             format!("Too many positional arguments for {name}"),
                             None,
@@ -278,6 +281,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 && parameters[index].passing() != Passing::Variadic
             {
                 self.argument_error(
+                    arguments,
                     place,
                     format!(
                         "Argument {} is supplied more than once",
@@ -303,17 +307,14 @@ impl<'a, 'b> Body<'a, 'b> {
                     && parameter.passing() != Passing::Variadic
                 {
                     self.argument_error(
+                        arguments,
                         callee.clone(),
                         format!("Missing required argument {}", parameter.name()),
                         parameter.origin(),
                         None,
                     );
-                    malformed = true;
                 }
             }
-        }
-        if malformed {
-            self.mark_failed(arguments);
         }
         matches
     }
@@ -344,7 +345,11 @@ impl<'a, 'b> Body<'a, 'b> {
         arguments: Node<'a>,
         parameters: &[BuiltinParameter],
     ) -> bool {
-        if has_syntax_error(arguments, self.syntax_errors) || self.has_failure(arguments) {
+        if has_syntax_error(arguments, self.syntax_errors) {
+            self.mark_failed(arguments, Failure::Syntax);
+            return false;
+        }
+        if self.has_failure(arguments) {
             return false;
         }
         let parameters: Vec<_> = parameters.iter().copied().map(Formal::Builtin).collect();
@@ -413,11 +418,10 @@ impl<'a, 'b> Body<'a, 'b> {
                     body.check_input(matched, builtin.then_some(arguments))
                         .map(|()| ValueType::UNIT)
                 }));
-            } else if self
-                .check_input(matched, builtin.then_some(arguments))
-                .is_err()
+            } else if let Err(Stop::Failed(cause)) =
+                self.check_input(matched, builtin.then_some(arguments))
             {
-                self.mark_failed(arguments);
+                self.mark_failed(arguments, cause);
             }
         }
         checks
@@ -482,8 +486,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 ),
                 Input::Positional(ty, origin) => (None, ArgumentExpected::Type(ty), *origin),
             };
-            self.argument_type_error(value, name, expected, &actual, related);
-            return Err(Stop::UNCLASSIFIED_FAILURE);
+            let cause = self.argument_type_error(value, name, expected, &actual, related);
+            return Err(Stop::Failed(cause));
         }
         Ok(())
     }
@@ -495,7 +499,7 @@ impl<'a, 'b> Body<'a, 'b> {
         expected: ArgumentExpected<'_>,
         actual: &ValueType,
         related: Option<Token<'_>>,
-    ) {
+    ) -> Failure {
         let displayed;
         let (expected, scalar) = match expected {
             ArgumentExpected::Source(text) => (text, text),
@@ -515,7 +519,8 @@ impl<'a, 'b> Body<'a, 'b> {
             (label, related.range())
         });
         let (expected, scalar) = (expected.to_owned(), scalar.to_owned());
-        self.type_message(
+        let cause = self.failure_message(
+            value.range(),
             [self.message_type(value, *actual)],
             move |body, [actual]| {
                 let mut error = Diagnostic::error(
@@ -532,7 +537,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 body.report_with_default(error, Some(value), &actual, &expected, &scalar);
             },
         );
-        self.mark_failed(value);
+        self.mark_failed(value, cause);
+        cause
     }
 
     pub(super) fn postfix_arguments(
@@ -605,6 +611,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 .filter(|_| node.kind() == NodeKind::Argument)
             {
                 self.argument_error(
+                    arguments,
                     label.range(),
                     format!("Callable type has no argument named {}", label.text()),
                     origin,
@@ -622,6 +629,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 });
             } else {
                 self.argument_error(
+                    arguments,
                     node.range(),
                     "Too many arguments for this callable type".into(),
                     origin,
@@ -632,21 +640,19 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         if !malformed && remaining.next().is_some() {
             self.argument_error(
+                arguments,
                 place,
                 "Missing required arguments for this callable type".into(),
                 origin,
                 None,
             );
-            malformed = true;
-        }
-        if malformed {
-            self.mark_failed(arguments);
         }
         Some(matches)
     }
 
     fn argument_error(
         &mut self,
+        arguments: Node<'a>,
         primary: Range<u32>,
         message: String,
         declaration: Option<Token<'_>>,
@@ -660,7 +666,7 @@ impl<'a, 'b> Body<'a, 'b> {
         if let Some(earlier) = earlier {
             error = error.with_related("First supplied here", Span::new(self.source, earlier));
         }
-        self.checked.diagnostics.push(error);
+        self.reject(arguments, error);
     }
 }
 

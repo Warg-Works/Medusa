@@ -1,7 +1,7 @@
 //! Track compile-time scalar values and skip reporting failures on excluded paths.
 
 use super::{Body, comparison::Comparison, flow::BlockId, nodes, tokens};
-use crate::states::{CheckResult, Stop, TypeState};
+use crate::states::{CheckResult, Failure, Stop, TypeState};
 use crate::{
     scalar::{Integer, Known},
     types::{ValueType, builtin_name, integer_layout as integer_type},
@@ -412,11 +412,11 @@ impl<'a> Body<'a, '_> {
         match value {
             Ok(value) => Ok(value),
             Err(message) if reachable => {
-                self.checked.diagnostics.push(
+                let cause = self.report_error(
                     Diagnostic::error("M2012", message)
                         .at(Span::new(self.source, operator.range())),
                 );
-                Err(Stop::UNCLASSIFIED_FAILURE)
+                Err(Stop::Failed(cause))
             }
             Err(_) => Ok(None),
         }
@@ -460,8 +460,12 @@ impl<'a> Body<'a, '_> {
             match op {
                 "+" | "-" => {
                     if !super::arithmetic::numeric(&ty) {
-                        self.unary_type_error(operator, "a numeric operand", inner, ty);
-                        return Err(Stop::UNCLASSIFIED_FAILURE);
+                        return Err(Stop::Failed(self.unary_type_error(
+                            operator,
+                            "a numeric operand",
+                            inner,
+                            ty,
+                        )));
                     }
                     if operator.text() == "+" {
                         self.remember_value(node, known);
@@ -478,8 +482,9 @@ impl<'a> Body<'a, '_> {
                 }
                 "not" => {
                     if ty != ValueType::BOOL && !self.has_failure(inner) {
-                        self.unary_type_error(operator, "bool", inner, ty);
-                        return Err(Stop::UNCLASSIFIED_FAILURE);
+                        return Err(Stop::Failed(
+                            self.unary_type_error(operator, "bool", inner, ty),
+                        ));
                     }
                     known
                         .and_then(Known::boolean)
@@ -487,8 +492,12 @@ impl<'a> Body<'a, '_> {
                 }
                 "~" => {
                     let Some((signed, width)) = integer_type(&ty) else {
-                        self.unary_type_error(operator, "an integer operand", inner, ty);
-                        return Err(Stop::UNCLASSIFIED_FAILURE);
+                        return Err(Stop::Failed(self.unary_type_error(
+                            operator,
+                            "an integer operand",
+                            inner,
+                            ty,
+                        )));
                     };
                     match known {
                         Some(Known::Integer(value)) => Some(Known::Integer(Integer::from_bits(
@@ -524,8 +533,7 @@ impl<'a> Body<'a, '_> {
                     }
                     _ if !self.has_failure(child) => {
                         self.report_list_operands([child]);
-                        self.unary_type_error(last, "bool", child, ty);
-                        return Err(Stop::UNCLASSIFIED_FAILURE);
+                        return Err(Stop::Failed(self.unary_type_error(last, "bool", child, ty)));
                     }
                     _ => {}
                 }
@@ -551,20 +559,24 @@ impl<'a> Body<'a, '_> {
         expected: &'static str,
         value: Node<'_>,
         ty: ValueType,
-    ) {
-        self.type_message([self.message_type(value, ty)], move |body, [ty]| {
-            body.checked.diagnostics.push(
-                Diagnostic::error(
-                    "M2014",
-                    format!(
-                        "{} requires {expected}, found {}",
-                        operator.text(),
-                        body.types.display(&ty)
-                    ),
-                )
-                .at(Span::new(body.source, operator.range())),
-            );
-        });
+    ) -> Failure {
+        self.failure_message(
+            operator.range(),
+            [self.message_type(value, ty)],
+            move |body, [ty]| {
+                body.checked.diagnostics.push(
+                    Diagnostic::error(
+                        "M2014",
+                        format!(
+                            "{} requires {expected}, found {}",
+                            operator.text(),
+                            body.types.display(&ty)
+                        ),
+                    )
+                    .at(Span::new(body.source, operator.range())),
+                );
+            },
+        )
     }
 }
 

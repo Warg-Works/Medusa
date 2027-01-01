@@ -10,7 +10,7 @@ use super::{
     rules::Rule,
     tokens,
 };
-use crate::states::{CheckResult, Stop, TypeState};
+use crate::states::{CheckResult, Failure, Stop, TypeState};
 use crate::{
     has_syntax_error,
     inference::{Pending, Shape},
@@ -213,14 +213,14 @@ impl<'a> Body<'a, '_> {
         }
         if self.type_view(receiver).wrapper.is_some() {
             self.report_list_operands(index_values(brackets));
-            self.index_error(
+            let cause = self.index_error(
                 place,
                 format!(
                     "Cannot index a value of type {}",
                     self.types.display(receiver)
                 ),
             );
-            self.mark_failed(chain);
+            self.mark_failed(chain, cause);
             return None;
         }
         match self.index_result(receiver, brackets) {
@@ -240,10 +240,10 @@ impl<'a> Body<'a, '_> {
             }
             Err(error) => {
                 let place = error.place.unwrap_or(place);
-                match error.message {
+                let cause = match error.message {
                     IndexMessage::Plain(message) => self.index_error(place, message),
                     IndexMessage::WrongIndex(key, actual) => {
-                        self.type_message([actual], move |body, [actual]| {
+                        self.failure_message(place.clone(), [actual], move |body, [actual]| {
                             let expected = key.map_or_else(
                                 || "an integer index".to_owned(),
                                 |key| format!("a key of type {}", body.types.display(&key)),
@@ -255,10 +255,10 @@ impl<'a> Body<'a, '_> {
                                     body.types.display(&actual)
                                 ),
                             );
-                        });
+                        })
                     }
-                }
-                self.mark_failed(chain);
+                };
+                self.mark_failed(chain, cause);
                 None
             }
         }
@@ -402,14 +402,18 @@ impl<'a> Body<'a, '_> {
             }
             Rule::Refused if self.not_iterable(&ty) || self.type_view(&ty).wrapper.is_some() => {
                 self.report_list_operands([iterable]);
-                self.type_message([self.message_type(iterable, ty)], move |body, [ty]| {
-                    body.index_error(
-                        iterable.range(),
-                        format!("Cannot iterate a value of type {}", body.types.display(&ty)),
-                    );
-                });
-                self.mark_failed(iterable);
-                Err(Stop::UNCLASSIFIED_FAILURE)
+                let cause = self.failure_message(
+                    iterable.range(),
+                    [self.message_type(iterable, ty)],
+                    move |body, [ty]| {
+                        body.index_error(
+                            iterable.range(),
+                            format!("Cannot iterate a value of type {}", body.types.display(&ty)),
+                        );
+                    },
+                );
+                self.mark_failed(iterable, cause);
+                Err(Stop::Failed(cause))
             }
             _ => {
                 state.answer()?;
@@ -440,7 +444,9 @@ impl<'a> Body<'a, '_> {
             || matches!(*ty, ValueType::BOOL | ValueType::CHAR | ValueType::UNIT)
             || super::calls::callable_result(self.types, ty).is_some()
             || self.records.has_type(ty)
-            || self.types.with_name(ty, |name| self.types.is_nominal(name)) == Some(true)
+            || self.types.with_name(ty, |name| {
+                name == "StatsError" || self.types.is_nominal(name)
+            }) == Some(true)
             || self.types.has_head(ty, "result")
             || self.is_tuple(ty)
     }
@@ -485,7 +491,7 @@ impl<'a> Body<'a, '_> {
         for part in nodes(range) {
             let step = part.kind() == NodeKind::Step;
             let Some(value) = (if step { nodes(part).next() } else { Some(part) }) else {
-                return Err(Stop::UNCLASSIFIED_FAILURE);
+                return Err(Stop::Missing);
             };
             if let TypeState::Open(input) = self.type_state(value)
                 && self.open_list_shape(value).is_none()
@@ -494,16 +500,16 @@ impl<'a> Body<'a, '_> {
                 continue;
             }
             if !self.range_integer(value, step) {
-                return Err(Stop::UNCLASSIFIED_FAILURE);
+                return Err(self.failure(value).map_or(Stop::Missing, Stop::Failed));
             }
             if step
                 && matches!(self.known_value(value), Some(Known::Integer(n)) if n.magnitude == 0)
             {
-                self.index_error(
+                let cause = self.index_error(
                     value.range(),
                     "The step of a range must not be 0".to_owned(),
                 );
-                return Err(Stop::UNCLASSIFIED_FAILURE);
+                return Err(Stop::Failed(cause));
             }
         }
         waiting.map_or(Ok(()), |input| Err(Stop::Open(input)))
@@ -511,15 +517,11 @@ impl<'a> Body<'a, '_> {
 
     fn range_counter(&mut self, range: Node<'a>) -> CheckResult {
         let mut bounds = nodes(range).filter(|part| part.kind() != NodeKind::Step);
-        let (lower, upper) = bounds
-            .next()
-            .zip(bounds.next())
-            .ok_or(Stop::UNCLASSIFIED_FAILURE)?;
-        let (TypeState::Known(a), TypeState::Known(b)) =
-            (self.type_state(lower), self.type_state(upper))
-        else {
-            return Err(Stop::UNCLASSIFIED_FAILURE);
-        };
+        let (lower, upper) = bounds.next().zip(bounds.next()).ok_or(Stop::Missing)?;
+        let (a, b) = (
+            self.type_state(lower).answer()?,
+            self.type_state(upper).answer()?,
+        );
         let counter = match (
             self.literals.untyped(lower).is_some(),
             self.literals.untyped(upper).is_some(),
@@ -529,13 +531,21 @@ impl<'a> Body<'a, '_> {
             (true, true) => (self.literal_context(lower, None)
                 && self.literal_context(upper, None))
             .then_some(a),
-            (false, false) => common_type(&a, &b).or_else(|| {
-                let operator = tokens(range).find(|token| matches!(token.text(), "to" | "to+"))?;
-                self.promotion_error("Adding", operator, Some(lower), upper, &a, &b);
-                None
-            }),
+            (false, false) => {
+                if let Some(ty) = common_type(&a, &b) {
+                    return Ok(ty);
+                }
+                let operator = tokens(range)
+                    .find(|token| matches!(token.text(), "to" | "to+"))
+                    .ok_or(Stop::Missing)?;
+                let cause = self.promotion_error("Adding", operator, Some(lower), upper, &a, &b);
+                return Err(Stop::Failed(cause));
+            }
         };
-        counter.ok_or(Stop::UNCLASSIFIED_FAILURE)
+        counter.ok_or_else(|| {
+            self.failed_operand([lower, upper].into_iter())
+                .map_or(Stop::Missing, Stop::Failed)
+        })
     }
 
     fn range_integer(&mut self, value: Node<'a>, step: bool) -> bool {
@@ -565,10 +575,8 @@ impl<'a> Body<'a, '_> {
         false
     }
 
-    pub(super) fn index_error(&mut self, place: Range<u32>, message: String) {
-        self.checked
-            .diagnostics
-            .push(Diagnostic::error("M2018", message).at(Span::new(self.source, place)));
+    pub(super) fn index_error(&mut self, place: Range<u32>, message: String) -> Failure {
+        self.report_error(Diagnostic::error("M2018", message).at(Span::new(self.source, place)))
     }
 }
 

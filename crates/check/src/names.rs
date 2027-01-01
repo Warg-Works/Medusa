@@ -283,14 +283,9 @@ pub(super) fn check(
             }
         }
     }
-    let no_source_errors = syntax_errors.is_empty()
-        && !checked
-            .diagnostics
-            .iter()
-            .any(|error| error.severity == report::Severity::Error);
     checked
         .diagnostics
-        .extend(gaps.places(no_source_errors).into_iter().map(|range| {
+        .extend(gaps.places().into_iter().map(|range| {
             Diagnostic::error(crate::CHECKER_GAP, "Medusa could not check this value")
                 .at(Span::new(source, range))
                 .with_cause("This is a fault in Medusa, not in your program.")
@@ -672,11 +667,11 @@ impl<'a, 'b> Body<'a, 'b> {
                                 },
                             );
                         } else if !has_syntax_error(node, self.syntax_errors) {
-                            self.checked.diagnostics.push(
+                            self.reject(
+                                node,
                                 Diagnostic::error("M2002", format!("Unknown name {name}"))
                                     .at(Span::new(self.source, node.range())),
                             );
-                            self.mark_failed(node);
                         }
                         self.states.expect(node);
                         let binding = self.origins.get(&node.id()).map(|name| name.range().start);
@@ -1078,15 +1073,17 @@ impl<'a, 'b> Body<'a, 'b> {
                                 .last()
                                 .is_some_and(|parent| parent.node.kind() == Brackets)
                         {
-                            if !has_syntax_error(frame.node, self.syntax_errors)
-                                && !nodes(frame.node).any(|value| self.has_failure(value))
-                            {
+                            let cause = if has_syntax_error(frame.node, self.syntax_errors) {
+                                Failure::Syntax
+                            } else if let Some(cause) = self.failed_operand(nodes(frame.node)) {
+                                cause
+                            } else {
                                 self.index_error(
                                     frame.node.range(),
                                     "An index cannot begin with write".to_owned(),
-                                );
-                            }
-                            self.mark_failed(frame.node);
+                                )
+                            };
+                            self.mark_failed(frame.node, cause);
                         } else if kind == Range {
                             let state = self.finish_range(frame.node, iterated);
                             self.states.set(frame.node, state);
@@ -1437,10 +1434,32 @@ impl<'a, 'b> Body<'a, 'b> {
         })
     }
 
-    fn mark_failed(&mut self, node: Node<'_>) {
-        if !self.has_failure(node) {
-            self.states.set(node, TypeState::UNCLASSIFIED_FAILURE);
+    fn failure(&self, node: Node<'_>) -> Option<Failure> {
+        match self.type_state(node) {
+            TypeState::Failed(cause) => Some(cause),
+            _ if has_syntax_error(node, self.syntax_errors) => Some(Failure::Syntax),
+            _ => None,
         }
+    }
+
+    fn mark_failed(&mut self, node: Node<'_>, cause: Failure) {
+        if !self.has_failure(node) {
+            self.states.set(node, TypeState::Failed(cause));
+        }
+    }
+
+    fn report_error(&mut self, error: Diagnostic) -> Failure {
+        crate::states::report_error(self.checked, error)
+    }
+
+    fn reject(&mut self, node: Node<'_>, error: Diagnostic) {
+        let cause = self.report_error(error);
+        self.mark_failed(node, cause);
+    }
+
+    fn carry_failure(&mut self, node: Node<'_>, from: Node<'_>) {
+        let cause = self.failure(from).unwrap_or(Failure::Unreported);
+        self.mark_failed(node, cause);
     }
 
     fn place_answer(&mut self, node: Node<'_>, answer: CheckResult) -> Option<ValueType> {
@@ -1501,7 +1520,7 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         self.reject_non_value(head, kind);
         if form.id() != head.id() {
-            self.mark_failed(form);
+            self.carry_failure(form, head);
         }
         true
     }
@@ -1522,8 +1541,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 error = error.with_help(format!("Call it to make one, such as {name}(...)."));
             }
         }
-        self.checked.diagnostics.push(error);
-        self.mark_failed(node);
+        self.reject(node, error);
     }
 
     fn type_union_head(&self, node: Node<'a>) -> Option<Node<'a>> {
@@ -1611,7 +1629,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 let position = TypePosition::argument(direct.then_some(name), i, item);
                 self.check_type_position(item, position);
                 if self.has_failure(item) {
-                    self.mark_failed(group);
+                    self.carry_failure(group, item);
                 }
             }
         }
@@ -1623,7 +1641,7 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     fn check_type_position(&mut self, annotation: Node<'a>, position: TypePosition) {
-        let mut failed = false;
+        let mut failed = None;
         self.states.set(annotation, TypeState::NoValue);
         for (node, position) in type_positions(annotation, position) {
             if has_syntax_error(node, self.syntax_errors) {
@@ -1636,7 +1654,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     && !self.headers.contains_key(name)))
                 && self.report_later_type(node, position == TypePosition::Placement)
             {
-                failed = true;
+                failed = self.failure(node);
                 continue;
             }
             let local = self.local(name);
@@ -1674,12 +1692,12 @@ impl<'a, 'b> Body<'a, 'b> {
             } else {
                 None
             };
-            self.checked.diagnostics.extend(diagnostic);
-            self.mark_failed(node);
-            failed = true;
+            let cause = diagnostic.map_or(Failure::Declaration, |error| self.report_error(error));
+            self.mark_failed(node, cause);
+            failed = Some(cause);
         }
-        if failed {
-            self.mark_failed(annotation);
+        if let Some(cause) = failed {
+            self.mark_failed(annotation, cause);
         }
     }
 
@@ -1687,10 +1705,12 @@ impl<'a, 'b> Body<'a, 'b> {
         let Some(diagnostic) = crate::availability::later_type(self.source, node, placement) else {
             return false;
         };
-        if !has_syntax_error(node, self.syntax_errors) {
-            self.checked.diagnostics.push(diagnostic);
-        }
-        self.mark_failed(node);
+        let cause = if has_syntax_error(node, self.syntax_errors) {
+            Failure::Syntax
+        } else {
+            self.report_error(diagnostic)
+        };
+        self.mark_failed(node, cause);
         true
     }
 
@@ -2014,7 +2034,7 @@ impl<'a, 'b> Body<'a, 'b> {
             && self.open_list_shape(*test).is_some()
             && !self.require_bool(*test)
         {
-            self.mark_failed(node);
+            self.carry_failure(node, *test);
             return None;
         }
         if let Some(expected) = expected
@@ -2193,7 +2213,7 @@ impl<'a, 'b> Body<'a, 'b> {
         if value_name(name.text()) != ValueName::Invalid {
             return true;
         }
-        self.checked.diagnostics.push(
+        let cause = self.report_error(
             Diagnostic::error("M2005", format!("Invalid binding name {}", name.text()))
                 .at(Span::new(self.source, name.range())),
         );
@@ -2202,7 +2222,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 origin: Some(name),
                 type_origin: None,
                 kind: BindingKind::Fixed,
-                state: TypeState::UNCLASSIFIED_FAILURE,
+                state: TypeState::Failed(cause),
                 known: None,
                 callable: None,
             });
@@ -2235,7 +2255,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     known: self.known_value(rhs),
                     callable: None,
                     converted: false,
-                    failed: false,
+                    failure: None,
                     never: false,
                     empty_list: false,
                     site: Some(rhs.range()),
@@ -2249,7 +2269,7 @@ impl<'a, 'b> Body<'a, 'b> {
             _ => None,
         });
         let value = multiple::Part::Direct(rhs).value(self, expected.as_ref());
-        if self.local(name.text()).is_none() && !value.failed {
+        if self.local(name.text()).is_none() && value.failure.is_none() {
             self.remember_binding_default(name, rhs);
         }
         self.assign_value(name, kind, value);
@@ -2275,13 +2295,14 @@ impl<'a, 'b> Body<'a, 'b> {
             known,
             callable,
             pending,
-            failed,
+            failure,
             never,
             converted,
             empty_list,
             site,
             later,
         } = value;
+        let failed = failure.is_some();
         if let Some(scope) = scope {
             let binding = &self.scopes[scope][spelling];
             let previous = binding.state.clone();
@@ -2490,8 +2511,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 .last_mut()
                 .and_then(|scope| scope.get_mut(spelling))
             {
-                if failed {
-                    binding.state = TypeState::UNCLASSIFIED_FAILURE;
+                if let Some(cause) = failure {
+                    binding.state = TypeState::Failed(cause);
                 } else if never {
                     binding.state = TypeState::Never;
                 } else if let Some(pending) = pending {
@@ -2589,8 +2610,8 @@ impl<'a, 'b> Body<'a, 'b> {
             return;
         };
         self.element_evidence(pending, evidence);
-        if self.inference.failed(pending) {
-            self.mark_failed(node);
+        if let Some(cause) = self.inference.failure(pending) {
+            self.mark_failed(node, cause);
         }
     }
 
@@ -2599,7 +2620,7 @@ impl<'a, 'b> Body<'a, 'b> {
             self.inference.list_may_need(receiver, module);
             return;
         }
-        let failed = self.has_failure(value);
+        let failure = self.failure(value);
         let input = match self.type_state(value) {
             TypeState::Open(pending) => Some(pending),
             _ => None,
@@ -2607,7 +2628,10 @@ impl<'a, 'b> Body<'a, 'b> {
         let empty = value.kind() == NodeKind::List
             && nodes(value).next().is_none()
             && !matches!(self.type_state(value), TypeState::Known(_));
-        if !failed && (empty || input.is_some()) && self.inference.nest(receiver, input, value) {
+        if failure.is_none()
+            && (empty || input.is_some())
+            && self.inference.nest(receiver, input, value)
+        {
             if empty && let Some(element) = self.inference.element(receiver) {
                 self.remember_pending(value, element);
             }
@@ -2620,7 +2644,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 TypeState::Known(ty) => Some(ty),
                 _ => None,
             };
-            self.constrain_element(receiver, value, ty, failed);
+            self.constrain_element(receiver, value, ty, failure);
         }
     }
 
@@ -2629,9 +2653,11 @@ impl<'a, 'b> Body<'a, 'b> {
         receiver: Pending,
         value: Node<'a>,
         ty: Option<ValueType>,
-        failed: bool,
+        failure: Option<Failure>,
     ) {
-        if !failed && let Some(ty) = &ty {
+        if failure.is_none()
+            && let Some(ty) = &ty
+        {
             if let Some(shape) = self.inference.stored_element(receiver) {
                 self.apply_open_context(shape, ty, value.range());
             }
@@ -2647,7 +2673,7 @@ impl<'a, 'b> Body<'a, 'b> {
             }
         }
         self.inference
-            .constrain(receiver, value, ty, failed, self.source, self.checked);
+            .constrain(receiver, value, ty, failure, self.source, self.checked);
     }
 
     fn hint_list_input(&mut self, value: Node<'_>, module: &'static str) {

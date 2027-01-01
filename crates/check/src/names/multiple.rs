@@ -7,7 +7,7 @@ use super::{
 use crate::{
     inference::Pending,
     scalar::Known,
-    states::{Stop, TypeState},
+    states::{Failure, Stop, TypeState},
     types::{TypeNames, ValueType},
 };
 use report::{Diagnostic, Span};
@@ -28,7 +28,7 @@ pub(super) struct Value {
     pub(super) known: Option<Known>,
     pub(super) callable: Option<CallableValue>,
     pub(super) converted: bool,
-    pub(super) failed: bool,
+    pub(super) failure: Option<Failure>,
     pub(super) never: bool,
     pub(super) empty_list: bool,
     pub(super) site: Option<Range<u32>>,
@@ -42,9 +42,9 @@ impl<'a> Part<'a> {
             Self::Direct(node) | Self::Item(node) => {
                 body.literal_context(node, expected);
                 let conversion = direct.then(|| body.conversions.get(&node.id())).flatten();
-                let failed = body.has_failure(node);
+                let failure = body.failure(node);
                 let converted = conversion.is_some();
-                let ty = if failed {
+                let ty = if failure.is_some() {
                     conversion.copied()
                 } else {
                     body.type_with_contract(node, expected).ok()
@@ -58,7 +58,7 @@ impl<'a> Part<'a> {
                     known: body.known_value(node),
                     callable: body.callable_origins.at(node),
                     converted,
-                    failed,
+                    failure,
                     never: body.never(node),
                     empty_list: node.kind() == NodeKind::List && nodes(node).next().is_none(),
                     site: Some(node.range()),
@@ -70,12 +70,12 @@ impl<'a> Part<'a> {
             }
             Self::Projected(state) => {
                 let never = matches!(state, TypeState::Never);
-                let (ty, pending, failed, later) = match state.resolve(&body.inference) {
-                    TypeState::Known(ty) => (Some(ty), None, false, None),
-                    TypeState::Open(input) => (None, Some(input), false, None),
-                    TypeState::Failed(_) => (None, None, true, None),
-                    TypeState::Later(module) => (None, None, false, Some(module)),
-                    _ => (None, None, false, None),
+                let (ty, pending, failure, later) = match state.resolve(&body.inference) {
+                    TypeState::Known(ty) => (Some(ty), None, None, None),
+                    TypeState::Open(input) => (None, Some(input), None, None),
+                    TypeState::Failed(cause) => (None, None, Some(cause), None),
+                    TypeState::Later(module) => (None, None, None, Some(module)),
+                    _ => (None, None, None, None),
                 };
                 Value {
                     ty,
@@ -83,7 +83,7 @@ impl<'a> Part<'a> {
                     known: None,
                     callable: None,
                     converted: false,
-                    failed,
+                    failure,
                     never,
                     empty_list: false,
                     site: None,
@@ -221,7 +221,7 @@ impl<'a> Multiple<'a> {
                 }
                 body.assign_value(name, kind, value);
             }
-        } else if !value.failed
+        } else if value.failure.is_none()
             && let Some(input) = value.pending
         {
             let mut inputs = body.open_inputs([target]);
@@ -236,7 +236,7 @@ impl<'a> Multiple<'a> {
                 let actual = body.fit_type(target, actual, &expected, false);
                 body.write_place(target, Some(actual));
             });
-        } else if !value.failed {
+        } else if value.failure.is_none() {
             body.write_place(target, value.ty);
         }
     }
@@ -250,19 +250,19 @@ impl<'a> Multiple<'a> {
         } else {
             let count = self.targets.len().min(self.values.len());
             let extra = self.targets.get(count).or_else(|| self.values.get(count));
-            if let Some(extra) = extra {
+            let cause = extra.map(|extra| {
                 body.unpack_error(
                     extra.range(),
                     "Different numbers of assignment targets and values",
-                );
-            }
+                )
+            });
             let parts = self
                 .values
                 .iter()
                 .copied()
                 .map(Part::Direct)
-                .chain(std::iter::repeat_with(|| {
-                    Part::Projected(TypeState::UNCLASSIFIED_FAILURE)
+                .chain(cause.into_iter().flat_map(|cause| {
+                    std::iter::repeat_with(move || Part::Projected(TypeState::Failed(cause)))
                 }))
                 .take(self.targets.len())
                 .collect::<Vec<_>>();
@@ -324,20 +324,22 @@ fn unpack<'a>(
     let (state, place) = match part {
         Part::Direct(node) | Part::Item(node) if node.kind() == NodeKind::Tuple => {
             let mut values: Vec<_> = nodes(node).collect();
-            if values.len() != count {
+            let cause = if values.len() != count {
                 body.report_list_operands(values.iter().copied());
                 let extra = values
                     .get(count)
                     .or_else(|| targets.get(values.len()))
                     .map_or(place, |value| value.range());
-                body.unpack_error(extra, "The number of tuple items must match its targets");
-            }
+                Some(body.unpack_error(extra, "The number of tuple items must match its targets"))
+            } else {
+                None
+            };
             values.truncate(count);
             return values
                 .into_iter()
                 .map(Part::Item)
-                .chain(std::iter::repeat_with(|| {
-                    Part::Projected(TypeState::UNCLASSIFIED_FAILURE)
+                .chain(cause.into_iter().flat_map(|cause| {
+                    std::iter::repeat_with(move || Part::Projected(TypeState::Failed(cause)))
                 }))
                 .take(count)
                 .collect();
@@ -388,10 +390,8 @@ fn place_type(body: &Body<'_, '_>, target: Node<'_>) -> Option<ValueType> {
 }
 
 impl<'a> Body<'a, '_> {
-    pub(super) fn unpack_error(&mut self, place: Range<u32>, message: &str) {
-        self.checked
-            .diagnostics
-            .push(Diagnostic::error("M2034", message).at(Span::new(self.source, place)));
+    pub(super) fn unpack_error(&mut self, place: Range<u32>, message: &str) -> Failure {
+        self.report_error(Diagnostic::error("M2034", message).at(Span::new(self.source, place)))
     }
 
     fn destructure_rule(&self, ty: &ValueType) -> Rule {
@@ -424,8 +424,9 @@ impl<'a> Body<'a, '_> {
                         return parts.clone();
                     }
                     self.inference.report_type_error(input);
-                    self.unpack_error(place, "The number of tuple items must match its targets");
-                    return vec![TypeState::UNCLASSIFIED_FAILURE; count];
+                    let cause = self
+                        .unpack_error(place, "The number of tuple items must match its targets");
+                    return vec![TypeState::Failed(cause); count];
                 }
                 if let Some(ty) = self.inference.partial_type(input)
                     && self.destructure_rule(&ty) == Rule::Refused
@@ -463,14 +464,16 @@ impl<'a> Body<'a, '_> {
         }
         if let Some(types) = self.destructure_tuple(ty) {
             if types.len() != count {
-                self.unpack_error(place, "The number of tuple items must match its targets");
-                return Err(Stop::UNCLASSIFIED_FAILURE);
+                return Err(Stop::Failed(self.unpack_error(
+                    place,
+                    "The number of tuple items must match its targets",
+                )));
             }
             Ok(types)
         } else if let Some(element) = destructurable_sequence(self.types, ty) {
             Ok(vec![element; count])
         } else {
-            self.type_message([message_type], move |body, [ty]| {
+            let cause = self.failure_message(place.clone(), [message_type], move |body, [ty]| {
                 body.unpack_error(
                     place,
                     &format!(
@@ -479,7 +482,7 @@ impl<'a> Body<'a, '_> {
                     ),
                 );
             });
-            Err(Stop::UNCLASSIFIED_FAILURE)
+            Err(Stop::Failed(cause))
         }
     }
 }

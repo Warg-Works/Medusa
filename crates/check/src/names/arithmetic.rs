@@ -1,7 +1,7 @@
 //! Select a lossless common scalar type without widening either source binding.
 
 use super::{Body, bits::integer_bits, flow::BlockId, nodes, rules::Rule, tokens, words};
-use crate::states::TypeState;
+use crate::states::{Failure, TypeState};
 use crate::{
     inference::Pending,
     scalar::{Integer, Known},
@@ -57,7 +57,8 @@ impl<'a> Body<'a, '_> {
                 let Some(common) =
                     common_type(&a_ty, &b_ty).filter(|ty| integer_type(ty).is_some())
                 else {
-                    self.checked.diagnostics.push(
+                    self.reject(
+                        node,
                         Diagnostic::error(
                             "M2011",
                             format!(
@@ -68,7 +69,6 @@ impl<'a> Body<'a, '_> {
                         )
                         .at(Span::new(self.source, name_token.range())),
                     );
-                    self.mark_failed(node);
                     return None;
                 };
                 common
@@ -197,8 +197,8 @@ impl<'a> Body<'a, '_> {
             return false;
         };
         self.report_list_operands([left, right]);
-        self.value_operator_type_error(operator, expected, (left, a), (right, b));
-        self.mark_failed(expression);
+        let cause = self.value_operator_type_error(operator, expected, (left, a), (right, b));
+        self.mark_failed(expression, cause);
         true
     }
 
@@ -348,10 +348,10 @@ impl<'a> Body<'a, '_> {
                     reachable,
                 ) {
                     Ok(result) => known = result,
-                    Err(_) => {
+                    Err(stop) => {
                         known = None;
                         value_failed = true;
-                        self.mark_failed(node);
+                        self.states.set(node, TypeState::checked(Err(stop)));
                     }
                 }
             }
@@ -384,8 +384,8 @@ impl<'a> Body<'a, '_> {
                 }
                 self.literals.hold(right);
             } else {
-                self.operator_type_error(operator, expected, a, b);
-                self.mark_failed(expression);
+                let cause = self.operator_type_error(operator, expected, a, b);
+                self.mark_failed(expression, cause);
             }
             return None;
         }
@@ -397,8 +397,8 @@ impl<'a> Body<'a, '_> {
             return Some(*a);
         }
         common_type(&arithmetic_input(a), &arithmetic_input(b)).or_else(|| {
-            self.promotion_error(action, operator, left, right, a, b);
-            self.mark_failed(expression);
+            let cause = self.promotion_error(action, operator, left, right, a, b);
+            self.mark_failed(expression, cause);
             None
         })
     }
@@ -448,7 +448,7 @@ impl<'a> Body<'a, '_> {
         right: Node<'a>,
         a: &ValueType,
         b: &ValueType,
-    ) {
+    ) -> Failure {
         let (a, b) = (self.types.display(a), self.types.display(b));
         let mut error = Diagnostic::error(
             "M2011",
@@ -467,7 +467,7 @@ impl<'a> Body<'a, '_> {
                 error = error.with_related(label, Span::new(self.source, origin.range()));
             }
         }
-        self.checked.diagnostics.push(error);
+        self.report_error(error)
     }
 }
 

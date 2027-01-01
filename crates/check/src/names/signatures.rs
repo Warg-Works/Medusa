@@ -277,8 +277,7 @@ impl<'a> Body<'a, '_> {
             },
         );
         if !pure {
-            self.mark_failed(value);
-            self.default_error(
+            let cause = self.default_error(
                 name,
                 annotation,
                 value,
@@ -287,6 +286,7 @@ impl<'a> Body<'a, '_> {
                     name.text()
                 ),
             );
+            self.mark_failed(value, cause);
             return;
         }
         if let Some(expected) = self.types.annotation(annotation)
@@ -527,14 +527,14 @@ impl<'a> Body<'a, '_> {
         annotation: Node<'_>,
         value: Node<'_>,
         message: String,
-    ) {
-        self.checked.diagnostics.push(
+    ) -> crate::states::Failure {
+        self.report_error(
             Diagnostic::error("M2023", message)
                 .at(Span::new(self.source, value.range()))
                 .with_related(
                     format!("Parameter {}: {}", name.text(), annotation.text()),
                     Span::new(self.source, name.range()),
                 ),
-        );
+        )
     }
 }

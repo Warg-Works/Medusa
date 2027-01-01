@@ -6,7 +6,7 @@ use super::{
     flow::BlockId,
     nodes, tokens,
 };
-use crate::states::{CheckResult, Stop, TypeState};
+use crate::states::{CheckResult, Failure, Stop, TypeState};
 use crate::{inference::Inference, types::ValueType};
 use report::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -246,7 +246,7 @@ impl<'a> Body<'a, '_> {
     pub(super) fn finish_join(&mut self) -> Option<BlockId> {
         let join = self.joins.pop().expect("active type join");
         let node = join.node;
-        let mut rejected = HashSet::new();
+        let mut rejected = HashMap::new();
         let mut changed_callables = HashSet::new();
         if let Some(edges) = join.loop_edges {
             changed_callables = edges.changed_callables;
@@ -254,13 +254,13 @@ impl<'a> Body<'a, '_> {
             disagreements.sort_unstable_by_key(|((scope, name), _)| (*scope, *name));
             for ((scope, name), (site, state)) in disagreements {
                 let entry = &self.scopes[scope][name].clone();
-                self.join_error(node, name, entry, &state, back_edge(site));
-                rejected.insert((scope, name));
+                let cause = self.join_error(node, name, entry, &state, back_edge(site));
+                rejected.insert((scope, name), cause);
             }
             let mut waiting: Vec<_> = edges.waiting.into_iter().collect();
             waiting.sort_unstable_by_key(|(slot, _)| *slot);
             for (slot, edges) in waiting {
-                if rejected.contains(&slot) {
+                if rejected.contains_key(&slot) {
                     continue;
                 }
                 let name = slot.1;
@@ -268,14 +268,14 @@ impl<'a> Body<'a, '_> {
                     .iter()
                     .find(|edge| types_disagree(&self.inference, &edge.header, &edge.incoming))
                 {
-                    self.join_error(
+                    let cause = self.join_error(
                         node,
                         name,
                         &edge.header,
                         &edge.incoming,
                         back_edge(edge.site),
                     );
-                    rejected.insert(slot);
+                    rejected.insert(slot, cause);
                     continue;
                 }
                 let inputs: Vec<_> = edges
@@ -310,12 +310,12 @@ impl<'a> Body<'a, '_> {
         for (scope, name) in changed_callables {
             self.clear_callable(scope, name);
         }
-        for (scope, name) in rejected {
+        for ((scope, name), cause) in rejected {
             self.before_change(scope, name);
             self.scopes[scope]
                 .get_mut(name)
                 .expect("loop entry binding")
-                .state = TypeState::UNCLASSIFIED_FAILURE;
+                .state = TypeState::Failed(cause);
         }
         self.graph.after(join.target)
     }
@@ -396,7 +396,7 @@ impl<'a> Body<'a, '_> {
         let (place, ty) = first.ok_or(Stop::Never)?;
         if let Some((other, other_ty)) = conflict {
             let (ty, other_ty) = (self.types.display(&ty), self.types.display(&other_ty));
-            self.checked.diagnostics.push(
+            let cause = self.report_error(
                 Diagnostic::error(
                     "M2031",
                     format!("Loop breaks have different result types: {ty} and {other_ty}"),
@@ -408,7 +408,7 @@ impl<'a> Body<'a, '_> {
                     Span::new(self.source, other),
                 ),
             );
-            Err(Stop::UNCLASSIFIED_FAILURE)
+            Err(Stop::Failed(cause))
         } else {
             Ok(ty)
         }
@@ -419,7 +419,7 @@ impl<'a> Body<'a, '_> {
         node: Node<'a>,
         exits: HashMap<Slot<'a>, Agreement<'a>>,
         count: usize,
-        rejected: &HashSet<Slot<'a>>,
+        rejected: &HashMap<Slot<'a>, Failure>,
     ) {
         let mut agreement: Vec<_> = exits.into_iter().collect();
         agreement.sort_unstable_by_key(|((_, name), result)| {
@@ -429,7 +429,7 @@ impl<'a> Body<'a, '_> {
             )
         });
         for ((scope, name), mut result) in agreement {
-            if rejected.contains(&(scope, name)) {
+            if rejected.contains_key(&(scope, name)) {
                 continue;
             }
             if result.paths < count {
@@ -440,8 +440,8 @@ impl<'a> Body<'a, '_> {
                 );
             }
             if let Some(other) = result.conflict {
-                self.join_error(node, name, &result.first, &other, "exit");
-                result.first.state = TypeState::UNCLASSIFIED_FAILURE;
+                let cause = self.join_error(node, name, &result.first, &other, "exit");
+                result.first.state = TypeState::Failed(cause);
             } else if !result.waiting.is_empty() {
                 let inputs: Vec<_> = std::iter::once(&result.first)
                     .chain(&result.waiting)
@@ -482,8 +482,8 @@ impl<'a> Body<'a, '_> {
             .iter()
             .find(|other| types_disagree(&self.inference, first, other))
         {
-            self.join_error(node, name, first, other, "exit");
-            return Err(Stop::UNCLASSIFIED_FAILURE);
+            let cause = self.join_error(node, name, first, other, "exit");
+            return Err(Stop::Failed(cause));
         }
         Ok(ty)
     }
@@ -495,7 +495,7 @@ impl<'a> Body<'a, '_> {
         a: &Binding<'a>,
         b: &Binding<'a>,
         edge: &str,
-    ) {
+    ) -> Failure {
         let message = match node.kind() {
             NodeKind::If => format!("{name} has different types after this if"),
             NodeKind::Match => format!("{name} has different types after this match"),
@@ -528,7 +528,7 @@ impl<'a> Body<'a, '_> {
                 Span::new(self.source, place),
             );
         }
-        self.checked.diagnostics.push(error);
+        self.report_error(error)
     }
 }
 

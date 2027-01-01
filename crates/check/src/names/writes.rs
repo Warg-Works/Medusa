@@ -10,7 +10,7 @@ use super::{
 use crate::{
     inference::Pending,
     scalar::Known,
-    states::{Site, Stop, TypeState},
+    states::{Failure, Site, Stop, TypeState},
     types::ValueType,
 };
 use report::{Diagnostic, Span};
@@ -159,12 +159,11 @@ impl<'a> Body<'a, '_> {
                 operator,
                 reachable,
             );
-            if computed.is_ok() {
-                body.write_place(target, Some(result));
-            } else {
-                body.mark_failed(node);
-                return Err(Stop::UNCLASSIFIED_FAILURE);
+            if let Err(stop) = computed {
+                body.states.set(node, TypeState::checked(Err(stop)));
+                return Err(stop);
             }
+            body.write_place(target, Some(result));
             Err(Stop::NoValue)
         });
         if let TypeState::Later(module) = applied {
@@ -358,7 +357,7 @@ impl<'a> Body<'a, '_> {
         }: ConstantPlace<'a>,
         reassign: bool,
         update: Option<ConstantUpdate<'a>>,
-    ) {
+    ) -> Failure {
         if let Some(pending) = pending {
             self.inference.report_type_error(pending);
         }
@@ -375,7 +374,7 @@ impl<'a> Body<'a, '_> {
         if reassign && let Some(help) = update.and_then(|update| update.advice(name)) {
             error = error.with_help(help);
         }
-        self.checked.diagnostics.push(error);
+        self.report_error(error)
     }
 }
 

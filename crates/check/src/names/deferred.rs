@@ -77,21 +77,30 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
         types: [MessageType; N],
         diagnostic: impl FnOnce(&Self, [ValueType; N]) -> Diagnostic + 'b,
     ) {
+        let cause = self.failure_message(node.range(), types, move |body, types| {
+            body.checked.diagnostics.push(diagnostic(body, types));
+        });
+        self.states.set(node, TypeState::Failed(cause));
+    }
+
+    /// Return the cause of a refusal whose wording may need later type evidence.
+    pub(super) fn failure_message<const N: usize>(
+        &mut self,
+        place: std::ops::Range<u32>,
+        types: [MessageType; N],
+        emit: impl FnOnce(&mut Self, [ValueType; N]) + 'b,
+    ) -> Failure {
         if types.iter().all(|ty| ty.input.is_none()) {
-            self.checked
-                .diagnostics
-                .push(diagnostic(self, types.map(|ty| ty.fallback)));
-            self.states.set(node, TypeState::Failed(Failure::Message));
-            return;
+            emit(self, types.map(|ty| ty.fallback));
+            return Failure::Message;
         }
         let id = self.pending_errors.len();
-        self.pending_errors.push(Some(node.range()));
-        self.states
-            .set(node, TypeState::Failed(Failure::Waiting(id)));
+        self.pending_errors.push(Some(place));
         self.type_message(types, move |body, types| {
-            body.checked.diagnostics.push(diagnostic(body, types));
+            emit(body, types);
             body.pending_errors[id] = None;
         });
+        Failure::Waiting(id)
     }
 
     pub(super) fn finish_type_messages(&mut self) {
@@ -293,18 +302,17 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                         continue;
                     }
                     let ty = self.inference.known(argument);
-                    let failed = self.inference.failed(argument);
+                    let failed = self.inference.failure(argument);
                     self.constrain_element(receiver, site, ty, failed);
                 }
                 Ready::Operation { input, output } => {
                     let Some(work) = self.deferred.get_mut(&output) else {
                         continue;
                     };
-                    let stop = self.inference.stopped(input).or_else(|| {
-                        self.inference
-                            .failed(input)
-                            .then_some(Stop::UNCLASSIFIED_FAILURE)
-                    });
+                    let stop = self
+                        .inference
+                        .stopped(input)
+                        .or_else(|| self.inference.failure(input).map(Stop::Failed));
                     if let Some(stop) = stop.filter(|_| !work.observe_stops) {
                         let work = self.deferred.remove(&output).expect("stopped check");
                         for part in work.projections {

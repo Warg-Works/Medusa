@@ -49,19 +49,23 @@ impl<'a> Body<'a, '_> {
             self.hold_peer_literals([right], "M6");
             return Err(Stop::Later("M6"));
         }
-        self.type_message([self.message_type(left, ty)], move |body, [ty]| {
-            body.checked.diagnostics.push(
-                Diagnostic::error(
-                    "M2014",
-                    format!(
-                        "?? requires an optional value, found {}",
-                        body.types.display(&ty)
-                    ),
-                )
-                .at(Span::new(body.source, operator.range())),
-            );
-        });
-        Err(Stop::UNCLASSIFIED_FAILURE)
+        let cause = self.failure_message(
+            node.range(),
+            [self.message_type(left, ty)],
+            move |body, [ty]| {
+                body.checked.diagnostics.push(
+                    Diagnostic::error(
+                        "M2014",
+                        format!(
+                            "?? requires an optional value, found {}",
+                            body.types.display(&ty)
+                        ),
+                    )
+                    .at(Span::new(body.source, operator.range())),
+                );
+            },
+        );
+        Err(Stop::Failed(cause))
     }
 
     pub(super) fn check_condition(&mut self, condition: Node<'a>) {
@@ -139,17 +143,21 @@ impl<'a> Body<'a, '_> {
                 self.leave_to(condition, module);
                 return false;
             }
-            self.type_message([self.message_type(condition, ty)], move |body, [ty]| {
-                body.checked.diagnostics.push(
-                    Diagnostic::error(
-                        "M2032",
-                        format!("Condition requires bool, found {}", body.types.display(&ty)),
-                    )
-                    .at(Span::new(body.source, condition.range())),
-                );
-            });
+            let cause = self.failure_message(
+                condition.range(),
+                [self.message_type(condition, ty)],
+                move |body, [ty]| {
+                    body.checked.diagnostics.push(
+                        Diagnostic::error(
+                            "M2032",
+                            format!("Condition requires bool, found {}", body.types.display(&ty)),
+                        )
+                        .at(Span::new(body.source, condition.range())),
+                    );
+                },
+            );
             self.report_list_operands([condition]);
-            self.mark_failed(condition);
+            self.mark_failed(condition, cause);
             return false;
         }
         true

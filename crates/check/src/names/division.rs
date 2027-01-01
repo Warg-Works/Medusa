@@ -3,7 +3,7 @@
 use super::{Body, arithmetic::common_type, nodes, tokens};
 use crate::{
     scalar::{Integer, Known},
-    states::Stop,
+    states::{Failure, Stop, TypeState},
     types::{ValueType, builtin_name, integer_layout as integer_type},
 };
 use report::{Diagnostic, Span};
@@ -16,13 +16,14 @@ impl<'a> Body<'a, '_> {
         expected: &'static str,
         a: (Node<'a>, ValueType),
         b: (Node<'a>, ValueType),
-    ) {
-        self.type_message(
+    ) -> Failure {
+        self.failure_message(
+            operator.range(),
             [self.message_type(a.0, a.1), self.message_type(b.0, b.1)],
             move |body, [a, b]| {
                 body.operator_type_error(operator, expected, &a, &b);
             },
-        );
+        )
     }
 
     pub(super) fn operator_type_error(
@@ -31,8 +32,8 @@ impl<'a> Body<'a, '_> {
         expected: &str,
         a: &ValueType,
         b: &ValueType,
-    ) {
-        self.checked.diagnostics.push(
+    ) -> Failure {
+        self.report_error(
             Diagnostic::error(
                 "M2014",
                 format!(
@@ -43,7 +44,7 @@ impl<'a> Body<'a, '_> {
                 ),
             )
             .at(Span::new(self.source, operator.range())),
-        );
+        )
     }
 
     pub(super) fn named_division(&mut self, node: Node<'a>, reachable: bool) -> Option<ValueType> {
@@ -67,12 +68,13 @@ impl<'a> Body<'a, '_> {
         }
         let (a_ty, b_ty) = self.numeric_call_types(a, b)?;
         if integer_type(&a_ty).is_none() || integer_type(&b_ty).is_none() {
-            self.operator_type_error(operator, "integer operands", &a_ty, &b_ty);
-            self.mark_failed(node);
+            let cause = self.operator_type_error(operator, "integer operands", &a_ty, &b_ty);
+            self.mark_failed(node, cause);
             return None;
         }
         let Some(ty) = common_type(&a_ty, &b_ty) else {
-            self.checked.diagnostics.push(
+            self.reject(
+                node,
                 Diagnostic::error(
                     "M2011",
                     format!(
@@ -83,7 +85,6 @@ impl<'a> Body<'a, '_> {
                 )
                 .at(Span::new(self.source, operator.range())),
             );
-            self.mark_failed(node);
             return None;
         };
         let known = self.integer_division(
@@ -93,9 +94,12 @@ impl<'a> Body<'a, '_> {
             operator,
             reachable,
         );
-        let Ok(known) = known else {
-            self.mark_failed(node);
-            return None;
+        let known = match known {
+            Ok(known) => known,
+            Err(stop) => {
+                self.states.set(node, TypeState::checked(Err(stop)));
+                return None;
+            }
         };
         if parts.next().is_none() {
             self.remember_value(node, known);
@@ -118,14 +122,14 @@ impl<'a> Body<'a, '_> {
             && b.magnitude == 0
         {
             if reachable {
-                self.checked.diagnostics.push(
+                let cause = self.report_error(
                     Diagnostic::error(
                         "M2015",
                         format!("{} cannot use a divisor of 0", operator.text()),
                     )
                     .at(Span::new(self.source, operator.range())),
                 );
-                return Err(Stop::UNCLASSIFIED_FAILURE);
+                return Err(Stop::Failed(cause));
             }
             return Ok(None);
         }
@@ -149,7 +153,7 @@ impl<'a> Body<'a, '_> {
         let max = Integer::max(signed, width);
         if result > max {
             if reachable {
-                self.checked.diagnostics.push(
+                let cause = self.report_error(
                     Diagnostic::error(
                         "M2012",
                         format!(
@@ -160,7 +164,7 @@ impl<'a> Body<'a, '_> {
                     )
                     .at(Span::new(self.source, operator.range())),
                 );
-                return Err(Stop::UNCLASSIFIED_FAILURE);
+                return Err(Stop::Failed(cause));
             }
             Ok(None)
         } else {

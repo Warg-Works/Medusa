@@ -144,6 +144,9 @@ impl<'a> Body<'a, '_> {
     /// An invalid operation does not require types for the anonymous literals it consumes.
     pub(super) fn abandon_failed_literal_inputs(&mut self, node: Node<'a>) {
         use NodeKind::*;
+        let Some(cause) = self.failure(node) else {
+            return;
+        };
         let mut work: Vec<_> = match node.kind() {
             Dict => dictionary_operands(node).collect(),
             Match => super::conditions::match_values(node).collect(),
@@ -162,7 +165,7 @@ impl<'a> Body<'a, '_> {
         };
         while let Some(value) = work.pop() {
             if let TypeState::Open(input) = self.type_state(value) {
-                self.inference.abandon_anonymous_list(input);
+                self.inference.abandon_anonymous_list(input, cause);
             } else if matches!(value.kind(), Arguments | Argument | Brackets) {
                 work.extend(nodes(value));
             }

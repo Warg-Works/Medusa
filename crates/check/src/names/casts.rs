@@ -143,22 +143,26 @@ impl<'a> Body<'a, '_> {
         let Some(rule) = rule else {
             let via_base = distinct_source && self.types.is_distinct(&to);
             let place = site.callee.range();
-            self.type_message([self.message_type(argument, from)], move |body, [from]| {
-                let mut error = Diagnostic::error(
-                    "M2013",
-                    format!(
-                        "Cannot convert {} directly to {target}",
-                        body.types.display(&from)
-                    ),
-                );
-                if via_base {
-                    error = error.with_help("Convert through the base type first.");
-                }
-                body.checked
-                    .diagnostics
-                    .push(error.at(Span::new(body.source, place)));
-            });
-            return Err(Stop::UNCLASSIFIED_FAILURE);
+            let cause = self.failure_message(
+                place.clone(),
+                [self.message_type(argument, from)],
+                move |body, [from]| {
+                    let mut error = Diagnostic::error(
+                        "M2013",
+                        format!(
+                            "Cannot convert {} directly to {target}",
+                            body.types.display(&from)
+                        ),
+                    );
+                    if via_base {
+                        error = error.with_help("Convert through the base type first.");
+                    }
+                    body.checked
+                        .diagnostics
+                        .push(error.at(Span::new(body.source, place)));
+                },
+            );
+            return Err(Stop::Failed(cause));
         };
         if self.types.refinement_base(&to).is_some() {
             return Err(Stop::Later("M6"));
@@ -237,10 +241,10 @@ impl<'a> Body<'a, '_> {
     }
 
     fn cast_error(&mut self, callee: Node<'_>, message: String) -> CheckResult {
-        self.checked
-            .diagnostics
-            .push(Diagnostic::error("M2013", message).at(Span::new(self.source, callee.range())));
-        Err(Stop::UNCLASSIFIED_FAILURE)
+        let cause = self.report_error(
+            Diagnostic::error("M2013", message).at(Span::new(self.source, callee.range())),
+        );
+        Err(Stop::Failed(cause))
     }
 }
 
