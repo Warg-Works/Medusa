@@ -3,6 +3,7 @@
 use super::context::{Direct, Expected};
 use super::{Body, nodes, tokens, words};
 use crate::numbers::{Number, integer_type};
+use crate::scalar::Known;
 use crate::states::{Site as StateSite, TypeState};
 use crate::types::ValueType;
 use report::{Diagnostic, Span};
@@ -15,17 +16,32 @@ struct Site<'a> {
     token: Token<'a>,
     whole: Range<u32>,
     negative: bool,
+    last_minus: Option<(Token<'a>, bool)>,
+    wrappers: Vec<Node<'a>>,
     selected: bool,
     defaulted: bool,
     held: bool,
 }
 
-impl Site<'_> {
+impl<'a> Site<'a> {
     fn number(&self) -> Number<'_> {
         Number {
             text: self.token.text(),
             negative: self.negative,
         }
+    }
+
+    fn negation_overflow(&self, ty: &str) -> Option<(Token<'a>, bool, String)> {
+        let (minus, reachable) = self.last_minus?;
+        if self.negative || integer_type(ty).is_none() {
+            return None;
+        }
+        let negative = Number {
+            negative: true,
+            ..self.number()
+        };
+        let message = Known::number(negative, ty)?.negate(ty).err()?;
+        Some((minus, reachable, message))
     }
 }
 
@@ -33,9 +49,16 @@ impl Site<'_> {
 #[derive(Default)]
 pub(super) struct Literals<'a> {
     sites: BTreeMap<u32, Site<'a>>,
-    origins: HashMap<usize, u32>,
+    origins: HashMap<usize, SignedUse>,
     list_defaults: HashMap<usize, Node<'a>>,
     binding_defaults: HashMap<u32, DefaultSource<'a>>,
+}
+
+/// Each wrapper shares the source number but keeps its own sign.
+#[derive(Clone, Copy)]
+struct SignedUse {
+    start: u32,
+    negative: bool,
 }
 
 /// Where a type was chosen without a written type or a typed peer.
@@ -50,28 +73,35 @@ impl Literals<'_> {
     pub(super) fn site(&self, node: Node<'_>) -> Option<StateSite> {
         self.origins
             .get(&node.id())
-            .copied()
-            .map(StateSite::Literal)
+            .map(|site| StateSite::Literal(site.start))
     }
 
     pub(super) fn number(&self, node: Node<'_>) -> Option<Number<'_>> {
-        self.number_site(node).map(Site::number)
+        let &SignedUse { start, negative } = self.origins.get(&node.id())?;
+        Some(Number {
+            negative,
+            ..self.sites.get(&start)?.number()
+        })
     }
 
     pub(super) fn untyped(&self, node: Node<'_>) -> Option<Number<'_>> {
         let site = self.number_site(node)?;
-        (!site.selected).then(|| site.number())
+        if site.selected {
+            None
+        } else {
+            self.number(node)
+        }
     }
 
     fn number_site(&self, node: Node<'_>) -> Option<&Site<'_>> {
-        self.sites.get(self.origins.get(&node.id())?)
+        self.sites.get(&self.origins.get(&node.id())?.start)
     }
 
     pub(super) fn for_conversion(&mut self, argument: Node<'_>) {
         if let Some(site) = self
             .origins
             .get(&argument.id())
-            .and_then(|start| self.sites.get_mut(start))
+            .and_then(|site| self.sites.get_mut(&site.start))
         {
             site.selected = true;
         }
@@ -81,7 +111,7 @@ impl Literals<'_> {
         if let Some(site) = self
             .origins
             .get(&operand.id())
-            .and_then(|start| self.sites.get_mut(start))
+            .and_then(|site| self.sites.get_mut(&site.start))
         {
             site.held = true;
         }
@@ -97,7 +127,7 @@ impl<'a> Body<'a, '_> {
         for peer in peers {
             if self.literals.untyped(peer).is_some() {
                 self.literals.hold(peer);
-                if let Some(&start) = self.literals.origins.get(&peer.id()) {
+                if let Some(&SignedUse { start, .. }) = self.literals.origins.get(&peer.id()) {
                     self.states.set_site(
                         StateSite::Literal(start),
                         self.literals.sites[&start].token.range(),
@@ -119,12 +149,20 @@ impl<'a> Body<'a, '_> {
                         token,
                         whole: token.range(),
                         negative: false,
+                        last_minus: None,
+                        wrappers: Vec::new(),
                         selected: false,
                         defaulted: false,
                         held: false,
                     };
                     let default = site.number().default_type();
-                    self.literals.origins.insert(node.id(), start);
+                    self.literals.origins.insert(
+                        node.id(),
+                        SignedUse {
+                            start,
+                            negative: false,
+                        },
+                    );
                     self.literals.sites.insert(start, site);
                     let site = StateSite::Literal(start);
                     self.states
@@ -140,26 +178,37 @@ impl<'a> Body<'a, '_> {
         )
     }
 
-    pub(super) fn wrapped_literal(&mut self, node: Node<'_>, inner: Node<'_>) {
-        let Some(&start) = self.literals.origins.get(&inner.id()) else {
+    pub(super) fn wrapped_literal(&mut self, node: Node<'a>, inner: Node<'_>) {
+        let Some(&SignedUse {
+            start,
+            mut negative,
+        }) = self.literals.origins.get(&inner.id())
+        else {
             return;
         };
+        let site = self
+            .literals
+            .sites
+            .get_mut(&start)
+            .expect("registered literal");
         if node.kind() == NodeKind::Prefix {
-            let Some(sign) = tokens(node).next().map(Token::text) else {
+            let Some(sign) = tokens(node).next() else {
                 return;
             };
-            let site = self
-                .literals
-                .sites
-                .get_mut(&start)
-                .expect("registered literal");
-            if site.whole.start != start || !matches!(sign, "+" | "-") {
+            if !matches!(sign.text(), "+" | "-") {
                 return;
             }
             site.whole = node.range();
-            site.negative = sign == "-";
+            if sign.text() == "-" {
+                negative = !negative;
+                site.last_minus = Some((sign, self.graph.reachable(self.block)));
+            }
         }
-        self.literals.origins.insert(node.id(), start);
+        site.negative = negative;
+        site.wrappers.push(node);
+        self.literals
+            .origins
+            .insert(node.id(), SignedUse { start, negative });
     }
 
     pub(super) fn literal_context(&mut self, node: Node<'_>, expected: Option<&str>) -> bool {
@@ -351,7 +400,7 @@ impl<'a> Body<'a, '_> {
         expected: Option<&str>,
         append: Option<Option<&Range<u32>>>,
     ) -> bool {
-        let Some(&start) = self.literals.origins.get(&node.id()) else {
+        let Some(&SignedUse { start, .. }) = self.literals.origins.get(&node.id()) else {
             return true;
         };
         if matches!(self.type_state(node), TypeState::Later(_)) {
@@ -377,7 +426,7 @@ impl<'a> Body<'a, '_> {
                     .into_iter()
                     .find(|member| number.fits(member) == Some(true))
             });
-        let (ty, fits) = match &member {
+        let (ty, mut fits) = match &member {
             Some(Some(member)) => (member.as_ref(), true),
             Some(None) => (ty, false),
             None => match number.fits(ty) {
@@ -385,16 +434,30 @@ impl<'a> Body<'a, '_> {
                 None => return true,
             },
         };
+        let overflow = (!fits).then(|| site.negation_overflow(ty)).flatten();
+        if matches!(overflow, Some((_, false, _))) {
+            fits = true;
+        }
         site.selected = true;
         site.defaulted = defaulted && fits;
         let token_range = site.token.range();
         if fits {
             let ty = ValueType::from(ty);
+            for &wrapper in &site.wrappers {
+                if !matches!(
+                    self.states.at(wrapper),
+                    TypeState::Failed | TypeState::Later(_) | TypeState::Never
+                ) {
+                    self.states.set(wrapper, TypeState::Known(ty.clone()));
+                }
+            }
             self.states.set(node, TypeState::Known(ty.clone()));
             self.states
                 .set_site(StateSite::Literal(start), token_range, TypeState::Known(ty));
         } else {
-            let diagnostic = if let Some(origin) = append {
+            let diagnostic = if let Some((operator, _, message)) = overflow {
+                Diagnostic::error("M2012", message).at(Span::new(self.source, operator.range()))
+            } else if let Some(origin) = append {
                 let mut error = Diagnostic::error(
                     "M2008",
                     format!("Element has type {default}, expected {ty}"),
@@ -426,9 +489,13 @@ impl<'a> Body<'a, '_> {
             let number = site.number();
             let ty = number.default_type();
             if number.fits(ty) == Some(false) {
-                self.checked
-                    .diagnostics
-                    .push(literal_error(self.source, site, ty));
+                let diagnostic = match site.negation_overflow(ty) {
+                    Some((_, false, _)) => continue,
+                    Some((operator, true, message)) => Diagnostic::error("M2012", message)
+                        .at(Span::new(self.source, operator.range())),
+                    None => literal_error(self.source, site, ty),
+                };
+                self.checked.diagnostics.push(diagnostic);
                 self.states.set_site(
                     StateSite::Literal(start),
                     site.token.range(),
