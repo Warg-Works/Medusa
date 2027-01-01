@@ -149,7 +149,7 @@ meaning = "An integer exponent is negative."
 example = "Integer exponent -1 must not be negative"
 
 [M2018]
-meaning = "A value cannot be indexed or iterated, or an index or slice bound is invalid."
+meaning = "A value cannot be indexed or iterated, or an index, range or slice is invalid."
 example = "Cannot iterate a value of type i64"
 
 [M2021]

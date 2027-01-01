@@ -2,18 +2,19 @@
 
 use super::{
     Body,
-    arithmetic::numeric,
+    arithmetic::{common_type, numeric},
     calls::top_level,
     collections::{generated_item, tuple_items},
     members::sequence_element,
     nodes,
     rules::Rule,
+    tokens,
 };
 use crate::states::TypeState;
 use crate::{
     has_syntax_error,
     inference::{Pending, Shape},
-    numbers::integer_type,
+    numbers::{float_max, integer_type},
     scalar::Known,
     types::ValueType,
 };
@@ -27,13 +28,17 @@ pub(super) fn index_values(brackets: Node<'_>) -> impl Iterator<Item = Node<'_>>
         let bounds = (index.kind() == NodeKind::Range).then_some(index);
         simple
             .into_iter()
-            .chain(bounds.into_iter().flat_map(nodes).filter_map(|bound| {
-                if bound.kind() == NodeKind::Step {
-                    nodes(bound).next()
-                } else {
-                    Some(bound)
-                }
-            }))
+            .chain(bounds.into_iter().flat_map(range_values))
+    })
+}
+
+pub(super) fn range_values(range: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    nodes(range).filter_map(|part| {
+        if part.kind() == NodeKind::Step {
+            nodes(part).next()
+        } else {
+            Some(part)
+        }
     })
 }
 
@@ -94,7 +99,7 @@ impl<'a> Body<'a, '_> {
         chain: Node<'a>,
         receiver: &str,
         place: Range<u32>,
-        brackets: Node<'_>,
+        brackets: Node<'a>,
         guard: bool,
     ) -> Option<ValueType> {
         if let Rule::Later(module) = self.operator_rule("[]", receiver, Some(""), |base, _| {
@@ -111,6 +116,11 @@ impl<'a> Body<'a, '_> {
         }
         match self.index_result(receiver, brackets) {
             Ok(ty) => {
+                if ty.is_none()
+                    && let TypeState::Later(module) = self.first_later(nodes(brackets))
+                {
+                    self.leave_to(chain, module);
+                }
                 if guard
                     && !self.is_tuple(receiver)
                     && let Some(ty) = &ty
@@ -127,9 +137,9 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn index_result(
-        &self,
+        &mut self,
         receiver: &str,
-        brackets: Node<'_>,
+        brackets: Node<'a>,
     ) -> Result<Option<ValueType>, IndexError> {
         if self.has_failure(brackets) || has_syntax_error(brackets, self.syntax_errors) {
             return Ok(None);
@@ -210,18 +220,9 @@ impl<'a> Body<'a, '_> {
         }
         let element = sequence.expect("sequence, tuple or dictionary");
         if index.kind() == NodeKind::Range {
-            for bound in nodes(index) {
-                let value = if bound.kind() == NodeKind::Step {
-                    let Some(value) = nodes(bound).next() else {
-                        return Ok(None);
-                    };
-                    value
-                } else {
-                    bound
-                };
-                self.integer_index(value)?;
-            }
-            Ok(Some(sequence_index_type(element, index)))
+            Ok(self
+                .check_range_inputs(index)
+                .then(|| sequence_index_type(element, index)))
         } else {
             self.integer_index(index)?;
             Ok(Some(sequence_index_type(element, index)))
@@ -247,7 +248,10 @@ impl<'a> Body<'a, '_> {
             return Err(());
         }
         if iterable.kind() == NodeKind::Range {
-            return Ok(Some("i64".into()));
+            return Ok(self
+                .check_range_inputs(iterable)
+                .then(|| self.range_counter(iterable))
+                .flatten());
         }
         let TypeState::Known(ty) = self.type_state(iterable) else {
             return Ok(None);
@@ -292,6 +296,96 @@ impl<'a> Body<'a, '_> {
             || self.types.is_nominal(ty)
             || ty.starts_with("result[")
             || self.is_tuple(ty)
+    }
+
+    /// The integer and step rules apply to both loops and slices.
+    fn check_range_inputs(&mut self, range: Node<'a>) -> bool {
+        if has_syntax_error(range, self.syntax_errors)
+            || range_values(range).any(|part| self.has_failure(part))
+        {
+            self.mark_failed(range);
+            return false;
+        }
+        if let TypeState::Later(module) = self.first_later(range_values(range)) {
+            self.leave_to(range, module);
+            return false;
+        }
+        for part in nodes(range) {
+            let step = part.kind() == NodeKind::Step;
+            let Some(value) = (if step { nodes(part).next() } else { Some(part) }) else {
+                self.mark_failed(range);
+                return false;
+            };
+            if !self.range_integer(value, step) {
+                self.mark_failed(range);
+                return false;
+            }
+            if step
+                && matches!(self.known_value(value), Some(Known::Integer(n)) if n.magnitude == 0)
+            {
+                self.index_error(
+                    value.range(),
+                    "The step of a range must not be 0".to_owned(),
+                );
+                self.mark_failed(range);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn range_counter(&mut self, range: Node<'a>) -> Option<ValueType> {
+        let mut bounds = nodes(range).filter(|part| part.kind() != NodeKind::Step);
+        let (lower, upper) = (bounds.next()?, bounds.next()?);
+        let (TypeState::Known(a), TypeState::Known(b)) =
+            (self.type_state(lower), self.type_state(upper))
+        else {
+            return None;
+        };
+        let counter = match (
+            self.literals.untyped(lower).is_some(),
+            self.literals.untyped(upper).is_some(),
+        ) {
+            (true, false) => self.literal_context(lower, Some(&b)).then_some(b),
+            (false, true) => self.literal_context(upper, Some(&a)).then_some(a),
+            (true, true) => (self.literal_context(lower, None)
+                && self.literal_context(upper, None))
+            .then_some(a),
+            (false, false) => common_type(&a, &b).map(ValueType::from).or_else(|| {
+                let operator = tokens(range).find(|token| matches!(token.text(), "to" | "to+"))?;
+                self.promotion_error("Adding", operator, Some(lower), upper, &a, &b);
+                None
+            }),
+        };
+        if counter.is_none() {
+            self.mark_failed(range);
+        }
+        counter
+    }
+
+    fn range_integer(&mut self, value: Node<'a>, step: bool) -> bool {
+        let TypeState::Known(ty) = self.type_state(value) else {
+            return false;
+        };
+        let integer = integer_type(&ty);
+        if integer.is_some_and(|(signed, _)| signed || !step) {
+            return true;
+        }
+        let kind = if !step {
+            "integer bounds"
+        } else if integer.is_some() {
+            "a signed integer step"
+        } else {
+            "an integer step"
+        };
+        let mut error = Diagnostic::error("M2018", format!("A range needs {kind}, found {ty}"))
+            .at(Span::new(self.source, value.range()));
+        if float_max(&ty).is_some() {
+            error = error.with_help("Use linspace for floating values.");
+        }
+        self.checked.diagnostics.push(error);
+        self.mark_failed(value);
+        false
     }
 
     pub(super) fn index_error(&mut self, place: Range<u32>, message: String) {

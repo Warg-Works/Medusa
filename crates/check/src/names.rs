@@ -840,8 +840,13 @@ impl<'a, 'b> Body<'a, 'b> {
                 if let Some(block) = frame.path.end {
                     self.block = block;
                 }
-                let state = if let TypeState::Open(input) = self.type_state(iterable) {
-                    let output = self.defer_check([input], move |body| {
+                let inputs = if iterable.kind() == NodeKind::Range {
+                    self.open_inputs(indexing::range_values(iterable))
+                } else {
+                    self.open_inputs([iterable])
+                };
+                let state = if !inputs.is_empty() {
+                    let output = self.defer_check(inputs, move |body| {
                         body.run_value_check(iterable, |body| {
                             body.iterable_element(iterable).ok().flatten()
                         })
@@ -852,7 +857,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         Ok(Some(ty)) => TypeState::Known(ty),
                         Err(()) => TypeState::Failed,
                         Ok(None) => match self.type_state(iterable) {
-                            TypeState::Later(module) => TypeState::Later(module),
+                            state @ (TypeState::Later(_) | TypeState::Failed) => state,
                             _ => TypeState::Missing,
                         },
                     }
