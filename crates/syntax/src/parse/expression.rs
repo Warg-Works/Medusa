@@ -71,26 +71,29 @@ impl Parser<'_> {
     }
 
     fn ranked_form(&mut self, minimum: u8, mode: Mode, closure: bool, type_item: bool) {
-        if !self.enter_form() {
-            return;
-        }
         let mark = self.mark();
         let direct_index_item = mode == Mode::IndexItem;
         let mode = if direct_index_item { Mode::Index } else { mode };
         if minimum == 0 && !mode.is_type() && closure && self.starts_closure() {
-            self.closure(mark);
+            if self.enter_nesting() {
+                self.closure(mark);
+                self.depth -= 1;
+            }
         } else {
             self.operand(mark, minimum, mode, direct_index_item, type_item);
             self.infix(mark, minimum, mode, type_item);
             if minimum == 0 && !mode.is_type() && !self.failed && self.eat("if") {
+                if !self.enter_nesting() {
+                    return;
+                }
                 self.expression(FALLBACK);
                 if self.require("else") {
                     self.form_with_closure(0, Mode::Value, closure);
                 }
+                self.depth -= 1;
                 self.finish(mark, NodeKind::Conditional);
             }
         }
-        self.depth -= 1;
     }
 
     fn operand(
@@ -106,16 +109,17 @@ impl Parser<'_> {
         match self.text() {
             "to" | "to+" if mode == Mode::Index && minimum <= RANGE => self.range(mark, mode),
             "not" if minimum <= COMPARE && !mode.is_type() => {
-                if !self.can_nest_form() {
+                if !self.enter_nesting() {
                     return;
                 }
                 self.bump();
                 self.form(COMPARE, mode);
+                self.depth -= 1;
                 self.finish(mark, NodeKind::Prefix);
             }
             word if !mode.is_type() && prefix(word) && !shared_type => {
                 let borrow = word == "borrow";
-                if !self.can_nest_form() {
+                if !self.enter_nesting() {
                     return;
                 }
                 self.bump();
@@ -123,6 +127,7 @@ impl Parser<'_> {
                     self.bump();
                 }
                 self.form(POWER, mode);
+                self.depth -= 1;
                 self.finish(mark, NodeKind::Prefix);
             }
             _ => {
@@ -348,17 +353,24 @@ impl Parser<'_> {
             }
             loop {
                 type_item &= self.text() == "|";
+                let right_associative = matches!(rank, POWER | FALLBACK);
+                if right_associative && !self.enter_nesting() {
+                    break;
+                }
                 let words = matches!((self.text(), self.peek(1)), ("is", "not") | ("not", "in"));
                 self.bump();
                 if words {
                     self.bump();
                 }
                 self.ranked_form(
-                    if rank == POWER { rank } else { rank + 1 },
+                    if right_associative { rank } else { rank + 1 },
                     mode,
                     true,
                     type_item,
                 );
+                if right_associative {
+                    self.depth -= 1;
+                }
                 if self.failed || self.operator(mode, 0) != Some((rank, kind)) {
                     break;
                 }
@@ -463,7 +475,7 @@ impl Parser<'_> {
             self.expected(&format!("{open:?}"));
             return None;
         }
-        if !self.can_nest_form() {
+        if !self.enter_nesting() {
             return None;
         }
         let outer = self.join_until;
@@ -474,6 +486,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn close_group(&mut self, close: &str, outer: usize, pair: usize) {
+        self.depth -= 1;
         if pair == 0 {
             // The delimiter pass already reported the unclosed opener.
             self.failed = true;

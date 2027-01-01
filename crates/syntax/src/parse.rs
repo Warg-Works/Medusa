@@ -191,7 +191,7 @@ impl Parser<'_> {
             self.empty_block(colon);
             return false;
         }
-        if !self.enter(MAX_NEST) {
+        if !self.enter_nesting() {
             return self.discard_block(parent);
         }
         let indent = self.indent(expected);
@@ -259,6 +259,7 @@ impl Parser<'_> {
         let outer = self.join_until;
         let close = self.closes[self.cursor];
         debug_assert!(close > self.cursor, "the lexer emits only complete fields");
+        let nested = self.enter_nesting();
         self.join_until = outer.max(close);
         self.bump();
         if !self.failed {
@@ -279,25 +280,20 @@ impl Parser<'_> {
         if self.cursor == close {
             self.bump();
         }
+        if nested {
+            self.depth -= 1;
+        }
         self.finish(mark, NodeKind::Placeholder);
     }
 
-    fn enter_form(&mut self) -> bool {
-        // The outer call reads a form but does not itself nest it.
-        self.enter(MAX_NEST + 1)
-    }
-
-    fn enter(&mut self, limit: usize) -> bool {
-        if self.depth >= limit {
+    /// Count source nesting, not the precedence parser's call stack.
+    fn enter_nesting(&mut self) -> bool {
+        if self.depth >= MAX_NEST {
             self.too_deep()
         } else {
             self.depth += 1;
             true
         }
-    }
-
-    fn can_nest_form(&mut self) -> bool {
-        self.depth <= MAX_NEST || self.too_deep()
     }
 
     fn too_deep(&mut self) -> bool {

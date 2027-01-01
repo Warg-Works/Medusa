@@ -5,9 +5,6 @@ use crate::tree::{NodeKind, TokenKind};
 
 impl Parser<'_> {
     pub(super) fn pattern(&mut self) {
-        if !self.enter_form() {
-            return;
-        }
         let mark = self.mark();
         self.pattern_atom();
         if !self.failed && self.eat("|") {
@@ -19,7 +16,6 @@ impl Parser<'_> {
             }
             self.finish(mark, NodeKind::Alternatives);
         }
-        self.depth -= 1;
     }
 
     fn pattern_atom(&mut self) {
