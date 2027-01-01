@@ -151,6 +151,11 @@ impl<'a> Body<'a, '_> {
             if wrapped(&from) || wrapped(&to) || from_base.is_some() || to_base.is_some() {
                 continue;
             }
+            if self.flexible_signature(&actual).is_some()
+                && super::calls::callable_parts(&expected).is_some()
+            {
+                return Rule::Later(wrapper.unwrap_or("M10"));
+            }
             if let RuleParts::Dyn(interface) = to
                 && self.types.is_component(&actual)
             {

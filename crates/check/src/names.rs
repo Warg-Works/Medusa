@@ -145,6 +145,18 @@ pub(super) fn check(
     );
     let records = members::Records::collect(&declarations, &headers, &types, syntax_errors);
     let operators = rules::Operators::collect(&declarations, &signatures, &types);
+    let mut flexible_calls = HashMap::<ValueType, usize>::new();
+    for (&id, signature) in &signatures {
+        if signature.has_flexible_inputs()
+            && !signature.failed_type
+            && let Some(ty) = &signature.callable_type
+        {
+            flexible_calls
+                .entry(ty.clone())
+                .and_modify(|first| *first = (*first).min(id))
+                .or_insert(id);
+        }
+    }
     let ordered_ids: HashSet<_> = constant_order.iter().map(|node| node.id()).collect();
     let ordered = constant_order.into_iter().chain(
         declarations
@@ -158,6 +170,7 @@ pub(super) fn check(
                 source,
                 headers: &headers,
                 signatures: &signatures,
+                flexible_calls: &flexible_calls,
                 types: &types,
                 records: &records,
                 operators: &operators,
@@ -436,6 +449,7 @@ struct Body<'a, 'b> {
     source: &'b Arc<Source>,
     headers: &'b Headers<'a>,
     signatures: &'b HashMap<usize, Signature<'a>>,
+    flexible_calls: &'b HashMap<ValueType, usize>,
     types: &'b TypeNames<'a>,
     records: &'b members::Records<'a>,
     operators: &'b rules::Operators<'a>,
@@ -1643,10 +1657,14 @@ impl<'a, 'b> Body<'a, 'b> {
             }
             NodeKind::Function if declaration_name(node).is_none() => {
                 let ty = context::function_values(node).0.and_then(|_| {
-                    Signature::read(node, self.types, self.syntax_errors, |name| {
-                        self.local(name).is_some()
-                    })?
-                    .callable_type
+                    let signature =
+                        Signature::read(node, self.types, self.syntax_errors, |name| {
+                            self.local(name).is_some()
+                        })?;
+                    // M10 checks anonymous functions with a calling convention.
+                    (!signature.has_flexible_inputs())
+                        .then_some(signature.callable_type)
+                        .flatten()
                 });
                 if ty.is_none() {
                     self.leave_to(node, "M10");

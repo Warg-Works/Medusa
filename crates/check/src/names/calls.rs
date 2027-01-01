@@ -114,7 +114,13 @@ impl<'a, 'b> Body<'a, 'b> {
         if has_syntax_error(arguments, self.syntax_errors) {
             return None;
         }
-        let matches = if let Some(signature) = self.named_signature(callee) {
+        let signature = self.named_signature(callee).or_else(|| {
+            let TypeState::Known(ty) = self.type_state(callee) else {
+                return None;
+            };
+            self.flexible_signature(&ty)
+        });
+        let matches = if let Some(signature) = signature {
             if signature.failed_type {
                 return None;
             }
@@ -135,6 +141,10 @@ impl<'a, 'b> Body<'a, 'b> {
             return None;
         }
         self.signatures.get(&overloads.values().next()?.1)
+    }
+
+    pub(super) fn flexible_signature(&self, ty: &str) -> Option<&'b Signature<'a>> {
+        self.signatures.get(self.flexible_calls.get(ty)?)
     }
 
     fn bind_arguments(
@@ -429,7 +439,13 @@ impl<'a, 'b> Body<'a, 'b> {
         if has_syntax_error(arguments, self.syntax_errors) {
             return None;
         }
-        let matches = self.bind_positional(arguments.range(), arguments, receiver, origin)?;
+        let matches = if let Some(signature) = self.flexible_signature(receiver) {
+            let parameters: Vec<_> = signature.parameters.iter().map(Formal::Source).collect();
+            let name = origin.map_or("this callable", Token::text);
+            self.bind_arguments(name, arguments.range(), arguments, &parameters)
+        } else {
+            self.bind_positional(arguments.range(), arguments, receiver, origin)?
+        };
         Some(BoundCall { matches, next: 0 })
     }
 

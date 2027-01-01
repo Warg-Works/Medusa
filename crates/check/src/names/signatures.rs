@@ -145,21 +145,56 @@ impl<'a> Parameter<'a> {
     }
 }
 
-// Callable type annotations have positional inputs, with no labels or defaults.
+impl Signature<'_> {
+    pub(super) fn has_flexible_inputs(&self) -> bool {
+        flexible_inputs(&self.parameters)
+    }
+}
+
+fn flexible_inputs(parameters: &[Parameter<'_>]) -> bool {
+    parameters.iter().any(|parameter| {
+        parameter.default.is_some()
+            || matches!(parameter.passing, Passing::Variadic | Passing::NamedOnly)
+    })
+}
+
+// Keep the declaration's calling convention when a positional type cannot express it.
 fn callable_type(parameters: &[Parameter<'_>], result: &str) -> Option<ValueType> {
     let mut text = String::from("fn(");
+    let flexible = flexible_inputs(parameters);
+    let mut named = false;
     for (index, parameter) in parameters.iter().enumerate() {
-        if matches!(parameter.passing, Passing::Variadic | Passing::NamedOnly) {
-            return None;
-        }
         if index != 0 {
             text.push_str(", ");
+        }
+        if flexible {
+            if parameter.passing == Passing::NamedOnly && !named {
+                text.push_str("*, ");
+                named = true;
+            } else if parameter.passing == Passing::Variadic {
+                text.push('*');
+                named = true;
+            }
+            text.push_str(parameter.name.text());
+            text.push_str(": ");
         }
         if let Some(access) = parameter.access {
             text.push_str(access.text());
             text.push(' ');
         }
         text.push_str(parameter.ty.as_deref()?);
+        if flexible {
+            if parameter.default.is_some() {
+                text.push_str(" = ...");
+            }
+            if parameter.passing == Passing::PositionalOnly
+                && parameters
+                    .get(index + 1)
+                    .is_none_or(|next| next.passing != Passing::PositionalOnly)
+            {
+                text.push_str(", /");
+            }
+        }
     }
     text.push_str(") -> ");
     text.push_str(result);
