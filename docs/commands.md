@@ -21,8 +21,11 @@ One file for each call, at most 16 MiB. The extension is `.dusa` in lower case.
   which has no settings. It does not check names or types. A file with syntax
   errors stays as it was. A symbolic link stays a link, and the file keeps its
   permissions.
-- `fmt` replaces the file, so it also rewrites a read-only file in a folder you
-  can write to, and other hard links to the file keep the old text.
+- `fmt` does not rewrite a file that you may not write, also through a symbolic
+  link. It reports `M8003` with exit status 2 and leaves the file as it is. Allow
+  writing first, or format a copy. `check`, `fmt --check` and `fmt` on a file that
+  is already in the standard layout work without write access.
+- `fmt` replaces the file, so other hard links to it keep the old text.
 - `fmt --check` changes nothing. It reports `M1019` when the layout differs.
 
 | Exit status | Meaning |
@@ -88,10 +91,6 @@ a union type, an empty list written `x = []` gives `M2008`. Write its type:
 A number written without a type can be taken as `i64` too early: with
 `values = [1, 2, 3]`, `return values[0]` from a function that returns `i32` is
 rejected. Write `values: list[i32] = [1, 2, 3]`.
-
-In a call of `write` with more than one argument inside an index, `fmt` removes
-a space that carries meaning: `table[write(shared [1], 0)]` becomes
-`table[write(shared[1], 0)]`, and `check` accepts both.
 
 ## `build` and `run`
 
