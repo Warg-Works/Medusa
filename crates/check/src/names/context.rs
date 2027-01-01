@@ -91,6 +91,15 @@ impl<'a> Body<'a, '_> {
             Prefix
                 if tokens(parent)
                     .next()
+                    .is_some_and(|token| token.text() == "~") =>
+            {
+                let ty = propagated(inherited)?;
+                crate::numbers::integer_type(ty)?;
+                (Route::All, Expected::literal(ty.clone()))
+            }
+            Prefix
+                if tokens(parent)
+                    .next()
                     .is_some_and(|token| matches!(token.text(), "+" | "-")) =>
             {
                 (Route::All, operand(inherited)?)

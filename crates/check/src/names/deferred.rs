@@ -1,6 +1,6 @@
 //! Finish open arithmetic when its list element types become available.
 
-use super::{Body, nodes, tokens};
+use super::{Body, arithmetic::arithmetic_action, nodes, tokens};
 use crate::{inference::Ready, types::ValueType};
 use std::collections::HashSet;
 use syntax::Node;
@@ -28,8 +28,7 @@ impl<'a> Body<'a, '_> {
                 inputs.insert(pending);
             }
         }
-        if inputs.is_empty()
-            || !tokens(node).all(|token| matches!(token.text(), "+" | "-" | "*" | "/" | "//" | "%"))
+        if inputs.is_empty() || !tokens(node).all(|token| arithmetic_action(token.text()).is_some())
         {
             return false;
         }

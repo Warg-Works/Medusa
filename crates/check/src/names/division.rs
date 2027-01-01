@@ -10,7 +10,7 @@ use report::{Diagnostic, Span};
 use syntax::{Node, NodeKind, Token};
 
 impl<'a> Body<'a, '_> {
-    pub(super) fn division_type_error(
+    pub(super) fn operator_type_error(
         &mut self,
         operator: Token<'_>,
         expected: &str,
@@ -50,7 +50,7 @@ impl<'a> Body<'a, '_> {
         }
         let (a_ty, b_ty) = self.numeric_call_types(a, b)?;
         if integer_type(&a_ty).is_none() || integer_type(&b_ty).is_none() {
-            self.division_type_error(operator, "integer operands", &a_ty, &b_ty);
+            self.operator_type_error(operator, "integer operands", &a_ty, &b_ty);
             return None;
         }
         let Some(ty) = common_type(&a_ty, &b_ty) else {

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
 mod arithmetic;
+mod bits;
 mod casts;
 mod context;
 mod deferred;

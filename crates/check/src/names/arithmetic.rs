@@ -1,6 +1,6 @@
 //! Select a lossless common scalar type without widening either source binding.
 
-use super::{Body, nodes, tokens, words};
+use super::{Body, bits::integer_bits, nodes, tokens, words};
 use crate::{
     numbers::integer_type,
     scalar::{Integer, Known},
@@ -113,40 +113,45 @@ impl<'a> Body<'a, '_> {
         while let (Some(Element::Token(operator)), Some(Element::Node(right))) =
             (elements.next(), elements.next())
         {
-            let action = match operator.text() {
-                "+" => "Adding",
-                "-" => "Subtracting",
-                "*" => "Multiplying",
-                "/" | "//" => "Dividing",
-                "%" => "Taking the remainder of",
-                _ => return None,
-            };
+            let action = arithmetic_action(operator.text())?;
             let right_ty = self.expression_type(right)?;
             if self.failed.contains(&left.id()) || self.failed.contains(&right.id()) {
                 return None;
             }
+            let op = operator.text();
+            let integer_pair = integer_type(&ty).is_some() && integer_type(&right_ty).is_some();
+            if integer_bits(op) && !integer_pair {
+                self.operator_type_error(operator, "integer operands", &ty, &right_ty);
+                return None;
+            }
             if !numeric(&ty) || !numeric(&right_ty) {
-                if matches!(operator.text(), "/" | "//" | "%") {
-                    let expected = if operator.text() == "/" {
-                        "numeric operands including a float"
-                    } else {
-                        "integer operands"
+                if matches!(op, "/" | "//" | "%" | "**") {
+                    let expected = match op {
+                        "/" => "numeric operands including a float",
+                        "**" => "numeric operands",
+                        _ => "integer operands",
                     };
-                    self.division_type_error(operator, expected, &ty, &right_ty);
+                    self.operator_type_error(operator, expected, &ty, &right_ty);
                 }
                 return None;
             }
             let left_literal = first_pair && self.literals.untyped(left).is_some();
             let right_literal = self.literals.untyped(right).is_some();
+            let preserve_base = matches!(op, "<<" | ">>") || (op == "**" && integer_pair);
             let expected = expected.map(arithmetic_input).filter(|expected| {
                 numeric(expected)
                     && match operator.text() {
                         "/" => float(&ty).is_some() || float(&right_ty).is_some(),
-                        "//" | "%" => integer_type(expected).is_some(),
+                        "//" | "%" | "<<" | ">>" | "&" | "|" | "^" => {
+                            integer_type(expected).is_some()
+                        }
+                        "**" if preserve_base => integer_type(expected).is_some(),
                         _ => true,
                     }
             });
-            let left_context = if !right_literal {
+            let left_context = if preserve_base {
+                expected
+            } else if !right_literal {
                 Some(arithmetic_input(&right_ty))
             } else {
                 expected.or_else(|| float(&right_ty).map(|_| right_ty.as_ref()))
@@ -159,7 +164,9 @@ impl<'a> Body<'a, '_> {
             }
             if right_literal {
                 let left_context = arithmetic_input(&ty);
-                let context = if left_literal && expected.is_some_and(|ty| float(ty).is_some()) {
+                let context = if preserve_base {
+                    None
+                } else if left_literal && expected.is_some_and(|ty| float(ty).is_some()) {
                     expected
                 } else {
                     Some(left_context)
@@ -172,11 +179,14 @@ impl<'a> Body<'a, '_> {
             if matches!(operator.text(), "//" | "%")
                 && (integer_type(&ty).is_none() || integer_type(&right_ty).is_none())
             {
-                self.division_type_error(operator, "integer operands", &ty, &right_ty);
+                self.operator_type_error(operator, "integer operands", &ty, &right_ty);
                 return None;
             }
-            let Some(common) = common_type(arithmetic_input(&ty), arithmetic_input(&right_ty))
-            else {
+            let Some(common) = (if preserve_base {
+                Some(ty.as_ref())
+            } else {
+                common_type(arithmetic_input(&ty), arithmetic_input(&right_ty))
+            }) else {
                 let mut error = Diagnostic::error(
                     "M2011",
                     format!("{action} {ty} and {right_ty} could lose precision"),
@@ -202,7 +212,7 @@ impl<'a> Body<'a, '_> {
                 return None;
             };
             if operator.text() == "/" && float(common).is_none() {
-                self.division_type_error(operator, "a floating operand", &ty, &right_ty);
+                self.operator_type_error(operator, "a floating operand", &ty, &right_ty);
                 return None;
             }
             if first_pair {
@@ -210,13 +220,17 @@ impl<'a> Body<'a, '_> {
             }
             if !value_failed {
                 let errors = self.checked.diagnostics.len();
-                known = self.known_arithmetic(
-                    known,
-                    self.known_value(right),
-                    common,
-                    operator,
-                    reachable,
-                );
+                known = if integer_bits(op) || op == "**" {
+                    self.known_bits(known, self.known_value(right), common, operator, reachable)
+                } else {
+                    self.known_arithmetic(
+                        known,
+                        self.known_value(right),
+                        common,
+                        operator,
+                        reachable,
+                    )
+                };
                 value_failed = self.checked.diagnostics.len() != errors;
             }
             ty = common.into();
@@ -247,6 +261,19 @@ impl<'a> Body<'a, '_> {
         }
         self.origins.get(&node.id()).copied()
     }
+}
+
+pub(super) fn arithmetic_action(operator: &str) -> Option<&'static str> {
+    Some(match operator {
+        "+" => "Adding",
+        "-" => "Subtracting",
+        "*" => "Multiplying",
+        "/" | "//" => "Dividing",
+        "%" => "Taking the remainder of",
+        "**" => "Raising a power of",
+        "<<" | ">>" | "&" | "|" | "^" => "Combining",
+        _ => return None,
+    })
 }
 
 fn signed_prefix(node: Node<'_>) -> bool {

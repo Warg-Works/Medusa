@@ -129,12 +129,20 @@ meaning = "An explicit type conversion is invalid."
 example = "Cannot convert UserID directly to DeviceID"
 
 [M2014]
-meaning = "The operand kinds do not match the division operator."
+meaning = "The operand kinds do not match the operator."
 example = "/ requires a floating operand, found i64 and i64"
 
 [M2015]
 meaning = "An integer operation has a zero divisor."
 example = "// cannot use a divisor of 0"
+
+[M2016]
+meaning = "The shift count is outside the width of the left operand."
+example = "Shift count 8 is outside 0 through 7 for u8"
+
+[M2017]
+meaning = "An integer exponent is negative."
+example = "Integer exponent -1 must not be negative"
 
 [M2021]
 meaning = "The visible value is not callable."
