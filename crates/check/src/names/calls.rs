@@ -114,6 +114,9 @@ impl<'a, 'b> Body<'a, 'b> {
             return None;
         }
         let matches = if let Some(signature) = self.named_signature(callee) {
+            if signature.failed_type {
+                return None;
+            }
             let parameters: Vec<_> = signature.parameters.iter().map(Formal::Source).collect();
             self.bind_arguments(callee.text(), callee.range(), arguments, &parameters)
         } else {

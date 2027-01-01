@@ -282,6 +282,9 @@ impl<'a> Body<'a, '_> {
         let (annotation, _) = function_values(function);
         let expected = match annotation {
             Some(node) => {
+                if self.failed.contains(&node.id()) || self.later_module(node).is_some() {
+                    return;
+                }
                 let Some(ty) = self.types.annotation(node) else {
                     return;
                 };

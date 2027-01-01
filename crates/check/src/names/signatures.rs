@@ -29,6 +29,7 @@ pub(super) struct Parameter<'a> {
     access: Option<Token<'a>>,
     pub(super) ty: Option<ValueType>,
     pub(super) generic: bool,
+    failed_type: bool,
     pub(super) passing: Passing,
     pub(super) default: Option<Node<'a>>,
 }
@@ -39,10 +40,16 @@ pub(super) struct Signature<'a> {
     pub(super) result: Option<ValueType>,
     pub(super) callable_type: Option<ValueType>,
     pub(super) generic: bool,
+    pub(super) failed_type: bool,
 }
 
 impl<'a> Signature<'a> {
-    pub(super) fn read(function: Node<'a>, types: &TypeNames<'_>, errors: &[u32]) -> Option<Self> {
+    pub(super) fn read(
+        function: Node<'a>,
+        types: &TypeNames<'_>,
+        errors: &[u32],
+        in_scope: impl Fn(&str) -> bool,
+    ) -> Option<Self> {
         let parameters = child(function, NodeKind::Parameters)?;
         if !intact_parameters(parameters, errors) {
             return None;
@@ -57,6 +64,7 @@ impl<'a> Signature<'a> {
             .flat_map(nodes)
             .filter_map(|item| words(item).next().map(Token::text))
             .collect();
+        let local = |name: &str| generics.contains(name) || in_scope(name);
         for node in nodes(parameters) {
             let star = tokens(node).any(|token| token.text() == "*");
             let passing = if star {
@@ -75,8 +83,25 @@ impl<'a> Signature<'a> {
                 entries.push(entry);
             }
         }
+        let parameter_names: HashSet<_> = entries.iter().map(|entry| entry.name.text()).collect();
+        let known = |annotation| {
+            types.known_annotation(annotation, |name| {
+                local(name) || parameter_names.contains(name)
+            })
+        };
+        for entry in &mut entries {
+            if !known(entry.annotation) {
+                entry.ty = None;
+                entry.failed_type = true;
+            }
+        }
         let (result, _) = function_values(function);
-        let result = result.map_or_else(|| Some("unit".into()), |node| types.annotation(node));
+        let bad_result = result.is_some_and(|node| !known(node));
+        let result = result.map_or_else(
+            || Some("unit".into()),
+            |node| (!bad_result).then(|| types.annotation(node)).flatten(),
+        );
+        let failed_type = bad_result || entries.iter().any(|entry| entry.failed_type);
         let callable_type = if generics.is_empty() {
             result
                 .as_deref()
@@ -89,6 +114,7 @@ impl<'a> Signature<'a> {
             result,
             callable_type,
             generic: !generics.is_empty(),
+            failed_type,
         })
     }
 }
@@ -107,6 +133,7 @@ impl<'a> Parameter<'a> {
             access: following.map(|_| first),
             ty: types.annotation(annotation),
             generic: false,
+            failed_type: false,
             passing: Passing::Either,
             default: values.next(),
         })
@@ -167,6 +194,11 @@ impl<'a> Body<'a, '_> {
                 _ => parameter.ty.clone(),
             };
             self.declare(name, BindingKind::Fixed, ty);
+            if parameter.failed_type
+                && let Some(binding) = self.declared_here(name)
+            {
+                binding.failed = true;
+            }
         }
     }
 

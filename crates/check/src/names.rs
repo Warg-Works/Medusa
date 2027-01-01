@@ -43,6 +43,7 @@ struct Header<'a> {
     constant: bool,
     constant_type: Option<ValueType>,
     failed_initializer: bool,
+    later: Option<&'static str>,
     known: Option<Known>,
 }
 
@@ -90,7 +91,8 @@ pub(super) fn check(
                 let Some(parameters) = child(declaration, NodeKind::Parameters) else {
                     continue;
                 };
-                let Some(contract) = Signature::read(declaration, &types, syntax_errors) else {
+                let Some(contract) = Signature::read(declaration, &types, syntax_errors, |_| false)
+                else {
                     continue;
                 };
                 signatures.insert(declaration.id(), contract);
@@ -112,6 +114,7 @@ pub(super) fn check(
                 constant,
                 constant_type,
                 failed_initializer,
+                (declaration.kind() == NodeKind::Import).then_some("M9"),
             ) {
                 checked.diagnostics.push(
                     Diagnostic::error("M2003", format!("Duplicate declaration of {}", name.text()))
@@ -209,6 +212,7 @@ fn register<'a>(
     constant: bool,
     constant_type: Option<ValueType>,
     failed_initializer: bool,
+    later: Option<&'static str>,
 ) -> Option<Token<'a>> {
     match headers.entry(name.text()) {
         Entry::Vacant(slot) => {
@@ -218,6 +222,7 @@ fn register<'a>(
                 constant,
                 constant_type,
                 failed_initializer,
+                later,
                 known: None,
             });
             None
@@ -258,7 +263,7 @@ pub(super) fn declaration_name(node: Node<'_>) -> Option<Token<'_>> {
     }
 }
 
-fn import_names(node: Node<'_>) -> Vec<Token<'_>> {
+pub(super) fn import_names(node: Node<'_>) -> Vec<Token<'_>> {
     // The single-file checker knows import bindings, not the contents of other files.
     let mut keywords = words(node);
     match keywords.next().map(Token::text) {
@@ -268,7 +273,7 @@ fn import_names(node: Node<'_>) -> Vec<Token<'_>> {
                 keywords.take(1).collect()
             } else {
                 child(node, NodeKind::Path)
-                    .and_then(|path| words(path).next())
+                    .and_then(|path| words(path).last())
                     .into_iter()
                     .collect()
             }
@@ -381,6 +386,7 @@ struct Binding<'a> {
     pending: Option<Pending>,
     failed: bool,
     known: Option<Known>,
+    later: Option<&'static str>,
 }
 
 type Scope<'a> = HashMap<&'a str, Binding<'a>>;
@@ -434,6 +440,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         let name = node.text();
                         if let Some(binding) = self.local(name) {
                             let known = binding.known;
+                            let later = binding.later;
                             let (origin, failed, pending, ty) = (
                                 binding.type_origin.or(binding.origin),
                                 binding.failed,
@@ -447,6 +454,9 @@ impl<'a, 'b> Body<'a, 'b> {
                                 {
                                     self.leave_to(node, module);
                                 }
+                            }
+                            if let Some(module) = later {
+                                self.leave_to(node, module);
                             }
                             if failed
                                 || pending.is_some_and(|pending| self.inference.failed(pending))
@@ -471,17 +481,24 @@ impl<'a, 'b> Body<'a, 'b> {
                         } else if let Some(header) = self.headers.get(name) {
                             let known = header.known;
                             self.origins.insert(node.id(), header.first);
-                            if header.failed_initializer {
+                            let signature = self.named_signature(node);
+                            if let Some(module) = header.later {
+                                self.leave_to(node, module);
+                            } else if header.failed_initializer
+                                || signature.is_some_and(|signature| signature.failed_type)
+                            {
                                 self.failed.insert(node.id());
                             } else if let Some(ty) = header
                                 .constant_type
                                 .clone()
-                                .or_else(|| self.named_signature(node)?.callable_type.clone())
+                                .or_else(|| signature?.callable_type.clone())
                             {
                                 self.remember(node, ty);
                             }
                             self.remember_value(node, known);
-                        } else if !builtin(name) && !has_syntax_error(node, self.syntax_errors) {
+                        } else if !builtin_use(node, levels.last().map(|frame| frame.node))
+                            && !has_syntax_error(node, self.syntax_errors)
+                        {
                             self.checked.diagnostics.push(
                                 Diagnostic::error("M2002", format!("Unknown name {name}"))
                                     .at(Span::new(self.source, node.range())),
@@ -542,6 +559,32 @@ impl<'a, 'b> Body<'a, 'b> {
                             );
                         if scope {
                             self.scopes.push(HashMap::new());
+                            if let Some(module) = receiver_module(kind) {
+                                self.implicit_receiver("Self", module);
+                            }
+                            if kind == Function
+                                && declaration_name(node).is_some()
+                                && !nodes(node)
+                                    .any(|part| part.kind() == Modifier && part.text() == "static")
+                                && let Some(module) = levels
+                                    .iter()
+                                    .rev()
+                                    .take_while(|frame| {
+                                        !matches!(frame.node.kind(), Function | Closure)
+                                    })
+                                    .find_map(|frame| receiver_module(frame.node.kind()))
+                            {
+                                self.implicit_receiver("self", module);
+                            }
+                            if kind == Suite
+                                && let Some(name) =
+                                    levels.last().and_then(|frame| with_binder(frame.node))
+                            {
+                                self.declare(name, BindingKind::Fixed, None);
+                                if self.declared_here(name).is_some() {
+                                    self.later_bindings.insert(name.range().start, (name, "M6"));
+                                }
+                            }
                             self.enter_scope(node);
                         }
                         if matches!(kind, If | Match) || joins::is_loop(kind) {
@@ -834,7 +877,11 @@ impl<'a, 'b> Body<'a, 'b> {
                     self.declare_parameters(signature);
                     return;
                 }
-                if let Some(signature) = Signature::read(node, self.types, self.syntax_errors) {
+                if let Some(signature) =
+                    Signature::read(node, self.types, self.syntax_errors, |name| {
+                        self.local(name).is_some()
+                    })
+                {
                     self.declare_parameters(&signature);
                     return;
                 }
@@ -862,6 +909,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             pending: None,
                             failed: false,
                             known: None,
+                            later: None,
                         });
                     }
                 }
@@ -883,9 +931,37 @@ impl<'a, 'b> Body<'a, 'b> {
                     pending: None,
                     failed: false,
                     known: None,
+                    later: None,
                 },
             );
         }
+    }
+
+    fn implicit_receiver(&mut self, name: &'a str, module: &'static str) {
+        self.scopes.last_mut().expect("receiver scope").insert(
+            name,
+            Binding {
+                origin: None,
+                type_origin: None,
+                kind: BindingKind::Fixed,
+                ty: None,
+                pending: None,
+                failed: false,
+                known: None,
+                later: Some(module),
+            },
+        );
+    }
+
+    fn declared_here(&mut self, name: Token<'a>) -> Option<&mut Binding<'a>> {
+        self.scopes
+            .last_mut()?
+            .get_mut(name.text())
+            .filter(|binding| {
+                binding
+                    .origin
+                    .is_some_and(|origin| origin.range() == name.range())
+            })
     }
 
     fn bind_pattern(
@@ -1001,6 +1077,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 pending: None,
                 failed: false,
                 known: None,
+                later: None,
             },
         );
     }
@@ -1194,7 +1271,10 @@ impl<'a, 'b> Body<'a, 'b> {
             }
             NodeKind::Function if declaration_name(node).is_none() => {
                 let ty = context::function_values(node).0.and_then(|_| {
-                    Signature::read(node, self.types, self.syntax_errors)?.callable_type
+                    Signature::read(node, self.types, self.syntax_errors, |name| {
+                        self.local(name).is_some()
+                    })?
+                    .callable_type
                 });
                 if ty.is_none() {
                     self.leave_to(node, "M10");
@@ -1654,6 +1734,39 @@ fn local_binding(node: Node<'_>) -> (Option<usize>, Option<Token<'_>>) {
     (None, None)
 }
 
+fn receiver_module(kind: NodeKind) -> Option<&'static str> {
+    match kind {
+        NodeKind::Component | NodeKind::Record => Some("M6"),
+        NodeKind::Trait => Some("M10"),
+        _ => None,
+    }
+}
+
+fn with_binder(node: Node<'_>) -> Option<Token<'_>> {
+    if node.kind() != NodeKind::Scope {
+        return None;
+    }
+    let mut words = words(node).skip_while(|word| word.text() == "async");
+    (words.next()?.text() == "with" && words.next()?.text() == "as")
+        .then(|| words.next())
+        .flatten()
+}
+
+fn builtin_use(name: Node<'_>, parent: Option<Node<'_>>) -> bool {
+    if name.text() != "std" {
+        return builtin(name.text());
+    }
+    // The statistical call is a prelude form, not the package name `std`.
+    parent.is_some_and(|chain| {
+        let mut parts = nodes(chain);
+        chain.kind() == NodeKind::Chain
+            && parts.next().is_some_and(|base| base.id() == name.id())
+            && parts
+                .next()
+                .is_some_and(|part| part.kind() == NodeKind::Arguments)
+    })
+}
+
 fn child(node: Node<'_>, kind: NodeKind) -> Option<Node<'_>> {
     nodes(node).find(|node| node.kind() == kind)
 }
@@ -1676,7 +1789,7 @@ pub(super) fn words(node: Node<'_>) -> impl Iterator<Item = Token<'_>> {
     tokens(node).filter(|token| token.kind() == TokenKind::Word)
 }
 
-fn builtin(name: &str) -> bool {
+pub(super) fn builtin(name: &str) -> bool {
     matches!(
         scalar_name(name),
         "i8" | "i16"

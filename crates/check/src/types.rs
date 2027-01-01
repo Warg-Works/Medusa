@@ -1,7 +1,7 @@
 //! Expand transparent aliases and preserve the identity of distinct scalar types.
 
 use crate::has_syntax_error;
-use crate::names::{declaration_name, nodes, words};
+use crate::names::{builtin, declaration_name, import_names, nodes, words};
 use report::{Diagnostic, Source, Span};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -13,6 +13,7 @@ pub(super) type ValueType = Arc<str>;
 pub(super) struct TypeNames<'a> {
     aliases: HashMap<&'a str, Option<ValueType>>,
     distinct: HashMap<&'a str, Option<ValueType>>,
+    file_names: HashSet<&'a str>,
 }
 
 /// A transparent declaration and the local aliases referenced in its right side.
@@ -40,6 +41,17 @@ impl<'a> TypeNames<'a> {
         let mut types = Self {
             aliases: HashMap::new(),
             distinct: HashMap::new(),
+            file_names: declarations
+                .iter()
+                .flat_map(|&node| {
+                    if node.kind() == NodeKind::Import {
+                        import_names(node)
+                    } else {
+                        declaration_name(node).into_iter().collect()
+                    }
+                })
+                .map(Token::text)
+                .collect(),
         };
         let mut aliases = Vec::new();
         let mut indices = HashMap::new();
@@ -196,6 +208,16 @@ impl<'a> TypeNames<'a> {
         !names.is_empty()
             && type_parts(node)
                 .any(|part| matches!(part, TypePart::Name(name) if names.contains(name.text())))
+    }
+
+    pub(super) fn known_annotation(&self, node: Node<'_>, local: impl Fn(&str) -> bool) -> bool {
+        type_parts(node).all(|part| match part {
+            TypePart::Name(node) => {
+                let name = node.text();
+                builtin(name) || self.file_names.contains(name) || local(name)
+            }
+            TypePart::Token(_) => true,
+        })
     }
 
     fn render(&self, node: Node<'_>, budget: &mut usize) -> Result<Option<ValueType>, ()> {
