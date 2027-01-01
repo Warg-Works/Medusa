@@ -257,8 +257,11 @@ impl<'a> Body<'a, '_> {
         origin: Option<Range<u32>>,
     ) -> Option<crate::inference::Pending> {
         self.apply_list_context(node, expected, origin);
-        self.open_type(node)
-            .filter(|&pending| expected.is_empty() || !self.inference.is_open_list(pending))
+        self.open_type(node).filter(|&pending| {
+            self.inference
+                .incompatible_list(pending, expected)
+                .is_none()
+        })
     }
 
     pub(super) fn type_for_contract(
@@ -275,15 +278,12 @@ impl<'a> Body<'a, '_> {
         if let Some(ty) = self.expression_type(node) {
             return Some(ty);
         }
-        if !expected.is_empty()
-            && super::list_element(expected).is_none()
-            && let Some(pending) = self
-                .open_type(node)
-                .filter(|&pending| self.inference.is_open_list(pending))
+        if let Some(pending) = self.open_type(node)
+            && let Some(shape) = self.inference.incompatible_list(pending, expected)
         {
             // The incompatible list shape is known, even though its element is not.
             self.inference.report_type_error(pending);
-            return Some(super::collections::EMPTY_LIST.into());
+            return Some(shape);
         }
         None
     }

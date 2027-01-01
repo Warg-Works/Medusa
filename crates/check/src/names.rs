@@ -1269,30 +1269,73 @@ impl<'a, 'b> Body<'a, 'b> {
             failed,
             converted,
             empty_list,
+            site,
         } = value;
         if let Some(scope) = scope {
             let binding = &self.scopes[scope][spelling];
             let captured = scope < self.first_scope;
             let can_retype = !captured && binding.kind == BindingKind::Variable;
+            let prior = binding.pending;
+            let may_fill = binding.ty.is_none() && prior.is_none();
+            let origin = if captured {
+                binding.origin
+            } else {
+                binding.type_origin.or(binding.origin)
+            };
+            let retyping = can_retype && converted;
+            if !failed && !retyping {
+                let prior_open = prior.filter(|&pending| self.inference.known(pending).is_none());
+                let value_open = pending
+                    .filter(|&pending| ty.is_none() && self.inference.known(pending).is_none());
+                if let Some(list) =
+                    prior_open.filter(|&pending| self.inference.is_open_list(pending))
+                {
+                    if let Some(actual) = ty.as_deref().filter(|_| !empty_list) {
+                        if let Some(shape) = self.inference.incompatible_list(list, actual) {
+                            self.inference.report_type_error(list);
+                            self.assignment_error(spelling, name.range(), &shape, actual, origin);
+                            return;
+                        }
+                        if let Some(element) = list_element(actual) {
+                            self.inference.give_element(
+                                list,
+                                element.into(),
+                                site.unwrap_or_else(|| name.range()),
+                            );
+                        }
+                    } else if let Some(other) = value_open
+                        && !self.inference.unify_lists(list, other)
+                    {
+                        self.defer_binding_write(
+                            name,
+                            origin,
+                            current.clone(),
+                            prior_open,
+                            ty.clone(),
+                            value_open,
+                        );
+                    }
+                } else if prior_open.is_some() || value_open.is_some() {
+                    self.defer_binding_write(
+                        name,
+                        origin,
+                        current.clone(),
+                        prior_open,
+                        ty.clone(),
+                        value_open,
+                    );
+                }
+            }
             if let Some(expected) = &current
                 && let Some(actual) = &ty
                 && actual != expected
                 && !failed
-                && !(can_retype && converted)
+                && !retyping
             {
-                let origin = if captured {
-                    binding.origin
-                } else {
-                    binding.type_origin.or(binding.origin)
-                };
                 self.assignment_error(spelling, name.range(), expected, actual, origin);
                 return;
             }
-            if (!failed || converted)
-                && can_retype
-                && ty.is_some()
-                && (binding.ty.is_none() || converted)
-            {
+            if (!failed || converted) && can_retype && ty.is_some() && (may_fill || converted) {
                 self.before_change(scope, spelling);
                 let binding = self.scopes[scope]
                     .get_mut(spelling)
@@ -1347,6 +1390,33 @@ impl<'a, 'b> Body<'a, 'b> {
         }
     }
 
+    fn defer_binding_write(
+        &mut self,
+        name: Token<'a>,
+        origin: Option<Token<'a>>,
+        expected: Option<ValueType>,
+        prior: Option<Pending>,
+        supplied: Option<ValueType>,
+        rhs: Option<Pending>,
+    ) {
+        if (expected.is_none() && prior.is_none())
+            || (supplied.is_none() && rhs.is_none())
+            || prior
+                .zip(rhs)
+                .is_some_and(|(a, b)| self.inference.same_type(a, b))
+        {
+            return;
+        }
+        self.defer(prior.into_iter().chain(rhs), move |body| {
+            let expected = expected.or_else(|| body.inference.known(prior?))?;
+            let actual = supplied.or_else(|| body.inference.known(rhs?))?;
+            if actual != expected {
+                body.assignment_error(name.text(), name.range(), &expected, &actual, origin);
+            }
+            None
+        });
+    }
+
     fn collect_list_evidence(&mut self, node: Node<'a>) {
         let mut parts = nodes(node);
         let Some(receiver) = parts.next() else { return };
@@ -1375,14 +1445,25 @@ impl<'a, 'b> Body<'a, 'b> {
         let Some(evidence) = builtins::append_argument(arguments) else {
             return;
         };
-        if let Some(&dependency) = self.pending.get(&evidence.id()) {
-            self.inference.depend(pending, dependency, evidence);
+        self.element_evidence(pending, evidence);
+    }
+
+    fn element_evidence(&mut self, receiver: Pending, value: Node<'a>) {
+        let failed = self.failed.contains(&value.id());
+        let input = self.open_type(value);
+        let empty = value.kind() == NodeKind::List
+            && nodes(value).next().is_none()
+            && self.expression_type(value).is_none();
+        if !failed && (empty || input.is_some()) && self.inference.nest(receiver, input, value) {
             return;
         }
-        let ty = self.expression_type(evidence);
-        let failed = self.failed.contains(&evidence.id());
-        self.inference
-            .constrain(pending, evidence, ty, failed, self.source, self.checked);
+        if let Some(input) = input {
+            self.inference.depend(receiver, input, value);
+        } else {
+            let ty = self.expression_type(value);
+            self.inference
+                .constrain(receiver, value, ty, failed, self.source, self.checked);
+        }
     }
 }
 
@@ -1394,7 +1475,7 @@ fn argument_value(argument: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-fn list_element(ty: &str) -> Option<&str> {
+pub(super) fn list_element(ty: &str) -> Option<&str> {
     ty.strip_prefix("list[")?.strip_suffix(']')
 }
 

@@ -72,6 +72,13 @@ impl<'a> Body<'a, '_> {
             return;
         }
         let expected = self.expression_type(target);
+        if operator.text() == "="
+            && let Some(owner) = self
+                .open_type(target)
+                .and_then(|pending| self.inference.element_owner(pending))
+        {
+            self.element_evidence(owner, value);
+        }
         let actual = if compound(operator.text()).is_some() {
             let (Some(expected), Some(input)) = (expected, self.expression_type(value)) else {
                 return;
@@ -93,7 +100,8 @@ impl<'a> Body<'a, '_> {
             }
             Some(result.into())
         } else {
-            expected.and_then(|expected| self.type_for_contract(value, &expected))
+            self.expression_type(target)
+                .and_then(|expected| self.type_for_contract(value, &expected))
         };
         self.write_place(target, actual);
     }

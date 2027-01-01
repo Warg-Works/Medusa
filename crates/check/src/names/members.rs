@@ -196,6 +196,14 @@ impl<'a> Postfix<'a> {
             body.collect_list_evidence(self.chain);
             self.ty = body.expression_type(self.base);
             self.pending = body.open_type(self.base);
+        } else if part.kind() == NodeKind::Arguments
+            && self.member.is_some_and(|member| member.text() == "append")
+            && let Some(receiver) = self.pending
+            && let Some(value) = append_argument(part)
+        {
+            body.element_evidence(receiver, value);
+            self.ty = body.inference.known(receiver);
+            self.pending = self.ty.is_none().then_some(receiver);
         }
         let last = child.is_none();
         let values: Vec<_> = match part.kind() {
