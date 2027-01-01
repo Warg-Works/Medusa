@@ -18,7 +18,21 @@ use std::ops::Range;
 use syntax::{Node, NodeKind, Token, TokenKind};
 
 /// Declared record members, indexed separately from values in local scope.
-pub(super) struct Records<'a>(HashMap<&'a str, HashMap<&'a str, Member<'a>>>);
+pub(super) struct Records<'a>(HashMap<&'a str, Record<'a>>);
+
+/// Local fields and the inheritance that can supply more fields.
+struct Record<'a> {
+    fields: HashMap<&'a str, Member<'a>>,
+    bases: Vec<ValueType>,
+    selective: bool,
+}
+
+/// Only an unambiguous inherited field can be checked before M6.
+enum MemberLookup<'m, 'a> {
+    Found(&'m Member<'a>),
+    Later,
+    Missing,
+}
 
 /// The type and declaration location of a record member.
 struct Member<'a> {
@@ -33,10 +47,69 @@ impl<'a> Records<'a> {
     }
 
     pub(super) fn has_method(&self, ty: &str, name: &str) -> bool {
-        self.0
-            .get(ty)
-            .and_then(|fields| fields.get(name))
-            .is_some_and(|member| member.method)
+        self.field(ty, name).is_some_and(|member| member.method)
+    }
+
+    fn field(&self, ty: &str, name: &str) -> Option<&Member<'a>> {
+        match self.lookup(ty, name) {
+            MemberLookup::Found(field) => Some(field),
+            _ => None,
+        }
+    }
+
+    fn lookup(&self, ty: &str, name: &str) -> MemberLookup<'_, 'a> {
+        let Some(root) = self.0.get(ty) else {
+            return MemberLookup::Missing;
+        };
+        if let Some(field) = root.fields.get(name) {
+            return MemberLookup::Found(field);
+        }
+        let mut found = None;
+        let mut pending = vec![root];
+        let mut seen = HashSet::from([ty]);
+        while let Some(record) = pending.pop() {
+            if record.selective {
+                return MemberLookup::Later;
+            }
+            for base in &record.bases {
+                if !seen.insert(base.as_ref()) {
+                    continue;
+                }
+                let Some(parent) = self.0.get(base.as_ref()) else {
+                    return MemberLookup::Later;
+                };
+                if let Some(field) = parent.fields.get(name) {
+                    if found.replace(field).is_some() {
+                        return MemberLookup::Later;
+                    }
+                } else {
+                    pending.push(parent);
+                }
+            }
+        }
+        found.map_or(MemberLookup::Missing, MemberLookup::Found)
+    }
+
+    pub(super) fn inherits(&self, ty: &str, base: &str) -> bool {
+        if !self.has_type(base) || !self.has_type(ty) {
+            return false;
+        }
+        let mut pending = vec![ty];
+        let mut seen = HashSet::new();
+        while let Some(ty) = pending.pop() {
+            if !seen.insert(ty) {
+                continue;
+            }
+            if let Some(record) = self.0.get(ty) {
+                for parent in &record.bases {
+                    if parent.as_ref() == base {
+                        return true;
+                    }
+                    pending.push(parent);
+                }
+            }
+        }
+        false
     }
 
     pub(super) fn collect(
@@ -60,6 +133,23 @@ impl<'a> Records<'a> {
                 continue;
             }
             let mut fields = HashMap::new();
+            let mut selective = false;
+            let bases = if record.kind() == NodeKind::Record {
+                nodes(record)
+                    .filter(|node| {
+                        !matches!(
+                            node.kind(),
+                            NodeKind::Suite
+                                | NodeKind::Generics
+                                | NodeKind::Attribute
+                                | NodeKind::Modifier
+                        )
+                    })
+                    .filter_map(|base| types.annotation(base))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let type_parameters: HashSet<_> = child(record, NodeKind::Generics)
                 .into_iter()
                 .flat_map(nodes)
@@ -116,13 +206,25 @@ impl<'a> Records<'a> {
                             });
                         }
                     }
+                    Some(member)
+                        if matches!(member.kind(), NodeKind::Include | NodeKind::Rename) =>
+                    {
+                        selective = true;
+                    }
                     Some(_) => {}
                     None => {
                         levels.pop();
                     }
                 }
             }
-            records.insert(name.text(), fields);
+            records.insert(
+                name.text(),
+                Record {
+                    fields,
+                    bases,
+                    selective,
+                },
+            );
         }
         Self(records)
     }
@@ -564,12 +666,7 @@ impl<'a> Postfix<'a> {
             return;
         };
         let (ty, origin) = if let Some(member) = self.member {
-            let Some(field) = body
-                .records
-                .0
-                .get(receiver)
-                .and_then(|fields| fields.get(member.text()))
-            else {
+            let Some(field) = body.records.field(receiver, member.text()) else {
                 return;
             };
             let Some(ty) = field.ty.clone() else { return };
@@ -695,12 +792,7 @@ impl<'a> Postfix<'a> {
                 return None;
             };
             let args = (part.kind() == NodeKind::Arguments).then_some(part);
-            if let Some(field) = body
-                .records
-                .0
-                .get(receiver.as_ref())
-                .and_then(|fields| fields.get(member.text()))
-            {
+            if let Some(field) = body.records.field(receiver, member.text()) {
                 self.origin = Some(field.name);
             }
             return body.member_result(self.chain, receiver, member, args);
@@ -736,11 +828,7 @@ impl<'a> Postfix<'a> {
             return None;
         }
         if let Some(member) = self.member {
-            let field = body
-                .records
-                .0
-                .get(self.ty.as_deref()?)?
-                .get(member.text())?;
+            let field = body.records.field(self.ty.as_deref()?, member.text())?;
             let ty = field.ty.clone()?;
             return body.postfix_arguments(arguments, &ty, Some(field.name));
         }
@@ -839,7 +927,7 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn place_field_type(&self, receiver: &str, field: &str) -> Option<ValueType> {
-        self.records.0.get(receiver)?.get(field)?.ty.clone()
+        self.records.field(receiver, field)?.ty.clone()
     }
 
     fn call(
@@ -869,7 +957,7 @@ impl<'a> Body<'a, '_> {
         if self.has_failure(arguments) {
             return None;
         }
-        if self.records.0.contains_key(name) {
+        if self.records.has_type(name) {
             return Some(name.into());
         }
         if let Some(signature) = self.named_signature(callee) {
@@ -1088,11 +1176,7 @@ impl<'a> Body<'a, '_> {
         }
         match self.type_rule(receiver, true, |base| {
             library_has_member(base, name)
-                || self
-                    .records
-                    .0
-                    .get(base)
-                    .is_some_and(|members| members.contains_key(name))
+                || !matches!(self.records.lookup(base, name), MemberLookup::Missing)
         }) {
             Rule::Later(module) => {
                 self.leave_to(chain, module);
@@ -1104,8 +1188,8 @@ impl<'a> Body<'a, '_> {
             }
             _ => {}
         }
-        if let Some(fields) = self.records.0.get(receiver) {
-            if let Some(field) = fields.get(name) {
+        match self.records.lookup(receiver, name) {
+            MemberLookup::Found(field) => {
                 let Some(ty) = field.ty.clone() else {
                     if field.method {
                         self.leave_to(chain, "M6");
@@ -1121,8 +1205,15 @@ impl<'a> Body<'a, '_> {
                 self.not_callable(member.text(), args.range(), &ty, Some(field.name), false);
                 return None;
             }
-            self.member_error("Type", receiver, member);
-            return None;
+            MemberLookup::Later => {
+                self.leave_to(chain, "M6");
+                return None;
+            }
+            MemberLookup::Missing if self.records.has_type(receiver) => {
+                self.member_error("Type", receiver, member);
+                return None;
+            }
+            MemberLookup::Missing => {}
         }
         if numeric(receiver)
             || matches!(receiver, "char" | "bool" | "unit")

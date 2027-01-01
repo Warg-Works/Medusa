@@ -156,6 +156,9 @@ impl<'a> Body<'a, '_> {
             {
                 return Rule::Later(wrapper.unwrap_or("M10"));
             }
+            if self.records.inherits(&actual, &expected) {
+                return Rule::Later("M6");
+            }
             if let RuleParts::Dyn(interface) = to
                 && self.types.is_component(&actual)
             {
