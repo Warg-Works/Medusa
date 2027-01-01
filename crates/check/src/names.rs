@@ -30,6 +30,7 @@ mod literals;
 mod members;
 mod multiple;
 mod signatures;
+mod undecided;
 mod values;
 mod writes;
 pub(crate) use casts::cast_site;
@@ -144,6 +145,9 @@ pub(super) fn check(
                 failed: HashSet::new(),
                 literals: literals::Literals::default(),
                 known: HashMap::new(),
+                later: HashMap::new(),
+                later_bindings: HashMap::new(),
+                list_shapes: HashMap::new(),
                 deferred: HashMap::new(),
                 deferred_diagnostics: Vec::new(),
                 origins: HashMap::new(),
@@ -176,6 +180,7 @@ pub(super) fn check(
                 })
                 .flatten();
             body.inference.publish(source, body.checked);
+            body.publish_undecided(declaration);
             drop(body);
             if let Some((name, ty, known)) = constant
                 && let Some(header) = headers.get_mut(name.text())
@@ -388,6 +393,9 @@ struct Body<'a, 'b> {
     failed: HashSet<usize>,
     literals: literals::Literals<'a>,
     known: HashMap<usize, Known>,
+    later: HashMap<usize, (Node<'a>, &'static str)>,
+    later_bindings: HashMap<u32, (Token<'a>, &'static str)>,
+    list_shapes: HashMap<usize, (Node<'a>, usize)>,
     deferred: HashMap<Pending, deferred::Deferred<'a, 'b>>,
     deferred_diagnostics: Vec<Diagnostic>,
     origins: HashMap<usize, Token<'a>>,
@@ -422,6 +430,11 @@ impl<'a, 'b> Body<'a, 'b> {
                             );
                             if let Some(origin) = origin {
                                 self.origins.insert(node.id(), origin);
+                                if let Some(&(_, module)) =
+                                    self.later_bindings.get(&origin.range().start)
+                                {
+                                    self.leave_to(node, module);
+                                }
                             }
                             if failed
                                 || pending.is_some_and(|pending| self.inference.failed(pending))
@@ -554,7 +567,12 @@ impl<'a, 'b> Body<'a, 'b> {
                                     let ty = (target.kind() == Name)
                                         .then(|| self.expression_type(match_subject?))
                                         .flatten();
-                                    self.bind_pattern(target, ty, None, false);
+                                    let later = if target.kind() != Name {
+                                        Some("M6")
+                                    } else {
+                                        match_subject.and_then(|subject| self.later_module(subject))
+                                    };
+                                    self.bind_pattern(target, ty, None, false, later);
                                 } else if let Some(iterable) = parts.next() {
                                     pattern = Some(PendingPattern {
                                         target,
@@ -655,11 +673,12 @@ impl<'a, 'b> Body<'a, 'b> {
                     let output = self.defer([input], move |body| {
                         body.iterable_element(iterable).ok().flatten()
                     });
-                    self.bind_pattern(pattern.target, None, Some(output), false);
+                    self.bind_pattern(pattern.target, None, Some(output), false, None);
                 } else {
                     let element = self.iterable_element(iterable);
                     let failed = element.is_err();
-                    self.bind_pattern(pattern.target, element.ok().flatten(), None, failed);
+                    let later = self.later_module(iterable);
+                    self.bind_pattern(pattern.target, element.ok().flatten(), None, failed, later);
                 }
             }
             let child = frame.children.next();
@@ -820,6 +839,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 && let Some(binder) = words(node).last()
             {
                 self.declare(binder, BindingKind::Fixed, None);
+                self.later_bindings
+                    .insert(binder.range().start, (binder, "M10"));
             }
         } else if node.kind() == Predicate {
             self.scopes.last_mut().expect("predicate scope").insert(
@@ -843,6 +864,7 @@ impl<'a, 'b> Body<'a, 'b> {
         ty: Option<ValueType>,
         input: Option<Pending>,
         failed: bool,
+        later: Option<&'static str>,
     ) {
         let mut pending = vec![(pattern, ty, input)];
         while let Some((node, ty, input)) = pending.pop() {
@@ -862,6 +884,12 @@ impl<'a, 'b> Body<'a, 'b> {
                             binding.pending = input;
                             if let Some(input) = input {
                                 self.inference.observe(input, name.range());
+                            } else if !failed
+                                && binding.ty.is_none()
+                                && let Some(module) = later
+                            {
+                                self.later_bindings
+                                    .insert(name.range().start, (name, module));
                             }
                         }
                     }
@@ -1119,9 +1147,17 @@ impl<'a, 'b> Body<'a, 'b> {
                 None
             }
             NodeKind::Function if declaration_name(node).is_none() => {
-                context::function_values(node).0.and_then(|_| {
+                let ty = context::function_values(node).0.and_then(|_| {
                     Signature::read(node, self.types, self.syntax_errors)?.callable_type
-                })
+                });
+                if ty.is_none() {
+                    self.leave_to(node, "M10");
+                }
+                ty
+            }
+            NodeKind::Closure => {
+                self.leave_to(node, "M10");
+                None
             }
             NodeKind::Interpolated => Some("str".into()),
             NodeKind::Parameter => {
@@ -1133,6 +1169,8 @@ impl<'a, 'b> Body<'a, 'b> {
         if let Some(ty) = ty {
             self.evaluate(node, ty.clone());
             self.remember(node, ty);
+        } else {
+            self.inherit_undecided(node);
         }
         if let Some(expected) = expected {
             self.select_literal(node, expected);
@@ -1244,6 +1282,11 @@ impl<'a, 'b> Body<'a, 'b> {
         });
         let value = multiple::Part::Direct(rhs).value(self, expected.as_deref());
         self.assign_value(name, kind, value);
+        if let Some(pending) = self.local(name.text()).and_then(|binding| binding.pending)
+            && self.list_shapes.contains_key(&rhs.id())
+        {
+            self.remember_pending(rhs, pending);
+        }
     }
 
     fn assign_value(&mut self, name: Token<'a>, kind: BindingKind, value: multiple::Value) {
@@ -1270,6 +1313,7 @@ impl<'a, 'b> Body<'a, 'b> {
             converted,
             empty_list,
             site,
+            later,
         } = value;
         if let Some(scope) = scope {
             let binding = &self.scopes[scope][spelling];
@@ -1386,6 +1430,9 @@ impl<'a, 'b> Body<'a, 'b> {
             }
             if let Some(pending) = pending {
                 self.inference.observe(pending, name.range());
+            } else if let Some(module) = later {
+                self.later_bindings
+                    .insert(name.range().start, (name, module));
             }
         }
     }
@@ -1455,6 +1502,9 @@ impl<'a, 'b> Body<'a, 'b> {
             && nodes(value).next().is_none()
             && self.expression_type(value).is_none();
         if !failed && (empty || input.is_some()) && self.inference.nest(receiver, input, value) {
+            if empty && let Some(element) = self.inference.element(receiver) {
+                self.remember_pending(value, element);
+            }
             return;
         }
         if let Some(input) = input {

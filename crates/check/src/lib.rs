@@ -28,10 +28,18 @@ impl Occurrences {
     }
 }
 
+/// A value whose type is left to a named later compiler module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Undecided {
+    pub range: Range<u32>,
+    pub module: &'static str,
+}
+
 /// The semantic results of checking one parsed source file.
 pub struct Checked {
     pub diagnostics: Vec<Diagnostic>,
     occurrences: Occurrences,
+    undecided: Vec<Undecided>,
     /// Source-located control flow and operations for each checked body.
     bodies: Vec<(Range<u32>, names::Graph)>,
 }
@@ -41,6 +49,11 @@ impl Checked {
     pub fn type_at(&self, offset: u32) -> Option<&str> {
         let (_, (end, ty)) = self.occurrences.0.range(..=offset).next_back()?;
         (offset < *end).then_some(ty.as_ref())
+    }
+
+    /// Return the source places that still need a later type-checking module.
+    pub fn undecided(&self) -> &[Undecided] {
+        &self.undecided
     }
 }
 
@@ -80,10 +93,15 @@ pub fn check(source: &Arc<Source>, parsed: &Parsed) -> Checked {
     let mut checked = Checked {
         diagnostics,
         occurrences: Occurrences::default(),
+        undecided: Vec::new(),
         bodies: Vec::new(),
     };
     availability::check(source, root, &syntax_errors, &mut checked.diagnostics);
     names::check(source, root, &mut checked, &syntax_errors);
+    checked
+        .undecided
+        .sort_unstable_by_key(|place| (place.range.start, place.range.end, place.module));
+    checked.undecided.dedup();
     checked
 }
 

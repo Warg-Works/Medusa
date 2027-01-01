@@ -52,7 +52,9 @@ impl<'a> Body<'a, '_> {
             return self.tuple_literal(literal, expected);
         }
         let supplied = expected.and_then(|expected| bracket_element(literal.kind(), &expected.ty));
-        let mut items = nodes(literal);
+        let mut items = nodes(literal).filter(|item| {
+            !self.list_shapes.contains_key(&item.id()) || self.expression_type(*item).is_some()
+        });
         let anchor = items.next();
         let mut origin = expected.and_then(|expected| expected.origin.clone());
         let element = if let Some(ty) = supplied {
@@ -88,19 +90,19 @@ impl<'a> Body<'a, '_> {
         } else {
             // Only a place that asks for a type can reject an empty list here.
             // Everywhere else it stays open, so that inference can settle it.
+            if literal.kind() == NodeKind::List {
+                let depth = nodes(literal)
+                    .filter_map(|item| self.list_shapes.get(&item.id()))
+                    .map(|(_, depth)| *depth)
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                self.list_shapes.insert(literal.id(), (literal, depth));
+            }
             return expected.map(|_| EMPTY_LIST.into());
         };
         for item in nodes(literal) {
             if !self.literal_context(item, Some(&element)) {
-                return None;
-            }
-            let empty = item.kind() == NodeKind::List && nodes(item).next().is_none();
-            if empty && self.expression_type(item).is_none() {
-                // Beside a list it agrees; beside anything else it does not fit.
-                if bracket_element(NodeKind::List, &element).is_some() {
-                    continue;
-                }
-                self.item_error(item, &element, EMPTY_LIST, origin);
                 return None;
             }
             let actual = self.type_for_contract(item, &element)?;

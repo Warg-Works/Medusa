@@ -36,7 +36,7 @@ impl<'a> Records<'a> {
     ) -> Self {
         let mut records = HashMap::new();
         for &record in declarations {
-            if record.kind() != NodeKind::Record {
+            if !matches!(record.kind(), NodeKind::Record | NodeKind::Component) {
                 continue;
             }
             let Some(name) = declaration_name(record) else {
@@ -168,7 +168,6 @@ impl<'a> Postfix<'a> {
                 .propagation
                 .is_some_and(|stop| stop <= part.range().start)
         {
-            self.failed = true;
             self.ty = None;
             self.pending = None;
             return;
@@ -394,6 +393,10 @@ impl<'a> Postfix<'a> {
         }: Link<'a>,
     ) -> Option<ValueType> {
         let member = self.member.take();
+        if prelude && self.base.text() == "tensor" {
+            body.leave_to(self.chain, "M12");
+            return None;
+        }
         if prelude && part.kind() == NodeKind::Arguments {
             if !body.prelude_arguments(self.chain) {
                 return None;
@@ -405,14 +408,14 @@ impl<'a> Postfix<'a> {
                 return Some(ty);
             }
             if member.is_none() {
-                return body.call_prelude(self.base, part);
+                return body.call_prelude(self.chain, self.base, part);
             }
         }
         if direct && member.is_none() && part.kind() == NodeKind::Arguments {
             if let Some(local) = local {
                 return body.call_value(self.base, part, self.ty.as_deref()?, Some(local), true);
             }
-            return body.call(self.base, part, self.ty.take());
+            return body.call(self.chain, self.base, part, self.ty.take());
         }
         if let Some(member) = member.or_else(|| {
             (part.kind() == NodeKind::Member)
@@ -505,6 +508,9 @@ impl<'a> Postfix<'a> {
 
     pub(super) fn result(self, body: &mut Body<'a, '_>) -> Option<ValueType> {
         if self.propagation.is_some() {
+            if !self.failed {
+                body.leave_to(self.chain, "M6");
+            }
             return None;
         }
         if let Some(origin) = self.origin {
@@ -530,6 +536,7 @@ impl<'a> Body<'a, '_> {
 
     fn call(
         &mut self,
+        chain: Node<'a>,
         callee: Node<'a>,
         arguments: Node<'a>,
         callee_type: Option<ValueType>,
@@ -558,9 +565,21 @@ impl<'a> Body<'a, '_> {
             return Some(name.into());
         }
         if let Some(signature) = self.named_signature(callee) {
+            if signature.generic {
+                self.leave_to(chain, "M7");
+                return None;
+            }
             return signature.result.clone();
         }
-        if self.headers.contains_key(name) {
+        if let Some(header) = self.headers.get(name) {
+            if header
+                .overloads
+                .as_ref()
+                .is_some_and(|overloads| overloads.len() > 1)
+            {
+                self.leave_to(chain, "M10");
+                return None;
+            }
             if let Some(ty) = callee_type {
                 return self.call_value(
                     callee,
@@ -572,14 +591,23 @@ impl<'a> Body<'a, '_> {
             }
             return None;
         }
-        self.call_prelude(callee, arguments)
+        self.call_prelude(chain, callee, arguments)
     }
 
-    fn call_prelude(&mut self, callee: Node<'a>, arguments: Node<'a>) -> Option<ValueType> {
+    fn call_prelude(
+        &mut self,
+        chain: Node<'a>,
+        callee: Node<'a>,
+        arguments: Node<'a>,
+    ) -> Option<ValueType> {
         if self.failed.contains(&arguments.id()) {
             return None;
         }
         let name = callee.text();
+        if matches!(name, "Some" | "None" | "Ok" | "Err") {
+            self.leave_to(chain, "M6");
+            return None;
+        }
         if matches!(name, "bool" | "str") {
             return self.call_value(callee, arguments, name, None, false);
         }
@@ -649,7 +677,10 @@ impl<'a> Body<'a, '_> {
         let name = member.text();
         if let Some(fields) = self.records.0.get(receiver) {
             if let Some(field) = fields.get(name) {
-                let ty = field.ty.clone()?;
+                let Some(ty) = field.ty.clone() else {
+                    self.leave_to(chain, "M6");
+                    return None;
+                };
                 let Some(args) = args else { return Some(ty) };
                 if let Some(result) = callable_result(&ty) {
                     return (!self.failed.contains(&args.id())).then(|| result.into());
@@ -688,9 +719,13 @@ impl<'a> Body<'a, '_> {
                     }),
                     "is_empty" => Some("bool".into()),
                     "append" => self.list_append(chain, member, args, list_element(receiver)?),
-                    _ => None,
+                    _ => {
+                        self.leave_to(chain, library_module(receiver));
+                        None
+                    }
                 };
             }
+            self.leave_to(chain, library_module(receiver));
         }
         None
     }
@@ -794,6 +829,18 @@ fn list_write(name: &str) -> bool {
             | "reserve"
             | "try_reserve"
     )
+}
+
+fn library_module(ty: &str) -> &'static str {
+    if ty.ends_with('?') || ty.starts_with("option[") || ty.starts_with("result[") {
+        "M6"
+    } else {
+        match ty.split('[').next().unwrap_or(ty) {
+            "list" | "str" | "bytes" => "M8",
+            "tensor" => "M12",
+            _ => "M11",
+        }
+    }
 }
 
 pub(super) fn string_literal(mut node: Node<'_>) -> Option<&str> {

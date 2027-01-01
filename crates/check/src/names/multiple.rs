@@ -25,6 +25,7 @@ pub(super) struct Value {
     pub(super) failed: bool,
     pub(super) empty_list: bool,
     pub(super) site: Option<Range<u32>>,
+    pub(super) later: Option<&'static str>,
 }
 
 impl<'a> Part<'a> {
@@ -42,6 +43,7 @@ impl<'a> Part<'a> {
                     failed: body.failed.contains(&node.id()),
                     empty_list: node.kind() == NodeKind::List && nodes(node).next().is_none(),
                     site: Some(node.range()),
+                    later: body.later_module(node),
                 }
             }
             Self::Projected(ty) => Value {
@@ -52,6 +54,7 @@ impl<'a> Part<'a> {
                 failed: false,
                 empty_list: false,
                 site: None,
+                later: None,
             },
         }
     }

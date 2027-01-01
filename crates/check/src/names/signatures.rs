@@ -38,6 +38,7 @@ pub(super) struct Signature<'a> {
     pub(super) parameters: Vec<Parameter<'a>>,
     pub(super) result: Option<ValueType>,
     pub(super) callable_type: Option<ValueType>,
+    pub(super) generic: bool,
 }
 
 impl<'a> Signature<'a> {
@@ -87,6 +88,7 @@ impl<'a> Signature<'a> {
             parameters: entries,
             result,
             callable_type,
+            generic: !generics.is_empty(),
         })
     }
 }
@@ -276,6 +278,11 @@ impl<'a> Body<'a, '_> {
         }
         self.apply_list_context(node, expected, None);
         if let Some(ty) = self.expression_type(node) {
+            return Some(ty);
+        }
+        if !expected.is_empty()
+            && let Some(ty) = self.type_empty_items(node, expected)
+        {
             return Some(ty);
         }
         if let Some(pending) = self.open_type(node)
