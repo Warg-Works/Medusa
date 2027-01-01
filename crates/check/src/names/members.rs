@@ -934,13 +934,16 @@ fn builtin_result<'a>(name: &str, input: Option<&'a str>, one_argument: bool) ->
         "chars" => Some("list[char]"),
         "graphemes" => Some("list[str]"),
         "bytes_of" => Some("slice[u8]"),
-        "sum" if one_argument => match sequence_element(input?)? {
-            "i8" | "i16" | "i32" | "i64" => Some("i64"),
-            "u8" | "u16" | "u32" | "u64" => Some("u64"),
-            "f8e4m3fn" | "f8e5m2" | "f16" | "bf16" | "f32" => Some("f32"),
-            ty @ ("i128" | "u128" | "f64") => Some(ty),
-            _ => None,
-        },
+        "sum" if one_argument => {
+            let ty = input?;
+            match sequence_element(ty).or_else(|| super::collections::generated_item(ty))? {
+                "i8" | "i16" | "i32" | "i64" => Some("i64"),
+                "u8" | "u16" | "u32" | "u64" => Some("u64"),
+                "f8e4m3fn" | "f8e5m2" | "f16" | "bf16" | "f32" => Some("f32"),
+                ty @ ("i128" | "u128" | "f64") => Some(ty),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }

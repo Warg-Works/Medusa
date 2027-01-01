@@ -2,7 +2,8 @@
 
 use super::{
     Body, annotated_value,
-    collections::{bracket_element, tuple_items},
+    collections::{bracket_element, dictionary_generator, tuple_items},
+    indexing::dictionary,
     nodes, tokens, words,
 };
 use crate::types::ValueType;
@@ -122,7 +123,9 @@ impl<'a> Body<'a, '_> {
                     },
                 )
             }
-            Paren => (Route::All, operand(inherited)?),
+            Paren if nodes(parent).all(|node| node.kind() != Generator) => {
+                (Route::All, operand(inherited)?)
+            }
             Prefix
                 if tokens(parent)
                     .next()
@@ -158,6 +161,18 @@ impl<'a> Body<'a, '_> {
                 Route::All,
                 inherited?.for_type(bracket_element(parent.kind(), propagated(inherited)?)?.into()),
             ),
+            Dict => (
+                Route::All,
+                inherited?.for_type(propagated(inherited)?.clone()),
+            ),
+            Pair => {
+                if let Some(generator) = dictionary_generator(parent) {
+                    (Route::One(generator.id()), inherited?.clone())
+                } else {
+                    let mut parts = nodes(parent);
+                    return dictionary_context(parts.next()?, parts.next(), inherited);
+                }
+            }
             Tuple => {
                 let kinds = tuple_items(propagated(inherited)?)?;
                 let items = nodes(parent)
@@ -171,6 +186,19 @@ impl<'a> Body<'a, '_> {
             _ => return None,
         })
     }
+}
+
+pub(super) fn dictionary_context(
+    key: Node<'_>,
+    value: Option<Node<'_>>,
+    inherited: Option<&Expected>,
+) -> Option<(Route, Expected)> {
+    let (key_type, value_type) = dictionary(propagated(inherited)?)?;
+    let types = HashMap::from([
+        (key.id(), key_type.into()),
+        (value?.id(), value_type.into()),
+    ]);
+    Some((Route::Items(types), inherited?.clone()))
 }
 
 fn operand(inherited: Option<&Expected>) -> Option<Expected> {

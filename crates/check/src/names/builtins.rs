@@ -1,7 +1,8 @@
 //! Contracts for the prelude calls checked by the front end.
 
 use super::{
-    Body, arithmetic::numeric, members::sequence_element, nodes, signatures::Passing, words,
+    Body, arithmetic::numeric, collections::generated_item, members::sequence_element, nodes,
+    signatures::Passing, words,
 };
 use crate::{numbers::integer_type, types::ValueType};
 use syntax::{Node, NodeKind};
@@ -16,6 +17,7 @@ pub(super) enum Kind {
     Numeric,
     Sized,
     Collection,
+    Generator,
 }
 
 impl Kind {
@@ -27,6 +29,7 @@ impl Kind {
             Self::Integer => integer_type(ty).is_some(),
             Self::Numeric => numeric(ty),
             Self::Sized => ty == "str" || Self::Collection.accepts(ty),
+            Self::Generator => generated_item(ty).is_some(),
             Self::Collection => {
                 ty == "bytes"
                     || ty.split_once('[').is_some_and(|(kind, _)| {
@@ -57,6 +60,7 @@ impl Kind {
             Self::Numeric => "a number",
             Self::Sized => "text or a collection",
             Self::Collection => "a collection",
+            Self::Generator => "a generator",
         }
     }
 }
@@ -175,7 +179,15 @@ impl<'a> Body<'a, '_> {
             let name = words(callee).next()?;
             let first = parts.next()?;
             if first.kind() == NodeKind::Arguments {
-                let parameters = if matches!(name.text(), "min" | "max") {
+                let generator = matches!(name.text(), "sum" | "min" | "max")
+                    && nodes(first)
+                        .next()
+                        .and_then(super::argument_value)
+                        .and_then(|arg| self.expression_type(arg))
+                        .is_some_and(|ty| generated_item(&ty).is_some());
+                let parameters = if generator {
+                    const { &[positional("values", Kind::Generator)] }
+                } else if matches!(name.text(), "min" | "max") {
                     if nodes(first)
                         .filter(|arg| arg.kind() != NodeKind::Argument)
                         .nth(1)
@@ -212,6 +224,7 @@ impl<'a> Body<'a, '_> {
         let Some(b) = positional.next() else {
             let ty = self.expression_type(a)?;
             return sequence_element(&ty)
+                .or_else(|| generated_item(&ty))
                 .or((ty.as_ref() == "bytes").then_some("u8"))
                 .map(ValueType::from);
         };

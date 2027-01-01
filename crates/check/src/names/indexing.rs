@@ -1,8 +1,12 @@
 //! Check collection indices, slice bounds and loop input types.
 
 use super::{
-    Body, arithmetic::numeric, calls::top_level, collections::tuple_items,
-    members::sequence_element, nodes,
+    Body,
+    arithmetic::numeric,
+    calls::top_level,
+    collections::{generated_item, tuple_items},
+    members::sequence_element,
+    nodes,
 };
 use crate::{has_syntax_error, numbers::integer_type, scalar::Known, types::ValueType};
 use report::{Diagnostic, Span};
@@ -69,6 +73,7 @@ impl Body<'_, '_> {
         let sequence = indexed_sequence_element(receiver);
         if dict.is_none() && tuple.is_none() && sequence.is_none() {
             return if self.not_iterable(receiver)
+                || generated_item(receiver).is_some()
                 || receiver == "str"
                 || receiver.starts_with("set[")
             {
@@ -181,6 +186,7 @@ impl Body<'_, '_> {
             "str" => Some("char"),
             "bytes" => Some("u8"),
             ty => sequence_element(ty)
+                .or_else(|| generated_item(ty))
                 .or_else(|| ty.strip_prefix("set[")?.strip_suffix(']'))
                 .or_else(|| dictionary(ty).map(|(key, _)| key)),
         };
@@ -234,7 +240,7 @@ fn sequence_index_type(element: &str, index: Node<'_>) -> ValueType {
     }
 }
 
-fn dictionary(ty: &str) -> Option<(&str, &str)> {
+pub(super) fn dictionary(ty: &str) -> Option<(&str, &str)> {
     let mut args = top_level(ty.strip_prefix("dict[")?.strip_suffix(']')?, ',');
     Some((args.next()?.trim(), args.next()?.trim()))
 }

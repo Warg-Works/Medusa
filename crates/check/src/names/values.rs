@@ -385,6 +385,7 @@ impl<'a> Body<'a, '_> {
                             _ => None,
                         }
                     }
+                    "move" => return Some(ty),
                     _ => None,
                 }
             };
@@ -423,5 +424,14 @@ impl<'a> Body<'a, '_> {
             )
             .at(Span::new(self.source, operator.range())),
         );
+    }
+}
+
+pub(super) fn prefix_module(node: Node<'_>) -> Option<&'static str> {
+    match tokens(node).next()?.text() {
+        "borrow" => Some("M4"),
+        "shared" | "weak" => Some("M11"),
+        "await" | "spawn" => Some("M18"),
+        _ => None,
     }
 }

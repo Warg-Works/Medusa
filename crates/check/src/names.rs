@@ -343,6 +343,7 @@ struct Frame<'a, 'b, I> {
     outer_graph: Option<OuterBody>,
     function: Option<Node<'a>>,
     match_subject: Option<Node<'a>>,
+    comprehension_key: Option<Node<'a>>,
     multiple: Option<multiple::Multiple<'a>>,
     path: values::Path<'a>,
 }
@@ -547,6 +548,9 @@ impl<'a, 'b> Body<'a, 'b> {
                             self.begin_join(node, entry, expected.as_ref());
                         }
                         let parent = levels.last();
+                        let comprehension_key = parent
+                            .filter(|frame| kind == Generator && frame.node.kind() == Pair)
+                            .and_then(|frame| nodes(frame.node).next());
                         let match_suite =
                             kind == Suite && parent.is_some_and(|frame| frame.node.kind() == Match);
                         let match_subject = match kind {
@@ -626,14 +630,18 @@ impl<'a, 'b> Body<'a, 'b> {
                                 None,
                             ),
                         };
-                        let child_context = self.child_context(
-                            node,
-                            bind_after,
-                            expected.as_ref(),
-                            result_type.as_ref(),
-                            expression_body,
-                            match_suite,
-                        );
+                        let child_context = if let Some(key) = comprehension_key {
+                            context::dictionary_context(key, nodes(node).next(), expected.as_ref())
+                        } else {
+                            self.child_context(
+                                node,
+                                bind_after,
+                                expected.as_ref(),
+                                result_type.as_ref(),
+                                expression_body,
+                                match_suite,
+                            )
+                        };
                         let errors_before = self.checked.diagnostics.len();
                         let call = levels
                             .last()
@@ -651,6 +659,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             children: evaluation_children(
                                 node,
                                 multiple.as_ref().map(|parts| parts.values_start()),
+                                comprehension_key,
                             )
                             .filter(move |child| {
                                 damaged_initializer.is_none_or(|start| child.range().start < start)
@@ -671,6 +680,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             outer_graph,
                             function,
                             match_subject,
+                            comprehension_key,
                             multiple,
                             path: values::Path::new(node, entry, self, match_suite, guard_miss),
                         });
@@ -774,6 +784,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             frame.expected.as_ref(),
                             postfix,
                             reachable,
+                            frame.comprehension_key,
                         );
                     }
                     end = end.and_then(|block| self.finish_edge(frame.node, frame.function, block));
@@ -1051,6 +1062,7 @@ impl<'a, 'b> Body<'a, 'b> {
         expected: Option<&context::Expected>,
         postfix: Option<ValueType>,
         reachable: bool,
+        comprehension_key: Option<Node<'a>>,
     ) {
         if (node.kind() == NodeKind::Assignment || bind_after.is_some())
             && has_syntax_error(node, self.syntax_errors)
@@ -1109,6 +1121,12 @@ impl<'a, 'b> Body<'a, 'b> {
         let ty = match node.kind() {
             NodeKind::Chain => postfix,
             NodeKind::Paren | NodeKind::Prefix => nodes(node).next().and_then(|value| {
+                if node.kind() == NodeKind::Prefix
+                    && let Some(module) = values::prefix_module(node)
+                {
+                    self.leave_to(node, module);
+                    return None;
+                }
                 self.wrapped_literal(node, value);
                 if node.kind() == NodeKind::Paren {
                     if let Some(origin) = self.origins.get(&value.id()).copied() {
@@ -1156,7 +1174,8 @@ impl<'a, 'b> Body<'a, 'b> {
             | NodeKind::List
             | NodeKind::Set
             | NodeKind::Tuple
-            | NodeKind::Generator => self.finish_value(node, expected),
+            | NodeKind::Dict => self.finish_value(node, expected),
+            NodeKind::Generator => self.finish_generator(node, comprehension_key, expected),
             NodeKind::If | NodeKind::ElseIf | NodeKind::While => {
                 if let Some(condition) = nodes(node).next() {
                     self.check_condition(condition);
@@ -1238,10 +1257,10 @@ impl<'a, 'b> Body<'a, 'b> {
         node: Node<'a>,
         expected: Option<&context::Expected>,
     ) -> Option<ValueType> {
-        let values: Vec<_> = if node.kind() == NodeKind::Match {
-            conditions::match_values(node).collect()
-        } else {
-            nodes(node).collect()
+        let values: Vec<_> = match node.kind() {
+            NodeKind::Match => conditions::match_values(node).collect(),
+            NodeKind::Dict => collections::dictionary_operands(node).collect(),
+            _ => nodes(node).collect(),
         };
         self.constrain_value_items(node, expected, &values);
         let late_expected = expected.cloned();
@@ -1304,9 +1323,7 @@ impl<'a, 'b> Body<'a, 'b> {
             NodeKind::List | NodeKind::Set | NodeKind::Tuple => {
                 self.collection_literal(node, expected)
             }
-            NodeKind::Generator => nodes(node)
-                .next()
-                .and_then(|value| self.expression_type(value)),
+            NodeKind::Dict => self.dictionary_literal(node, expected),
             _ => None,
         }
     }
@@ -1595,10 +1612,11 @@ fn damaged_initializer(node: Node<'_>, syntax_errors: &[u32]) -> Option<u32> {
     syntax_error_in(start..node.range().end, syntax_errors).then_some(start)
 }
 
-fn evaluation_children(
-    node: Node<'_>,
+fn evaluation_children<'a>(
+    node: Node<'a>,
     values_start: Option<u32>,
-) -> impl Iterator<Item = Node<'_>> {
+    comprehension_key: Option<Node<'a>>,
+) -> impl Iterator<Item = Node<'a>> {
     let test = (node.kind() == NodeKind::Conditional)
         .then(|| nodes(node).nth(1))
         .flatten();
@@ -1607,10 +1625,16 @@ fn evaluation_children(
             && values_start.is_none_or(|start| child.range().start >= start)
     });
     // Comprehension clauses introduce names before the leading result runs.
+    if collections::dictionary_generator(node).is_some() {
+        children.next();
+    }
     let result = (node.kind() == NodeKind::Generator)
         .then(|| children.next())
         .flatten();
-    test.into_iter().chain(children).chain(result)
+    test.into_iter()
+        .chain(children)
+        .chain(comprehension_key)
+        .chain(result)
 }
 
 fn local_binding(node: Node<'_>) -> (Option<usize>, Option<Token<'_>>) {

@@ -1,6 +1,6 @@
 //! Record source values that need a later type-checking module.
 
-use super::{Body, conditions::match_values, nodes};
+use super::{Body, collections::dictionary_operands, conditions::match_values, nodes};
 use crate::{Undecided, types::ValueType};
 use report::{Diagnostic, Span};
 use syntax::{Node, NodeKind};
@@ -50,6 +50,7 @@ impl<'a> Body<'a, '_> {
     pub(super) fn inherit_undecided(&mut self, node: Node<'a>) {
         let module = match node.kind() {
             NodeKind::Match => match_values(node).find_map(|value| self.later_module(value)),
+            NodeKind::Dict => dictionary_operands(node).find_map(|value| self.later_module(value)),
             NodeKind::Paren
             | NodeKind::Prefix
             | NodeKind::Binary
