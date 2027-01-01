@@ -1,14 +1,25 @@
 //! Select a lossless common scalar type without widening either source binding.
 
-use super::{Body, bits::integer_bits, nodes, rules::Rule, tokens, words};
+use super::{Body, bits::integer_bits, flow::BlockId, nodes, rules::Rule, tokens, words};
 use crate::states::TypeState;
 use crate::{
+    inference::Pending,
     numbers::integer_type,
     scalar::{Integer, Known},
     types::ValueType,
 };
 use report::{Diagnostic, Span};
 use syntax::{Element, Node, NodeKind, Token};
+
+/// An arithmetic prefix whose check must run even if an operand stays open.
+pub(super) struct WaitingPrefix<'a> {
+    node: Node<'a>,
+    peer: Option<Node<'a>>,
+    expected: Option<ValueType>,
+    output: Pending,
+    block: BlockId,
+    reachable: bool,
+}
 
 impl<'a> Body<'a, '_> {
     /// The integer arithmetic policies are built-ins only when the name is visible.
@@ -104,7 +115,80 @@ impl<'a> Body<'a, '_> {
         Some((a_ty, b_ty))
     }
 
-    pub(super) fn arithmetic_type(
+    pub(super) fn check_arithmetic(
+        &mut self,
+        node: Node<'a>,
+        expected: Option<ValueType>,
+        reachable: bool,
+    ) -> Option<ValueType> {
+        if tokens(node).all(|token| arithmetic_action(token.text()).is_some())
+            && let Some((index, first_open)) = nodes(node)
+                .enumerate()
+                .find(|&(_, node)| matches!(self.type_state(node), TypeState::Open(_)))
+        {
+            let peer = (index >= 2
+                && nodes(node)
+                    .take(index)
+                    .all(|operand| self.literals.untyped(operand).is_some()))
+            .then_some(first_open);
+            let late_expected = expected.clone();
+            self.defer_value(node, nodes(node), move |body| {
+                body.arithmetic_with_peer(node, peer, late_expected.as_deref(), reachable)
+            });
+            if index >= 2
+                && let TypeState::Open(output) = self.states.at(node)
+            {
+                self.arithmetic_prefixes.push(WaitingPrefix {
+                    node,
+                    peer,
+                    expected,
+                    output,
+                    block: self.block,
+                    reachable,
+                });
+            }
+            for operand in nodes(node) {
+                self.literals.hold(operand);
+            }
+            return None;
+        }
+        self.arithmetic_type(node, expected.as_deref(), reachable)
+    }
+
+    pub(super) fn check_unsettled_prefixes(&mut self) {
+        let block = self.block;
+        for prefix in std::mem::take(&mut self.arithmetic_prefixes) {
+            if !matches!(self.type_state(prefix.node), TypeState::Open(_)) {
+                continue;
+            }
+            self.block = prefix.block;
+            self.late_slot = Some(prefix.output);
+            self.arithmetic_with_peer(
+                prefix.node,
+                prefix.peer,
+                prefix.expected.as_deref(),
+                prefix.reachable,
+            );
+            self.late_slot = None;
+        }
+        self.block = block;
+    }
+
+    fn arithmetic_with_peer(
+        &mut self,
+        node: Node<'a>,
+        peer: Option<Node<'a>>,
+        expected: Option<&str>,
+        reachable: bool,
+    ) -> Option<ValueType> {
+        let peer = peer.and_then(|peer| match self.type_state(peer) {
+            TypeState::Known(ty) if numeric(&ty) => Some(ty),
+            _ => None,
+        });
+        self.arithmetic_type(node, peer.as_deref().or(expected), reachable)
+    }
+
+    fn arithmetic_type(
         &mut self,
         node: Node<'a>,
         expected: Option<&str>,

@@ -172,6 +172,7 @@ pub(super) fn check(
                 deferred: HashMap::new(),
                 deferred_diagnostics: Vec::new(),
                 item_clashes: Vec::new(),
+                arithmetic_prefixes: Vec::new(),
                 origins: HashMap::new(),
                 cast_arguments: HashSet::new(),
                 graph: Graph::new(),
@@ -183,6 +184,7 @@ pub(super) fn check(
                 first_scope: 0,
             };
             body.check_uses(declaration);
+            body.check_unsettled_prefixes();
             body.report_item_clashes();
             body.checked
                 .diagnostics
@@ -453,6 +455,7 @@ struct Body<'a, 'b> {
     deferred: HashMap<Pending, deferred::Deferred<'a, 'b>>,
     deferred_diagnostics: Vec<Diagnostic>,
     item_clashes: Vec<collections::ItemClash<'a>>,
+    arithmetic_prefixes: Vec<arithmetic::WaitingPrefix<'a>>,
     origins: HashMap<usize, Token<'a>>,
     cast_arguments: HashSet<usize>,
     graph: Graph,
@@ -1582,19 +1585,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 let expected = expected
                     .filter(|expected| !matches!(expected.direct, context::Direct::Compound { .. }))
                     .map(|expected| expected.ty.clone());
-                let late_expected = expected.clone();
-                if tokens(node).all(|token| arithmetic::arithmetic_action(token.text()).is_some())
-                    && self.defer_value(node, nodes(node), move |body| {
-                        body.arithmetic_type(node, late_expected.as_deref(), reachable)
-                    })
-                {
-                    for operand in nodes(node) {
-                        self.literals.hold(operand);
-                    }
-                    None
-                } else {
-                    self.arithmetic_type(node, expected.as_deref(), reachable)
-                }
+                self.check_arithmetic(node, expected, reachable)
             }
             NodeKind::Comparison
                 if !matches!(
