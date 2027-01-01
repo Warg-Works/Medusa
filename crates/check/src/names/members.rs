@@ -194,10 +194,7 @@ impl<'a> Postfix<'a> {
             self.member = words(part).next();
             return;
         }
-        if part.kind() == NodeKind::Arguments
-            && let Some(place) = self.constant_list_write(body)
-        {
-            body.constant_write(place, false, None);
+        if part.kind() == NodeKind::Arguments && self.check_constant_list_write(body, part) {
             self.failed = true;
             self.member = None;
             self.pending = None;
@@ -272,6 +269,19 @@ impl<'a> Postfix<'a> {
         }
         self.pending?;
         body.inference.is_open_list(place.pending?).then_some(place)
+    }
+
+    fn check_constant_list_write(&self, body: &mut Body<'a, '_>, args: Node<'a>) -> bool {
+        let (Some(member), Some(place)) = (self.member, self.constant_list_write(body)) else {
+            return false;
+        };
+        // Reject a malformed append call before reporting a write to the constant.
+        if member.text() != "append" || body.check_builtin_arguments(member, args, APPEND) {
+            body.constant_write(place, false, None);
+        } else if let Some(pending) = place.pending {
+            body.inference.report_type_error(pending);
+        }
+        true
     }
 
     fn convert(
@@ -412,8 +422,7 @@ impl<'a> Postfix<'a> {
             if let Some(receiver) = receiver {
                 prefix.ty = body.inference.known(receiver);
                 if link.part.kind() == NodeKind::Arguments {
-                    if let Some(place) = prefix.constant_list_write(body) {
-                        body.constant_write(place, false, None);
+                    if prefix.check_constant_list_write(body, link.part) {
                         return None;
                     }
                     prefix.bind_late(body, link.part, link.local.or(prefix.origin));
