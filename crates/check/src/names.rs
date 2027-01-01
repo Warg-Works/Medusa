@@ -501,7 +501,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             self.enter_scope(node);
                         }
                         if matches!(kind, If | Match) || joins::is_loop(kind) {
-                            self.begin_join(node, entry);
+                            self.begin_join(node, entry, expected.as_ref());
                         }
                         let parent = levels.last();
                         let match_suite =

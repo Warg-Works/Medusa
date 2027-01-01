@@ -1,7 +1,9 @@
 //! Contracts for the prelude calls checked by the front end.
 
-use super::{Body, arithmetic::numeric, nodes, signatures::Passing, words};
-use crate::numbers::integer_type;
+use super::{
+    Body, arithmetic::numeric, members::sequence_element, nodes, signatures::Passing, words,
+};
+use crate::{numbers::integer_type, types::ValueType};
 use syntax::{Node, NodeKind};
 
 /// The kind of an input the prelude accepts without a source annotation.
@@ -97,6 +99,14 @@ const PAIR: &[BuiltinParameter] = &[
     positional("a", Kind::Integer),
     positional("b", Kind::Integer),
 ];
+const TWO_VALUES: &[BuiltinParameter] = &[positional("a", Kind::Any), positional("b", Kind::Any)];
+const STATISTIC: &[BuiltinParameter] = &[
+    positional("values", Kind::Collection),
+    default("axis", Kind::Any),
+    default("keepdims", Kind::Bool),
+    default("nan_policy", Kind::Any),
+    default("accum", Kind::Any),
+];
 
 fn prelude(name: &str) -> Option<&'static [BuiltinParameter]> {
     use Kind::*;
@@ -129,17 +139,7 @@ fn prelude(name: &str) -> Option<&'static [BuiltinParameter]> {
                 ]
             }
         }
-        "sum" => {
-            const {
-                &[
-                    positional("values", Collection),
-                    default("axis", Any),
-                    default("keepdims", Bool),
-                    default("nan_policy", Any),
-                    default("accum", Any),
-                ]
-            }
-        }
+        "sum" => STATISTIC,
         _ => return None,
     })
 }
@@ -178,7 +178,20 @@ impl<'a> Body<'a, '_> {
             }
             let first = parts.next()?;
             if first.kind() == NodeKind::Arguments {
-                Some((name, first, prelude(name.text())?))
+                let parameters = if matches!(name.text(), "min" | "max") {
+                    if nodes(first)
+                        .filter(|arg| arg.kind() != NodeKind::Argument)
+                        .nth(1)
+                        .is_some()
+                    {
+                        TWO_VALUES
+                    } else {
+                        STATISTIC
+                    }
+                } else {
+                    prelude(name.text())?
+                };
+                Some((name, first, parameters))
             } else if first.kind() == NodeKind::Member && self.visible_policy(name.text()) {
                 let member = words(first).next()?;
                 let args = parts
@@ -192,5 +205,24 @@ impl<'a> Body<'a, '_> {
         check().is_none_or(|(name, args, parameters)| {
             self.check_builtin_arguments(name, args, parameters)
         })
+    }
+
+    pub(super) fn extremum(&mut self, args: Node<'a>) -> Option<ValueType> {
+        let mut positional = nodes(args).filter(|arg| arg.kind() != NodeKind::Argument);
+        let a = positional.next()?;
+        let Some(b) = positional.next() else {
+            let ty = self.expression_type(a)?;
+            return sequence_element(&ty)
+                .or((ty.as_ref() == "bytes").then_some("u8"))
+                .map(ValueType::from);
+        };
+        let peer = self.peer_type([a, b])?;
+        let a = self.type_with_peer(a, &peer, false)?;
+        let actual = self.type_with_peer(b, &peer, false)?;
+        if a != actual {
+            self.argument_type_error(b, Some("b"), &a, &actual, None);
+            return None;
+        }
+        Some(a)
     }
 }

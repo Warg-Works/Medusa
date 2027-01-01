@@ -96,17 +96,21 @@ impl Body<'_, '_> {
         {
             return None;
         }
-        let expected = expected.map_or("", |expected| expected.ty.as_ref());
+        let expected = expected
+            .filter(|expected| !matches!(expected.direct, super::context::Direct::Compound { .. }));
+        let context = expected
+            .map(|expected| expected.ty.clone())
+            .or_else(|| self.peer_type([first, last]));
+        let peer = context.as_deref().unwrap_or("");
         if self.never(first) {
-            return self.type_for_contract(last, expected);
+            return self.type_with_peer(last, peer, false);
         }
         if self.never(last) {
-            return self.type_for_contract(first, expected);
+            return self.type_with_peer(first, peer, false);
         }
-        let a = self.type_for_contract(first, expected)?;
-        let b = self.type_for_contract(last, expected)?;
-        if !expected.is_empty()
-            && super::list_element(expected).is_none()
+        let a = self.type_with_peer(first, peer, false)?;
+        let b = self.type_with_peer(last, peer, false)?;
+        if expected.is_some_and(|expected| super::list_element(&expected.ty).is_none())
             && (a.as_ref() == super::collections::EMPTY_LIST
                 || b.as_ref() == super::collections::EMPTY_LIST)
         {

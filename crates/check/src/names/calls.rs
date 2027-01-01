@@ -310,24 +310,35 @@ impl<'a, 'b> Body<'a, 'b> {
                     ),
                     Input::Positional(ty, origin) => (None, ty.as_ref(), *origin),
                 };
-                let argument =
-                    name.map_or_else(|| "Argument".to_owned(), |name| format!("Argument {name}"));
-                let mut error = Diagnostic::error(
-                    "M2025",
-                    format!("{argument} has type {actual}, expected {spelling}"),
-                )
-                .at(Span::new(self.source, value.range()));
-                if let Some(related) = related {
-                    let label = name.map_or_else(
-                        || format!("Callable declared here; expected {spelling}"),
-                        |name| format!("Parameter {name}: {spelling}"),
-                    );
-                    error = error.with_related(label, Span::new(self.source, related.range()));
-                }
-                self.checked.diagnostics.push(error);
-                self.failed.insert(value.id());
+                self.argument_type_error(value, name, spelling, &actual, related);
             }
         }
+    }
+
+    pub(super) fn argument_type_error(
+        &mut self,
+        value: Node<'_>,
+        name: Option<&str>,
+        expected: &str,
+        actual: &str,
+        related: Option<Token<'_>>,
+    ) {
+        let argument =
+            name.map_or_else(|| "Argument".to_owned(), |name| format!("Argument {name}"));
+        let mut error = Diagnostic::error(
+            "M2025",
+            format!("{argument} has type {actual}, expected {expected}"),
+        )
+        .at(Span::new(self.source, value.range()));
+        if let Some(related) = related {
+            let label = name.map_or_else(
+                || format!("Callable declared here; expected {expected}"),
+                |name| format!("Parameter {name}: {expected}"),
+            );
+            error = error.with_related(label, Span::new(self.source, related.range()));
+        }
+        self.checked.diagnostics.push(error);
+        self.failed.insert(value.id());
     }
 
     fn positional_arguments(

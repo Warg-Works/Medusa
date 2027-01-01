@@ -1,6 +1,11 @@
 //! Carry only changed bindings across reachable control-flow edges.
 
-use super::{Binding, Body, flow::BlockId, nodes, tokens};
+use super::{
+    Binding, Body,
+    context::{Direct, Expected},
+    flow::BlockId,
+    nodes, tokens,
+};
 use crate::{inference::Inference, types::ValueType};
 use report::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -22,13 +27,13 @@ pub(super) struct Join<'a> {
     loop_edges: Option<LoopEdges<'a>>,
 }
 
-/// One header disagreement per binding and the first two differing break types.
+/// One header disagreement per binding and the reachable breaks that supply a result.
 #[derive(Default)]
 struct LoopEdges<'a> {
     header: Option<BlockId>,
     rejected: HashMap<Slot<'a>, (Node<'a>, Binding<'a>)>,
-    first: Option<(Range<u32>, ValueType)>,
-    conflict: Option<(Range<u32>, ValueType)>,
+    breaks: Vec<Node<'a>>,
+    expected: Option<Expected>,
 }
 
 /// At most two different types are needed to explain a conflict.
@@ -39,7 +44,12 @@ struct Agreement<'a> {
 }
 
 impl<'a> Body<'a, '_> {
-    pub(super) fn begin_join(&mut self, node: Node<'a>, entry: BlockId) {
+    pub(super) fn begin_join(
+        &mut self,
+        node: Node<'a>,
+        entry: BlockId,
+        expected: Option<&Expected>,
+    ) {
         self.joins.push(Join {
             node,
             scope_count: self.scopes.len() - usize::from(node.kind() == NodeKind::For),
@@ -47,7 +57,15 @@ impl<'a> Body<'a, '_> {
             undo: HashMap::new(),
             paths: 0,
             exits: HashMap::new(),
-            loop_edges: is_loop(node.kind()).then(LoopEdges::default),
+            loop_edges: is_loop(node.kind()).then(|| LoopEdges {
+                expected: expected
+                    .filter(|expected| {
+                        node.kind() == NodeKind::Loop
+                            && !matches!(expected.direct, Direct::Compound { .. })
+                    })
+                    .cloned(),
+                ..LoopEdges::default()
+            }),
         });
     }
 
@@ -137,6 +155,14 @@ impl<'a> Body<'a, '_> {
             .find(|&index| self.joins[index].loop_edges.is_some())
     }
 
+    pub(super) fn break_context(&self) -> Option<Expected> {
+        self.joins[self.loop_index(self.first_join)?]
+            .loop_edges
+            .as_ref()?
+            .expected
+            .clone()
+    }
+
     pub(super) fn save_loop_edge(&mut self, index: usize, node: Node<'a>, end: BlockId) {
         let depth = self.joins[index].scope_count;
         if node.kind() == NodeKind::Break {
@@ -153,22 +179,9 @@ impl<'a> Body<'a, '_> {
             if !self.arrive(index, Some(end), changes) {
                 return;
             }
-            let value = match nodes(node).next() {
-                Some(value) if !self.failed.contains(&value.id()) => {
-                    self.expression_type(value).map(|ty| (value.range(), ty))
-                }
-                Some(_) => None,
-                None => Some((join_place(node), "unit".into())),
-            };
-            if let Some(value) = value {
+            if self.joins[index].node.kind() == NodeKind::Loop {
                 let edges = self.joins[index].loop_edges.as_mut().expect("break target");
-                if let Some(first) = &edges.first {
-                    if first.1 != value.1 {
-                        edges.conflict.get_or_insert(value);
-                    }
-                } else {
-                    edges.first = Some(value);
-                }
+                edges.breaks.push(node);
             }
             return;
         }
@@ -223,10 +236,8 @@ impl<'a> Body<'a, '_> {
                 self.join_error(node, name, entry, &state, edge);
                 rejected.insert((scope, name));
             }
-            if node.kind() == NodeKind::Loop
-                && let Some((place, ty)) = edges.first
-            {
-                self.loop_result(node, place, ty, edges.conflict);
+            if node.kind() == NodeKind::Loop {
+                self.loop_result(node, edges.breaks, edges.expected);
             }
         }
         self.join_exits(node, join.exits, join.paths, &rejected);
@@ -240,13 +251,36 @@ impl<'a> Body<'a, '_> {
         self.graph.after(join.target)
     }
 
-    fn loop_result(
-        &mut self,
-        node: Node<'a>,
-        place: Range<u32>,
-        ty: ValueType,
-        conflict: Option<(Range<u32>, ValueType)>,
-    ) {
+    fn loop_result(&mut self, node: Node<'a>, breaks: Vec<Node<'a>>, expected: Option<Expected>) {
+        let peer = expected.map(|expected| expected.ty).or_else(|| {
+            self.peer_type(
+                breaks
+                    .iter()
+                    .filter_map(|&jump| nodes(jump).next())
+                    .filter(|value| !self.failed.contains(&value.id())),
+            )
+        });
+        let mut first = None;
+        let mut conflict = None;
+        for jump in breaks {
+            let value = match nodes(jump).next() {
+                Some(value) if !self.failed.contains(&value.id()) => self
+                    .type_with_peer(value, peer.as_deref().unwrap_or(""), false)
+                    .map(|ty| (value.range(), ty)),
+                Some(_) => None,
+                None => Some((join_place(jump), "unit".into())),
+            };
+            if let Some((place, ty)) = value {
+                match &first {
+                    None => first = Some((place, ty)),
+                    Some((_, first_ty)) if first_ty != &ty => {
+                        conflict.get_or_insert((place, ty));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let Some((place, ty)) = first else { return };
         if let Some((other, other_ty)) = conflict {
             self.checked.diagnostics.push(
                 Diagnostic::error(

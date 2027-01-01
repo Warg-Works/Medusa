@@ -183,8 +183,8 @@ impl<'a> Body<'a, '_> {
 
     fn call(
         &mut self,
-        callee: Node<'_>,
-        arguments: Node<'_>,
+        callee: Node<'a>,
+        arguments: Node<'a>,
         callee_type: Option<ValueType>,
     ) -> Option<ValueType> {
         if self.failed.contains(&callee.id()) {
@@ -221,6 +221,9 @@ impl<'a> Body<'a, '_> {
         }
         if matches!(name, "bool" | "str") {
             return self.call_value(callee, arguments, name, None, false);
+        }
+        if matches!(name, "min" | "max") {
+            return self.extremum(arguments);
         }
         let mut supplied = nodes(arguments);
         let input = supplied
@@ -502,7 +505,6 @@ fn builtin_result<'a>(name: &str, input: Option<&'a str>, one_argument: bool) ->
         "chars" => Some("list[char]"),
         "graphemes" => Some("list[str]"),
         "bytes_of" => Some("slice[u8]"),
-        "min" | "max" => input.map(|ty| sequence_element(ty).unwrap_or(ty)),
         "sum" if one_argument => match sequence_element(input?)? {
             "i8" | "i16" | "i32" | "i64" => Some("i64"),
             "u8" | "u16" | "u32" | "u64" => Some("u64"),

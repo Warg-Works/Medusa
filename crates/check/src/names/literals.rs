@@ -120,6 +120,57 @@ impl<'a> Body<'a, '_> {
         self.select_number(node, expected, None)
     }
 
+    /// Prefer a typed peer; two untyped numbers use the floating type if either is floating.
+    pub(super) fn peer_type<'n>(
+        &self,
+        peers: impl IntoIterator<Item = Node<'n>>,
+    ) -> Option<ValueType> {
+        let mut fallback: Option<ValueType> = None;
+        for peer in peers {
+            let Some(ty) = self.expression_type(peer) else {
+                continue;
+            };
+            if self.literals.untyped(peer).is_none()
+                && (super::members::string_literal(peer).is_none() || ty.as_ref() == "char")
+            {
+                return Some(ty);
+            }
+            if fallback.is_none()
+                || (ty.as_ref() == "f64"
+                    && fallback
+                        .as_deref()
+                        .is_some_and(|ty| integer_type(ty).is_some()))
+            {
+                fallback = Some(ty);
+            }
+        }
+        fallback
+    }
+
+    pub(super) fn type_with_peer(
+        &mut self,
+        node: Node<'_>,
+        peer: &str,
+        allow_wider_integer: bool,
+    ) -> Option<ValueType> {
+        if let Some(literal) = self.literals.untyped(node) {
+            let integers = integer_type(peer).is_some();
+            // Integer comparisons use mathematical values, even at different widths.
+            let context = if integers
+                && (literal.default_type() == "f64"
+                    || (allow_wider_integer && literal.fits(peer) == Some(false)))
+            {
+                None
+            } else {
+                Some(peer)
+            };
+            if !self.literal_context(node, context) {
+                return None;
+            }
+        }
+        self.type_for_contract(node, peer)
+    }
+
     pub(super) fn select_literal(&mut self, node: Node<'_>, expected: &Expected) {
         match &expected.direct {
             Direct::Operand => {}

@@ -91,6 +91,10 @@ impl<'a> Body<'a, '_> {
             }
             Function => (Route::One(expression_body?.id()), result?.clone()),
             Return => (Route::One(nodes(parent).next()?.id()), result?.clone()),
+            Break => (
+                Route::One(nodes(parent).next()?.id()),
+                self.break_context()?,
+            ),
             Assignment => {
                 let (target, operator, rhs) = assignment(parent)?;
                 if target.kind() != Name {
