@@ -791,7 +791,8 @@ impl<'a> Body<'a, '_> {
                 if let Some((site, to)) = self.visible_cast(node) {
                     self.check_conversion(node, site, to, reachable)
                 } else {
-                    self.check_postfix(node)
+                    self.arithmetic_policy(node)
+                        .or_else(|| self.check_postfix(node))
                 }
             }
             NodeKind::Paren | NodeKind::Prefix => nodes(node).next().and_then(|value| {

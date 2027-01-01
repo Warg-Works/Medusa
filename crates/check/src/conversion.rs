@@ -64,7 +64,11 @@ pub(super) fn literal_cast(number: Number<'_>, mode: Mode, to: &str) -> Option<K
     if let Some((signed, width)) = integer_type(to) {
         if mode == Mode::Wrap {
             let integer = Integer::new(number.low_integer_bits(), number.negative);
-            return Some(Known::Integer(wrap(integer, signed, width)));
+            return Some(Known::Integer(Integer::from_bits(
+                integer.bits(),
+                signed,
+                width,
+            )));
         }
         let (whole, fraction, halves) = if number.fractional() {
             number.decimal_integer()
@@ -90,7 +94,7 @@ pub(super) fn value_cast(value: Known, mode: Mode, to: &str) -> Option<Known> {
     if let Some((signed, width)) = integer_type(to) {
         let (whole, negative, fraction, halves) = match value {
             Known::Integer(n) if mode == Mode::Wrap => {
-                return Some(Known::Integer(wrap(n, signed, width)));
+                return Some(Known::Integer(Integer::from_bits(n.bits(), signed, width)));
             }
             Known::Integer(n) => (Some(n.magnitude), n.negative, false, Ordering::Less),
             Known::Float(n) if n.is_finite() => {
@@ -160,18 +164,4 @@ fn bounded_int(
         negative,
     );
     (value >= min && value <= max).then_some(Known::Integer(value))
-}
-
-pub(super) fn wrap(value: Integer, signed: bool, width: u32) -> Integer {
-    let mask = u128::MAX >> (128 - width);
-    let bits = if value.negative {
-        value.magnitude.wrapping_neg()
-    } else {
-        value.magnitude
-    } & mask;
-    if signed && bits >> (width - 1) != 0 {
-        Integer::new(bits.wrapping_neg() & mask, true)
-    } else {
-        Integer::new(bits, false)
-    }
 }

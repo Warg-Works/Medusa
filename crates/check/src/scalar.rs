@@ -50,6 +50,55 @@ impl Integer {
     pub(super) fn min(signed: bool, width: u32) -> Self {
         Self::new(if signed { 1u128 << (width - 1) } else { 0 }, signed)
     }
+
+    pub(super) fn bits(self) -> u128 {
+        if self.negative {
+            self.magnitude.wrapping_neg()
+        } else {
+            self.magnitude
+        }
+    }
+
+    pub(super) fn from_bits(bits: u128, signed: bool, width: u32) -> Self {
+        let mask = u128::MAX >> (128 - width);
+        let bits = bits & mask;
+        if signed && bits >> (width - 1) != 0 {
+            Self::new(bits.wrapping_neg() & mask, true)
+        } else {
+            Self::new(bits, false)
+        }
+    }
+
+    /// Return the result or the boundary it would cross.
+    pub(super) fn bounded_arithmetic(
+        self,
+        rhs: Self,
+        operator: &str,
+        signed: bool,
+        width: u32,
+    ) -> Option<Result<Self, Self>> {
+        let (result, negative) = match operator {
+            "+" => (self.add(rhs), self.negative),
+            "-" => (self.add(rhs.negate()), self.negative),
+            "*" => {
+                let negative = self.negative != rhs.negative;
+                (
+                    self.magnitude
+                        .checked_mul(rhs.magnitude)
+                        .map(|n| Self::new(n, negative)),
+                    negative,
+                )
+            }
+            _ => return None,
+        };
+        let (min, max) = (Self::min(signed, width), Self::max(signed, width));
+        Some(match result {
+            Some(result) if result < min => Err(min),
+            Some(result) if result > max => Err(max),
+            Some(result) => Ok(result),
+            None => Err(if negative { min } else { max }),
+        })
+    }
 }
 
 impl Ord for Integer {
@@ -166,32 +215,18 @@ impl Known {
             let (Self::Integer(a), Self::Integer(b)) = (self, rhs) else {
                 return Ok(None);
             };
-            let (result, negative) = match operator {
-                "+" => (a.add(b), a.negative),
-                "-" => (a.add(b.negate()), a.negative),
-                "*" => {
-                    let negative = a.negative != b.negative;
-                    (
-                        a.magnitude
-                            .checked_mul(b.magnitude)
-                            .map(|n| Integer::new(n, negative)),
-                        negative,
-                    )
+            return match a.bounded_arithmetic(b, operator, signed, width) {
+                Some(Ok(value)) => Ok(Some(Self::Integer(value))),
+                Some(Err(bound)) => {
+                    let (limit, side) = if bound == Integer::min(signed, width) {
+                        ("falls below the", "minimum")
+                    } else {
+                        ("exceeds the", "maximum")
+                    };
+                    Err(format!("{a} {operator} {b} {limit} {ty} {side} of {bound}"))
                 }
-                _ => return Ok(None),
+                None => Ok(None),
             };
-            let (min, max) = (Integer::min(signed, width), Integer::max(signed, width));
-            if result.map_or(negative, |n| n < min) {
-                return Err(format!(
-                    "{a} {operator} {b} falls below the {ty} minimum of {min}"
-                ));
-            }
-            if result.is_none_or(|n| n > max) {
-                return Err(format!(
-                    "{a} {operator} {b} exceeds the {ty} maximum of {max}"
-                ));
-            }
-            return Ok(result.map(Self::Integer));
         }
         let (Some(a), Some(b)) = (self.as_float(), rhs.as_float()) else {
             return Ok(None);

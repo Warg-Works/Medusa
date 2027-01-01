@@ -31,6 +31,8 @@ impl Occurrences {
 pub struct Checked {
     pub diagnostics: Vec<Diagnostic>,
     occurrences: Occurrences,
+    /// Types and spans of operations whose failure must be checked at run time.
+    guarded_operations: Occurrences,
 }
 
 impl Checked {
@@ -77,6 +79,7 @@ pub fn check(source: &Arc<Source>, parsed: &Parsed) -> Checked {
     let mut checked = Checked {
         diagnostics,
         occurrences: Occurrences::default(),
+        guarded_operations: Occurrences::default(),
     };
     names::check(source, root, &mut checked, &syntax_errors);
     checked

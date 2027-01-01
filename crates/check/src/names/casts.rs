@@ -125,6 +125,10 @@ impl<'a> Body<'a, '_> {
                 );
             }
             self.remember_value(node, converted);
+        } else if reachable && (to_integer || to_float) && from != to {
+            self.checked
+                .guarded_operations
+                .record(site.callee.range(), to.clone());
         }
         self.conversions.insert(node.id());
         Some(to)

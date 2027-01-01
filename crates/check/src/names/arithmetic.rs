@@ -1,11 +1,90 @@
 //! Select a lossless common scalar type without widening either source binding.
 
-use super::{Body, nodes, tokens};
-use crate::{numbers::integer_type, types::ValueType};
+use super::{Body, nodes, tokens, words};
+use crate::{
+    numbers::integer_type,
+    scalar::{Integer, Known},
+    types::ValueType,
+};
 use report::{Diagnostic, Span};
 use syntax::{Element, Node, NodeKind, Token};
 
 impl<'a> Body<'a, '_> {
+    /// The integer arithmetic policies are built-ins only when the name is visible.
+    pub(super) fn arithmetic_policy(&mut self, node: Node<'a>) -> Option<ValueType> {
+        let mut parts = nodes(node);
+        let base = parts.next().filter(|part| part.kind() == NodeKind::Name)?;
+        let name = base.text();
+        if !matches!(name, "checked" | "wrapping" | "saturating")
+            || self.local(name).is_some()
+            || self.headers.contains_key(name)
+        {
+            return None;
+        }
+        let member = parts
+            .next()
+            .filter(|part| part.kind() == NodeKind::Member)?;
+        let name_token = words(member).next()?;
+        let (operator, modular): (&str, fn(u128, u128) -> u128) = match name_token.text() {
+            "add" => ("+", u128::wrapping_add),
+            "sub" => ("-", u128::wrapping_sub),
+            "mul" => ("*", u128::wrapping_mul),
+            _ => return None,
+        };
+        let args = parts
+            .next()
+            .filter(|part| part.kind() == NodeKind::Arguments)?;
+        if parts.next().is_some() || self.failed.contains(&args.id()) {
+            return None;
+        }
+        let mut supplied = nodes(args);
+        let (a, b) = match (supplied.next(), supplied.next(), supplied.next()) {
+            (Some(a), Some(b), None) => (a, b),
+            _ => return None,
+        };
+        let (a_ty, b_ty) = (self.expression_type(a)?, self.expression_type(b)?);
+        let (a_literal, b_literal) = (
+            self.literals.untyped(a).is_some(),
+            self.literals.untyped(b).is_some(),
+        );
+        if (a_literal && !self.contextualize_operand(a, &a_ty, (!b_literal).then_some(&b_ty)))
+            || (b_literal && !self.contextualize_operand(b, &b_ty, Some(&a_ty)))
+        {
+            return None;
+        }
+        let (a_ty, b_ty) = (self.expression_type(a)?, self.expression_type(b)?);
+        let common = common_type(&a_ty, &b_ty).filter(|ty| integer_type(ty).is_some());
+        let Some(common) = common else {
+            self.checked.diagnostics.push(
+                Diagnostic::error(
+                    "M2011",
+                    format!(
+                        "{} needs a common integer type for {a_ty} and {b_ty}",
+                        name_token.text()
+                    ),
+                )
+                .at(Span::new(self.source, name_token.range())),
+            );
+            return None;
+        };
+        if name == "checked" {
+            return Some(format!("result[{common}, ArithmeticError]").into());
+        }
+        let (signed, width) = integer_type(common)?;
+        if let (Some(Known::Integer(a)), Some(Known::Integer(b))) =
+            (self.known_value(a), self.known_value(b))
+        {
+            let value = if name == "wrapping" {
+                Integer::from_bits(modular(a.bits(), b.bits()), signed, width)
+            } else {
+                a.bounded_arithmetic(b, operator, signed, width)?
+                    .unwrap_or_else(|limit| limit)
+            };
+            self.remember_value(node, Some(Known::Integer(value)));
+        }
+        Some(common.into())
+    }
+
     pub(super) fn arithmetic_type(
         &mut self,
         node: Node<'a>,

@@ -1,7 +1,7 @@
 //! Track compile-time scalar values and skip reporting failures on excluded paths.
 
 use super::{Body, nodes, tokens};
-use crate::{scalar::Known, types::ValueType};
+use crate::{numbers::integer_type, scalar::Known, types::ValueType};
 use report::{Diagnostic, Span};
 use syntax::{Element, Node, NodeKind, Token};
 
@@ -109,6 +109,11 @@ impl<'a> Body<'a, '_> {
         operator: Token<'_>,
         reachable: bool,
     ) -> Option<Known> {
+        if reachable && (left.is_none() || right.is_none()) && integer_type(ty).is_some() {
+            self.checked
+                .guarded_operations
+                .record(operator.range(), ty.into());
+        }
         let value = left?.arithmetic(right?, operator.text(), ty);
         self.operation_value(value, operator, reachable)
     }
@@ -151,8 +156,16 @@ impl<'a> Body<'a, '_> {
             let operator = tokens(node).next()?;
             match operator.text() {
                 "+" => known,
-                "-" => known
-                    .and_then(|value| self.operation_value(value.negate(&ty), operator, reachable)),
+                "-" => {
+                    if reachable && known.is_none() && integer_type(&ty).is_some() {
+                        self.checked
+                            .guarded_operations
+                            .record(operator.range(), ty.clone());
+                    }
+                    known.and_then(|value| {
+                        self.operation_value(value.negate(&ty), operator, reachable)
+                    })
+                }
                 "not" => known
                     .and_then(Known::boolean)
                     .map(|value| Known::Bool(!value)),
