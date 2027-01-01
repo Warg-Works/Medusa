@@ -269,7 +269,7 @@ impl<'a, 'b> Line<'a, 'b> {
             if omit_trailing && trailing == Some(index) {
                 continue;
             }
-            (width, left) = self.append(width, left, index);
+            (width, left) = self.append(width, left, index, self.brackets[index]);
         }
         self.brackets[open] = Some(Bracket {
             close,
@@ -281,12 +281,18 @@ impl<'a, 'b> Line<'a, 'b> {
         });
     }
 
-    fn append(&self, width: Width, left: usize, index: usize) -> (Width, usize) {
+    fn append(
+        &self,
+        width: Width,
+        left: usize,
+        index: usize,
+        group: Option<Bracket>,
+    ) -> (Width, usize) {
         if has_no_width(self.tokens[index]) {
             return (width, left);
         }
         let gap = self.tokens[index].spaces_after(self.tokens[left]);
-        if let Some(group) = self.brackets[index] {
+        if let Some(group) = group {
             (width.then(gap, group.width), group.close)
         } else {
             (width.then(gap, self.widths[index]), index)
@@ -306,21 +312,22 @@ impl<'a, 'b> Line<'a, 'b> {
         let mut tied = Vec::new();
         for index in self.items(range.clone()) {
             let piece = self.tokens[index];
+            let group = self.brackets[index].filter(|group| group.close < range.end);
             if !has_no_width(piece) {
                 if let Some(previous) = left {
-                    let (next, last) = self.append(width, previous, index);
+                    let (next, last) = self.append(width, previous, index, group);
                     width = next;
                     left = Some(last);
                 } else {
-                    width = self.brackets[index].map_or(self.widths[index], |group| group.width);
-                    left = Some(self.next(index) - 1);
+                    width = group.map_or(self.widths[index], |group| group.width);
+                    left = Some(group.map_or(index, |group| group.close));
                 }
                 if left.is_some_and(|last| self.commas_after.last() == Some(&last)) {
                     width = width.then(0, Width::COMMA);
                 }
             }
             weakest = weakest.into_iter().chain(piece.rank).min();
-            if let Some(group) = self.brackets[index]
+            if let Some(group) = group
                 && (group.close > index + 1 || group.has_comment)
             {
                 let key = (
@@ -377,9 +384,8 @@ impl<'a, 'b> Line<'a, 'b> {
         if let Some(&(open, group)) = tied.get(tied.len() / 2)
             && (group.has_comment || long)
         {
-            // Comments in front of the bracket join the text before it, so they count there.
-            self.paint(range.start..open, extra, BreakOperators::No);
-            self.token(open, extra);
+            // The opener and any space before it are still part of this line.
+            self.paint(range.start..open + 1, extra, BreakOperators::No);
             self.broken(open, group, extra);
             self.token(group.close, extra);
             self.paint(group.close + 1..range.end, extra, BreakOperators::No);
@@ -392,7 +398,7 @@ impl<'a, 'b> Line<'a, 'b> {
         let mut index = range.start;
         while index < range.end {
             self.token(index, extra);
-            if let Some(group) = self.brackets[index] {
+            if let Some(group) = self.brackets[index].filter(|group| group.close < range.end) {
                 let end = group
                     .trailing
                     .filter(|_| group.omit_trailing)
