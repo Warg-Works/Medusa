@@ -191,6 +191,9 @@ fn collect<'a>(node: Node<'a>, depth: usize, out: &mut Vec<Piece<'a>>) {
                     // A detached document starts the block even without a declaration node.
                     piece.boundary = Boundary::BlockStart;
                     first_suite_child = false;
+                } else if kind == File && after_file_block && token.kind() == TokenKind::Doc {
+                    piece.boundary = Boundary::AfterTopBlock;
+                    after_file_block = false;
                 } else if kind == Suite && token.text() == ":" {
                     nested = depth + 1;
                 } else if kind == Parameters && token.text() == "=" {
@@ -369,6 +372,13 @@ impl Rows {
                 _ => {}
             }
             first_comment = index + 1;
+        }
+        if previous_depth > 0
+            && let Some(comment) = self.rows[first_comment..]
+                .iter_mut()
+                .find(|row| row.depth == 0)
+        {
+            comment.blank_before = true;
         }
         let mut out = String::new();
         for row in self.rows {
