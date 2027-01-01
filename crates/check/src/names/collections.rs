@@ -21,6 +21,16 @@ use syntax::{Node, NodeKind};
 /// A bracket literal that has no evidence for an element type yet.
 pub(super) const EMPTY_LIST: &str = "list[?]";
 
+/// A clash known from the list's nesting; later evidence can improve its wording.
+pub(super) struct ItemClash<'a> {
+    item: Node<'a>,
+    origin: Option<Range<u32>>,
+    wanted: ValueType,
+    found: ValueType,
+    open: Pending,
+    open_is_item: bool,
+}
+
 pub(super) fn tuple_items(ty: &str) -> Option<impl Iterator<Item = &str>> {
     let items = ty.strip_prefix("tuple[")?.strip_suffix(']')?;
     Some(top_level(items, ',').map(str::trim))
@@ -254,39 +264,90 @@ impl<'a> Body<'a, '_> {
         expected: Option<&Expected>,
         items: &[Node<'a>],
     ) -> bool {
-        if literal.kind() != NodeKind::List
-            || expected.is_some_and(|expected| {
-                !matches!(expected.direct, Direct::Compound { .. })
-                    && bracket_element(literal.kind(), &expected.ty).is_some()
-            })
+        let expected =
+            expected.filter(|expected| !matches!(expected.direct, Direct::Compound { .. }));
+        let (start, step, supplied) = match literal.kind() {
+            NodeKind::List | NodeKind::Set => (
+                0,
+                1,
+                expected.and_then(|expected| bracket_element(literal.kind(), &expected.ty)),
+            ),
+            NodeKind::Dict => (
+                1,
+                2,
+                expected.and_then(|expected| dictionary(&expected.ty).map(|(_, value)| value)),
+            ),
+            _ => return false,
+        };
+        if items
+            .iter()
+            .any(|&item| self.has_failure(item) || self.never(item))
         {
             return false;
         }
-        let Some((&first, rest)) = items.split_first() else {
+        let mut items = items.iter().copied().skip(start).step_by(step);
+        let Some(first) = items.next() else {
             return false;
         };
         let first_type = self.type_state(first);
-        let conflict = rest.iter().find_map(|&item| {
-            let (wanted, found) = match (&first_type, self.type_state(item)) {
-                (TypeState::Open(open), TypeState::Known(ty)) => {
-                    (self.open_list_clash(*open, &ty)?, ty)
-                }
-                (TypeState::Known(ty), TypeState::Open(open)) => {
-                    (ty.clone(), self.open_list_clash(open, ty)?)
-                }
-                _ => return None,
-            };
-            Some((item, wanted, found))
-        });
-        if let Some((item, wanted, found)) = conflict
-            && !items
-                .iter()
-                .any(|&item| self.has_failure(item) || self.never(item))
-        {
-            self.item_error(item, &wanted, &found, Some(first.range()));
+        let conflict = if let Some(ty) = supplied {
+            std::iter::once(first).chain(items).find_map(|item| {
+                let TypeState::Open(open) = self.type_state(item) else {
+                    return None;
+                };
+                Some(ItemClash {
+                    item,
+                    origin: expected.and_then(|expected| expected.origin.clone()),
+                    wanted: ty.into(),
+                    found: self.open_list_clash(open, ty)?,
+                    open,
+                    open_is_item: true,
+                })
+            })
+        } else {
+            items.find_map(|item| {
+                let (wanted, found, open, open_is_item) = match (&first_type, self.type_state(item))
+                {
+                    (TypeState::Open(open), TypeState::Known(ty)) => {
+                        (self.open_list_clash(*open, &ty)?, ty, *open, false)
+                    }
+                    (TypeState::Known(ty), TypeState::Open(open)) => {
+                        (ty.clone(), self.open_list_clash(open, ty)?, open, true)
+                    }
+                    _ => return None,
+                };
+                Some(ItemClash {
+                    item,
+                    origin: Some(first.range()),
+                    wanted,
+                    found,
+                    open,
+                    open_is_item,
+                })
+            })
+        };
+        if let Some(conflict) = conflict {
+            self.inference.report_type_error(conflict.open);
+            self.item_clashes.push(conflict);
             true
         } else {
             false
+        }
+    }
+
+    pub(super) fn report_item_clashes(&mut self) {
+        for mut clash in std::mem::take(&mut self.item_clashes) {
+            if self.inference.failed(clash.open) {
+                continue;
+            }
+            if let Some(ty) = self.inference.known(clash.open) {
+                if clash.open_is_item {
+                    clash.found = ty;
+                } else {
+                    clash.wanted = ty;
+                }
+            }
+            self.item_error(clash.item, &clash.wanted, &clash.found, clash.origin);
         }
     }
 

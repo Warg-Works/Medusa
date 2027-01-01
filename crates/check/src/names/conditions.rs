@@ -141,6 +141,42 @@ impl<'a> Body<'a, '_> {
         true
     }
 
+    pub(super) fn conditional_list_clash(
+        &self,
+        first: Node<'a>,
+        test: Node<'a>,
+        last: Node<'a>,
+        expected: Option<&Expected>,
+    ) -> bool {
+        if !matches!(self.type_state(test), TypeState::Known(_)) {
+            return false;
+        }
+        self.conditional_peer(first, last, expected)
+            .is_some_and(|peer| {
+                let states = [self.type_state(first), self.type_state(last)];
+                states
+                    .iter()
+                    .any(|state| matches!(state, TypeState::Open(_)))
+                    && states.iter().all(|state| match state {
+                        TypeState::Open(input) => self.open_list_clash(*input, &peer).is_some(),
+                        TypeState::Known(_) | TypeState::Never => true,
+                        _ => false,
+                    })
+            })
+    }
+
+    fn conditional_peer(
+        &self,
+        first: Node<'a>,
+        last: Node<'a>,
+        expected: Option<&Expected>,
+    ) -> Option<ValueType> {
+        expected
+            .filter(|expected| !matches!(expected.direct, super::context::Direct::Compound { .. }))
+            .map(|expected| expected.ty.clone())
+            .or_else(|| self.peer_type([first, last]))
+    }
+
     pub(super) fn conditional_type(
         &mut self,
         node: Node<'a>,
@@ -156,9 +192,7 @@ impl<'a> Body<'a, '_> {
         }
         let expected = expected
             .filter(|expected| !matches!(expected.direct, super::context::Direct::Compound { .. }));
-        let context = expected
-            .map(|expected| expected.ty.clone())
-            .or_else(|| self.peer_type([first, last]));
+        let context = self.conditional_peer(first, last, expected);
         let peer = context.as_deref().unwrap_or("");
         if self.never(first) {
             return self.type_with_peer(last, peer, false);
@@ -166,8 +200,20 @@ impl<'a> Body<'a, '_> {
         if self.never(last) {
             return self.type_with_peer(first, peer, false);
         }
+        let open_clash = [first, last]
+            .into_iter()
+            .find_map(|arm| match self.type_state(arm) {
+                TypeState::Open(input) => self.open_list_clash(input, peer),
+                _ => None,
+            });
         let a = self.type_with_peer(first, peer, false)?;
         let b = self.type_with_peer(last, peer, false)?;
+        if expected.is_some()
+            && let Some(shape) = open_clash
+        {
+            // The return, assignment or argument owns the written contract.
+            return Some(shape);
+        }
         if expected.is_some_and(|expected| super::list_element(&expected.ty).is_none())
             && (a.as_ref() == super::collections::EMPTY_LIST
                 || b.as_ref() == super::collections::EMPTY_LIST)

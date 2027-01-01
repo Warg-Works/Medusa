@@ -89,6 +89,14 @@ impl<'a> Body<'a, '_> {
             self.write_expression(target, value);
             return;
         };
+        if let TypeState::Known(expected) = self.type_state(target)
+            && let TypeState::Open(input) = self.type_state(value)
+            && let Some(shape) = self.open_list_clash(input, &expected)
+        {
+            self.inference.report_type_error(input);
+            self.binary_result(node, operator, Some(target), value, &expected, &shape);
+            return;
+        }
         if !self.open_inputs([target, value]).is_empty() {
             self.literals.hold(value);
         }
@@ -137,7 +145,11 @@ impl<'a> Body<'a, '_> {
         {
             self.element_evidence(owner, value);
         }
-        if !self.open_inputs([target, value]).is_empty() {
+        let needs_value = match self.type_state(target) {
+            TypeState::Known(expected) => self.contract_input(value, &expected, None).is_some(),
+            _ => matches!(self.type_state(value), TypeState::Open(_)),
+        };
+        if needs_value || matches!(self.type_state(target), TypeState::Open(_)) {
             self.literals.hold(value);
             self.require([target, value], move |body| {
                 body.check_place_value(target, value);

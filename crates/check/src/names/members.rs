@@ -354,17 +354,17 @@ impl<'a> Postfix<'a> {
             }
         } else {
             let expected = ty.clone();
-            let output = body.defer(inputs, move |body| {
-                let ty = body.check_conversion(result, site, expected, reachable);
-                if let TypeState::Later(module) = body.type_state(arguments) {
-                    body.leave_to(chain, module);
-                }
-                ty
+            let output = body.defer_check(inputs, move |body| {
+                body.run_value_check(chain, |body| {
+                    let ty = body.check_conversion(result, site, expected, reachable);
+                    if let TypeState::Later(module) = body.type_state(arguments) {
+                        body.leave_to(chain, module);
+                    }
+                    ty
+                })
             });
-            // A terminal plain conversion advertises its target while its source waits.
-            // A suffix waits for the conversion itself, so failure cannot cause a second error.
-            self.ty = recovering.then_some(ty);
-            self.pending = (!recovering).then_some(output);
+            self.ty = None;
+            self.pending = Some(output);
         }
     }
 
@@ -435,7 +435,14 @@ impl<'a> Postfix<'a> {
                             || self.member.is_some()
                     })
                     .filter_map(|value| match body.type_state(value) {
-                        TypeState::Open(pending) => Some(pending),
+                        TypeState::Open(pending) => {
+                            let incompatible_append =
+                                self.member.is_some_and(|member| member.text() == "append")
+                                    && self.ty.as_deref().and_then(list_element).is_some_and(
+                                        |item| body.open_list_clash(pending, item).is_some(),
+                                    );
+                            (!incompatible_append).then_some(pending)
+                        }
                         _ => None,
                     }),
             )
@@ -444,19 +451,6 @@ impl<'a> Postfix<'a> {
             self.ty = body
                 .run_value_check(self.chain, |body| self.check_link(body, link))
                 .ok();
-            return;
-        }
-        if link.part.kind() == NodeKind::Brackets
-            && receiver.is_none()
-            && let Some(ty) = self
-                .ty
-                .as_deref()
-                .and_then(|ty| super::indexing::index_context(ty, link.part))
-        {
-            // The index can fail independently of the type of the place it selects.
-            let mut prefix = self.clone();
-            body.defer(inputs, move |body| prefix.check_link(body, link));
-            self.ty = Some(ty);
             return;
         }
         if let Some(element) = receiver.and_then(|pending| body.inference.element(pending))

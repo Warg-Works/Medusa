@@ -171,6 +171,7 @@ pub(super) fn check(
                 known: HashMap::new(),
                 deferred: HashMap::new(),
                 deferred_diagnostics: Vec::new(),
+                item_clashes: Vec::new(),
                 origins: HashMap::new(),
                 cast_arguments: HashSet::new(),
                 graph: Graph::new(),
@@ -182,6 +183,7 @@ pub(super) fn check(
                 first_scope: 0,
             };
             body.check_uses(declaration);
+            body.report_item_clashes();
             body.checked
                 .diagnostics
                 .append(&mut body.deferred_diagnostics);
@@ -450,6 +452,7 @@ struct Body<'a, 'b> {
     known: HashMap<usize, Known>,
     deferred: HashMap<Pending, deferred::Deferred<'a, 'b>>,
     deferred_diagnostics: Vec<Diagnostic>,
+    item_clashes: Vec<collections::ItemClash<'a>>,
     origins: HashMap<usize, Token<'a>>,
     cast_arguments: HashSet<usize>,
     graph: Graph,
@@ -1734,6 +1737,10 @@ impl<'a, 'b> Body<'a, 'b> {
         {
             self.hold_peer_literals(values.iter().copied(), module);
         }
+        if self.list_shape_conflict(node, expected, &values) {
+            self.mark_failed(node);
+            return None;
+        }
         self.constrain_value_items(node, expected, &values);
         let peers = match node.kind() {
             NodeKind::Conditional if values.len() == 3 => {
@@ -1754,18 +1761,19 @@ impl<'a, 'b> Body<'a, 'b> {
         if self.open_generator_list(node, expected, &values) {
             return None;
         }
-        if self.list_shape_conflict(node, expected, &values) {
-            self.mark_failed(node);
-            return None;
-        }
         if self.open_list_literal(node, expected, &values) {
             return None;
         }
         let shape = self.open_collection_shape(node, &values);
         let late_expected = expected.cloned();
-        if self.defer_value(node, values.iter().copied(), move |body| {
-            body.value_type(node, late_expected.as_ref())
-        }) {
+        let conditional_clash = node.kind() == NodeKind::Conditional
+            && matches!(values.as_slice(), [first, test, last]
+                if self.conditional_list_clash(*first, *test, *last, expected));
+        if !conditional_clash
+            && self.defer_value(node, values.iter().copied(), move |body| {
+                body.value_type(node, late_expected.as_ref())
+            })
+        {
             if let Some(shape) = shape
                 && let TypeState::Open(output) = self.states.at(node)
             {
@@ -1920,6 +1928,7 @@ impl<'a, 'b> Body<'a, 'b> {
         } = value;
         if let Some(scope) = scope {
             let binding = &self.scopes[scope][spelling];
+            let previous = binding.state.clone();
             let captured = scope < self.first_scope;
             let can_retype = !captured && binding.kind == BindingKind::Variable;
             let prior = match binding.state {
@@ -1932,7 +1941,7 @@ impl<'a, 'b> Body<'a, 'b> {
             } else {
                 binding.type_origin.or(binding.origin)
             };
-            let retyping = can_retype && converted;
+            let retyping = can_retype && converted && !failed;
             let mut write_later = None;
             if !failed && !retyping {
                 let prior_open = prior.filter(|&pending| self.inference.known(pending).is_none());
@@ -2005,19 +2014,23 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.assignment_error(spelling, name.range(), expected, actual, origin);
                 return;
             }
-            // Keep checking with the target type of a failed direct conversion.
-            if can_retype
-                && let Some(ty) = ty
-                && (retyping || (!failed && may_fill))
-            {
-                self.before_change(scope, spelling);
-                let binding = self.scopes[scope]
-                    .get_mut(spelling)
-                    .expect("existing binding");
-                if current.as_ref() != Some(&ty) && retyping {
-                    binding.type_origin = Some(name);
+            if can_retype && (retyping || (!failed && may_fill)) {
+                let state = match ty {
+                    Some(ty) => Some(TypeState::Known(ty)),
+                    None => pending.map(TypeState::Open),
+                };
+                if let Some(state) = state {
+                    self.before_change(scope, spelling);
+                    let binding = self.scopes[scope]
+                        .get_mut(spelling)
+                        .expect("existing binding");
+                    if retyping
+                        && !matches!(&state, TypeState::Known(ty) if Some(ty) == current.as_ref())
+                    {
+                        binding.type_origin = Some(name);
+                    }
+                    binding.state = state;
                 }
-                binding.state = TypeState::Known(ty);
             }
             let binding = &self.scopes[scope][spelling];
             let ty = match binding.state.resolve(&self.inference) {
@@ -2027,12 +2040,31 @@ impl<'a, 'b> Body<'a, 'b> {
             let origin = binding.origin.map(|origin| origin.range().start);
             let state = write_later.map_or_else(|| binding.state.clone(), TypeState::Later);
             let site = self.save_binding_use(name, state);
-            let operation = if !failed && retyping && ty != current {
-                OperationKind::Retype
+            if retyping
+                && ty.is_none()
+                && let Some(output) = pending
+            {
+                let mut inputs = vec![output];
+                if let TypeState::Open(input) = previous.resolve(&self.inference) {
+                    inputs.push(input);
+                }
+                self.defer(inputs, move |body| {
+                    let actual = body.inference.known(output)?;
+                    let operation = match previous.resolve(&body.inference) {
+                        TypeState::Known(previous) if previous == actual => OperationKind::Assign,
+                        _ => OperationKind::Retype,
+                    };
+                    body.operation(operation, name.range(), origin, OperationType::At(site));
+                    None
+                });
             } else {
-                OperationKind::Assign
-            };
-            self.operation(operation, name.range(), origin, OperationType::At(site));
+                let operation = if retyping && ty != current {
+                    OperationKind::Retype
+                } else {
+                    OperationKind::Assign
+                };
+                self.operation(operation, name.range(), origin, OperationType::At(site));
+            }
         } else if !self
             .headers
             .get(spelling)
