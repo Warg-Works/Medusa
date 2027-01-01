@@ -282,6 +282,8 @@ independent = values[1 to 4].copy()
 
 `[x ** 2 for x in 0 to 10 if x % 2 == 0]` builds a list. Braces build a set or dictionary. Parentheses form a lazy single-pass generator. Evaluate nested clauses left to right.
 
+A comprehension is a loop ([D-44](decisions/D-44.md)). Only the first iterable always runs. The other clauses and the item run any number of times, also never, so the code behind is reachable even when an item never completes, as with `panic(...)`. Such an item gives no element type: it comes from the context or a later use, as for `[]` (2.10).
+
 `[f(x) parallel for x in xs on gpu]` preserves logical input order. Compact filtered results stably. Resolve duplicate keys in source order. `tensor[f32, (N,)](x for x in xs)` checks count and conversion before publishing the tensor.
 
 #### 1.17 Optional values
