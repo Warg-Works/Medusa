@@ -1465,6 +1465,10 @@ impl<'a, 'b> Body<'a, 'b> {
             self.hold_peer_literals(values.iter().copied(), module);
         }
         self.constrain_value_items(node, expected, &values);
+        if self.list_shape_conflict(node, expected, &values) {
+            self.mark_failed(node);
+            return None;
+        }
         if self.open_list_literal(node, expected, &values) {
             return None;
         }

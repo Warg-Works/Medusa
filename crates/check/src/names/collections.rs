@@ -64,6 +64,49 @@ pub(super) fn dictionary_operands(literal: Node<'_>) -> impl Iterator<Item = Nod
 }
 
 impl<'a> Body<'a, '_> {
+    /// An unknown element type does not hide a clash in the number of list layers.
+    pub(super) fn list_shape_conflict(
+        &mut self,
+        literal: Node<'a>,
+        expected: Option<&Expected>,
+        items: &[Node<'a>],
+    ) -> bool {
+        if literal.kind() != NodeKind::List
+            || expected.is_some_and(|expected| {
+                !matches!(expected.direct, Direct::Compound { .. })
+                    && bracket_element(literal.kind(), &expected.ty).is_some()
+            })
+        {
+            return false;
+        }
+        let Some((&first, rest)) = items.split_first() else {
+            return false;
+        };
+        let first_type = self.type_state(first);
+        let conflict = rest.iter().find_map(|&item| {
+            let (wanted, found) = match (&first_type, self.type_state(item)) {
+                (TypeState::Open(open), TypeState::Known(ty)) => {
+                    (self.inference.incompatible_list(*open, &ty)?, ty)
+                }
+                (TypeState::Known(ty), TypeState::Open(open)) => {
+                    (ty.clone(), self.inference.incompatible_list(open, ty)?)
+                }
+                _ => return None,
+            };
+            Some((item, wanted, found))
+        });
+        if let Some((item, wanted, found)) = conflict
+            && !items
+                .iter()
+                .any(|&item| self.has_failure(item) || self.never(item))
+        {
+            self.item_error(item, &wanted, &found, Some(first.range()));
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn open_list_literal(
         &mut self,
         literal: Node<'a>,
