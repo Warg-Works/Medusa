@@ -514,6 +514,7 @@ Decisions from D-33 on stand in files of their own:
 - [D-39](specification/decisions/D-39.md): `medusa fmt` leaves read-only files alone
 - [D-40](specification/decisions/D-40.md): Values that must agree give a literal its type
 - [D-41](specification/decisions/D-41.md): A number takes its default at the end of its statement
+- [D-42](specification/decisions/D-42.md): A step may have any integer type
 
 ### D-1 Infer routine facts, keep properties optional
 
@@ -1022,3 +1023,4 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2027-01-01 | 1.N3 says when a comment is on its own line, where an added comma counts, that a line is measured with the bracket that breaks, that spaces at the end of a `#` comment go, and that `fmt` leaves the comma of `write(...)` in an index alone. 1.1 says what a level of nesting is. Appendix A says which `write (` in an index can hold a type. The grammar is unchanged. | The plan of M23, from the findings of M2 |
 | 2027-01-01 | Added D-39: `medusa fmt` reports a file that the user may not write and leaves it as it is (11.2). | The plan of M23 |
 | 2027-01-01 | Added D-41: a number without a context takes its default type at the end of its statement, and later uses do not change it (1.2.3, 2.10). An empty list can also be settled as a part of a tuple, a dictionary or another value (2.10). | Planning of M26: the two clauses left open which of them holds |
+| 2027-01-01 | Added D-42: the step of a range may have any integer type, and a literal step does not take its type from the bounds (1.7.1). | The quality check of M26: an older test and the plan read 1.7.1 differently |

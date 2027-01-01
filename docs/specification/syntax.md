@@ -173,7 +173,7 @@ Branch-local bindings expire at block exit. Loop targets and pattern bindings sc
 
 `to` excludes the endpoint. `to+` includes it when reached. `0 to 100` yields 0 through 99. `100 to+ 0 step -1` yields 100 through 0. With equal endpoints only the inclusive form yields a value.
 
-Evaluate integer bounds and step once. A typed bound gives its type to an untyped literal bound, so `0 to count` yields `i32` values for an `i32` count. Then promote bounds to their common integer type. The step is a signed displacement, default +1. Reject a known zero step and trap on a dynamic zero. A step pointing away gives an empty range. Compare the mathematical next value to the endpoint before incrementing to prevent wraparound. Open bounds require a slice. Use `linspace` for floating progressions.
+Evaluate integer bounds and step once. A typed bound gives its type to an untyped literal bound, so `0 to count` yields `i32` values for an `i32` count. Then promote bounds to their common integer type. The step is a signed displacement, default +1. It may have any integer type, and a literal step does not take its type from the bounds ([D-42](decisions/D-42.md)). Reject a known zero step and trap on a dynamic zero. A step pointing away gives an empty range. Compare the mathematical next value to the endpoint before incrementing to prevent wraparound. Open bounds require a slice. Use `linspace` for floating progressions.
 
 #### 1.8 Pattern matching
 
