@@ -427,6 +427,10 @@ impl<'a> TypeNames<'a> {
                     }
                     let start = parts.len();
                     work.push(Lower::Build(node, start));
+                    if let Some(inner) = write_type_argument(node) {
+                        work.push(Lower::Visit(inner, false));
+                        continue;
+                    }
                     let children: Vec<_> = nodes(node).collect();
                     let qualified = node.kind() == NodeKind::Chain
                         && children
@@ -525,7 +529,23 @@ fn lower_form(
     generic_aliases: &HashSet<&str>,
 ) -> Option<TypeId> {
     let form = match node.kind() {
-        NodeKind::Binary if is_union(node) && parts.len() > 1 => Form::Union(parts.into()),
+        NodeKind::Binary if is_union(node) && parts.len() > 1 => {
+            if let Form::Write(first) = table.form(parts[0]) {
+                let mut members = parts.to_vec();
+                members[0] = *first;
+                Form::Write(table.intern(Form::Union(members.into())))
+            } else {
+                Form::Union(parts.into())
+            }
+        }
+        NodeKind::Parameter
+            if matches!(parts, [_])
+                && tokens(node)
+                    .next()
+                    .is_some_and(|word| word.text() == "write") =>
+        {
+            Form::Write(parts[0])
+        }
         NodeKind::Brackets => Form::Delimited(Delimiter::Brackets, parts.into()),
         NodeKind::Parameters => Form::Delimited(Delimiter::Parentheses, parts.into()),
         NodeKind::DynType => Form::Dyn(*parts.first()?),
@@ -545,10 +565,42 @@ fn lower_form(
                 .join(" ");
             Form::Callable(head.into(), parameters.clone(), *result)
         }
+        NodeKind::Chain if matches!(parts, [_]) && write_type_argument(node).is_some() => {
+            let mut inner = parts[0];
+            for token in tokens(node).filter(|token| matches!(token.text(), "?" | "??")) {
+                inner = lower_options(table, inner, token.text());
+            }
+            Form::Write(inner)
+        }
         NodeKind::Chain => return lower_chain(table, node, parts, generic_aliases),
         _ => syntax_form(table, node, parts)?,
     };
     Some(table.intern(form))
+}
+
+/// The single unnamed, comma-free operand that `write(...)` wraps in a type position.
+pub(super) fn write_type_argument(node: Node<'_>) -> Option<Node<'_>> {
+    if node.kind() != NodeKind::Chain
+        || tokens(node)
+            .any(|token| !matches!(token.text(), "?" | "??") && token.kind() != TokenKind::Newline)
+    {
+        return None;
+    }
+    let mut parts = nodes(node);
+    let base = parts.next()?;
+    let arguments = parts.next()?;
+    if base.kind() != NodeKind::Name
+        || base.text() != "write"
+        || arguments.kind() != NodeKind::Arguments
+        || parts.next().is_some()
+        || tokens(arguments).any(|token| token.text() == ",")
+    {
+        return None;
+    }
+    let mut values = nodes(arguments);
+    let value = values.next()?;
+    (values.next().is_none() && !matches!(value.kind(), NodeKind::Argument | NodeKind::Generator))
+        .then_some(value)
 }
 
 fn lower_chain(
@@ -589,14 +641,19 @@ fn lower_chain(
                 base = table.intern(form);
             }
             Element::Token(token) if matches!(token.text(), "?" | "??") => {
-                for _ in token.text().bytes() {
-                    base = table.intern(Form::Option(base, OptionSpelling::Suffix));
-                }
+                base = lower_options(table, base, token.text());
             }
             Element::Token(_) => {}
         }
     }
     Some(base)
+}
+
+fn lower_options(table: &mut Table, mut inner: TypeId, suffix: &str) -> TypeId {
+    for _ in suffix.bytes() {
+        inner = table.intern(Form::Option(inner, OptionSpelling::Suffix));
+    }
+    inner
 }
 
 fn syntax_form(table: &Table, node: Node<'_>, parts: &[TypeId]) -> Option<Form> {
@@ -687,6 +744,10 @@ fn type_positions(node: Node<'_>, dimension: bool) -> impl Iterator<Item = (Node
             if node.kind() == NodeKind::Name {
                 return Some((node, dimension));
             }
+            if let Some(inner) = write_type_argument(node) {
+                work.push((inner, dimension, None));
+                continue;
+            }
             let mut children = nodes(node).peekable();
             let start = work.len();
             let shape = (node.kind() == NodeKind::Chain)
@@ -732,6 +793,10 @@ fn type_references(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
             if let Some(node) = root.take() {
                 if node.kind() == NodeKind::Name {
                     return Some(node);
+                }
+                if let Some(inner) = write_type_argument(node) {
+                    root = Some(inner);
+                    continue;
                 }
                 levels.push(nodes(node).peekable());
             }

@@ -506,6 +506,15 @@ impl<'a, 'b> Body<'a, 'b> {
                         parent.path.completed(self, parent.node, node, Some(entry));
                         continue;
                     }
+                    if parent.node.kind() == NodeKind::Brackets
+                        && let Some(head) = self.type_union_head(node)
+                    {
+                        self.reject_non_value(head, NonValueName::Type);
+                        self.mark_failed(node);
+                        let parent = levels.last_mut().expect("an index has a parent");
+                        parent.path.completed(self, parent.node, node, Some(entry));
+                        continue;
+                    }
                 }
                 let expected = expected
                     .as_ref()
@@ -1438,6 +1447,10 @@ impl<'a, 'b> Body<'a, 'b> {
             }
             if node.kind() == NodeKind::Chain {
                 tensor_options.extend(crate::availability::tensor_options(node).map(Node::id));
+                if let Some(inner) = crate::types::write_type_argument(node) {
+                    pending.push(inner);
+                    continue;
+                }
             }
             if node.kind() == NodeKind::Name
                 && !builtin(node.text())

@@ -19,6 +19,7 @@ pub(super) enum Form {
     Option(TypeId, OptionSpelling),
     Union(Box<[TypeId]>),
     Callable(Arc<str>, Box<[TypeId]>, TypeId),
+    Write(TypeId),
     Dyn(TypeId),
     Delimited(Delimiter, Box<[TypeId]>),
     Syntax(Box<[Piece]>),
@@ -157,6 +158,7 @@ impl Table {
                 pieces.extend([text(") -> "), Piece::Part(*result)]);
             }
             Form::Dyn(interface) => pieces.extend([text("dyn "), Piece::Part(*interface)]),
+            Form::Write(inner) => pieces.extend([text("write "), Piece::Part(*inner)]),
             Form::Delimited(delimiter, parts) => {
                 let (open, close) = match delimiter {
                     Delimiter::Brackets => ("[", "]"),
