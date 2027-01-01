@@ -3,6 +3,7 @@
 use super::{
     Body,
     context::{Direct, Expected, assignment, compound},
+    deferred::MessageType,
     flow::{OperationKind, OperationType},
     nodes, words,
 };
@@ -65,7 +66,13 @@ impl<'a> Body<'a, '_> {
         }
         let actual = self.type_for_contract(value, expected)?;
         if !self.types.same(actual, *expected) {
-            self.assignment_error(name.text(), name.range(), expected, &actual, Some(name));
+            self.assignment_value_error(
+                name.text(),
+                name.range(),
+                *expected,
+                self.message_type(value, actual),
+                Some(name),
+            );
             return None;
         }
         (!matches!(self.type_state(value), TypeState::Later(_)))
@@ -191,11 +198,15 @@ impl<'a> Body<'a, '_> {
         };
         self.literal_context(value, Some(&expected));
         if let Some(actual) = self.type_for_contract(value, &expected) {
-            self.write_place(target, Some(actual));
+            self.write_place_with_type(target, Some(self.message_type(value, actual)));
         }
     }
 
     pub(super) fn write_place(&mut self, target: Node<'a>, actual: Option<ValueType>) {
+        self.write_place_with_type(target, actual.map(|ty| MessageType::at(ty, None)));
+    }
+
+    fn write_place_with_type(&mut self, target: Node<'a>, actual: Option<MessageType>) {
         if self.has_failure(target) || self.never(target) {
             return;
         }
@@ -210,13 +221,13 @@ impl<'a> Body<'a, '_> {
         });
         if let Some(expected) = &expected
             && let Some(actual) = actual
-            && !self.types.same(actual, *expected)
+            && !self.types.same(actual.fallback, *expected)
         {
-            self.assignment_error(
+            self.assignment_value_error(
                 target.text(),
                 target.range(),
-                expected,
-                &actual,
+                *expected,
+                actual,
                 self.origins.get(&target.id()).copied().or(origin),
             );
             return;
@@ -227,6 +238,19 @@ impl<'a> Body<'a, '_> {
             origin.map(|origin| origin.range().start),
             OperationType::At(Site::Expression(target.id())),
         );
+    }
+
+    fn assignment_value_error(
+        &mut self,
+        name: &'a str,
+        place: Range<u32>,
+        expected: ValueType,
+        actual: MessageType,
+        origin: Option<Token<'a>>,
+    ) {
+        self.type_message([actual], move |body, [actual]| {
+            body.assignment_error(name, place, &expected, &actual, origin);
+        });
     }
 
     pub(super) fn assignment_error(

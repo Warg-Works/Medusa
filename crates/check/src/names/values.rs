@@ -415,17 +415,7 @@ impl<'a> Body<'a, '_> {
                 match op {
                     "+" | "-" => {
                         if !super::arithmetic::numeric(&ty) {
-                            self.checked.diagnostics.push(
-                                Diagnostic::error(
-                                    "M2014",
-                                    format!(
-                                        "{} requires a numeric operand, found {}",
-                                        operator.text(),
-                                        self.types.display(&ty)
-                                    ),
-                                )
-                                .at(Span::new(self.source, operator.range())),
-                            );
+                            self.unary_type_error(operator, "a numeric operand", inner, ty);
                             self.mark_failed(node);
                             return None;
                         }
@@ -453,7 +443,7 @@ impl<'a> Body<'a, '_> {
                     }
                     "not" => {
                         if ty != ValueType::BOOL && !self.has_failure(inner) {
-                            self.boolean_error(operator, &ty);
+                            self.unary_type_error(operator, "bool", inner, ty);
                             self.mark_failed(node);
                             return None;
                         }
@@ -463,16 +453,7 @@ impl<'a> Body<'a, '_> {
                     }
                     "~" => {
                         let Some((signed, width)) = integer_type(&ty) else {
-                            self.checked.diagnostics.push(
-                                Diagnostic::error(
-                                    "M2014",
-                                    format!(
-                                        "~ requires an integer operand, found {}",
-                                        self.types.display(&ty)
-                                    ),
-                                )
-                                .at(Span::new(self.source, operator.range())),
-                            );
+                            self.unary_type_error(operator, "an integer operand", inner, ty);
                             self.mark_failed(node);
                             return None;
                         };
@@ -507,7 +488,7 @@ impl<'a> Body<'a, '_> {
                         later.get_or_insert(module);
                     }
                     _ if !self.has_failure(child) => {
-                        self.boolean_error(last, ty);
+                        self.unary_type_error(last, "bool", child, *ty);
                         self.mark_failed(node);
                         return None;
                     }
@@ -527,18 +508,26 @@ impl<'a> Body<'a, '_> {
         Some(ValueType::BOOL)
     }
 
-    fn boolean_error(&mut self, operator: Token<'_>, ty: &ValueType) {
-        self.checked.diagnostics.push(
-            Diagnostic::error(
-                "M2014",
-                format!(
-                    "{} requires bool, found {}",
-                    operator.text(),
-                    self.types.display(ty)
-                ),
-            )
-            .at(Span::new(self.source, operator.range())),
-        );
+    fn unary_type_error(
+        &mut self,
+        operator: Token<'a>,
+        expected: &'static str,
+        value: Node<'_>,
+        ty: ValueType,
+    ) {
+        self.type_message([self.message_type(value, ty)], move |body, [ty]| {
+            body.checked.diagnostics.push(
+                Diagnostic::error(
+                    "M2014",
+                    format!(
+                        "{} requires {expected}, found {}",
+                        operator.text(),
+                        body.types.display(&ty)
+                    ),
+                )
+                .at(Span::new(body.source, operator.range())),
+            );
+        });
     }
 }
 

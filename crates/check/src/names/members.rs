@@ -574,8 +574,26 @@ impl<'a> Postfix<'a> {
                 || member.is_none() && link.part.kind() == NodeKind::Arguments
             {
                 body.inference.report_type_error(input);
-                self.ty = Some(shape);
-                self.ty = self.check_link(body, link);
+                let ty = super::deferred::MessageType::at(shape, Some(input));
+                let (name, place, origin, local) = if link.direct {
+                    (
+                        self.base.text(),
+                        self.base.range(),
+                        link.local.or(self.origin),
+                        link.local.is_some(),
+                    )
+                } else {
+                    ("the result", link.part.range(), self.origin, false)
+                };
+                body.type_message([ty], move |body, [ty]| {
+                    if let Some(member) = member {
+                        body.member_error("Type", &body.types.display(&ty), member);
+                    } else {
+                        body.not_callable(name, place, &ty, origin, local);
+                    }
+                });
+                body.mark_failed(self.chain);
+                self.ty = None;
                 return;
             }
         }
@@ -1436,23 +1454,26 @@ impl<'a> Body<'a, '_> {
         if let Some(actual) = self.type_for_contract(value, expected)
             && !self.types.same(actual, *expected)
         {
-            let mut error = Diagnostic::error(
-                "M2008",
-                format!(
-                    "Element has type {}, expected {}",
-                    self.types.display(&actual),
-                    self.types.display(expected)
-                ),
-            )
-            .at(Span::new(self.source, value.range()));
-            if let Some(origin) = nodes(chain)
+            let origin = nodes(chain)
                 .next()
-                .and_then(|base| self.origins.get(&base.id()))
-            {
-                error = error
-                    .with_related("List declared here", Span::new(self.source, origin.range()));
-            }
-            self.checked.diagnostics.push(error);
+                .and_then(|base| self.origins.get(&base.id()).copied());
+            let expected = *expected;
+            self.type_message([self.message_type(value, actual)], move |body, [actual]| {
+                let mut error = Diagnostic::error(
+                    "M2008",
+                    format!(
+                        "Element has type {}, expected {}",
+                        body.types.display(&actual),
+                        body.types.display(&expected)
+                    ),
+                )
+                .at(Span::new(body.source, value.range()));
+                if let Some(origin) = origin {
+                    error = error
+                        .with_related("List declared here", Span::new(body.source, origin.range()));
+                }
+                body.checked.diagnostics.push(error);
+            });
             self.mark_failed(chain);
             return None;
         }

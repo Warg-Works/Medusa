@@ -173,7 +173,12 @@ impl<'a> Body<'a, '_> {
         right: Node<'a>,
     ) -> bool {
         let values = [left, right];
-        let open = values.map(|value| self.open_list_shape(value));
+        if values
+            .iter()
+            .all(|&value| self.open_list_shape(value).is_none())
+        {
+            return false;
+        }
         let [Some(a), Some(b)] = values.map(|value| self.known_or_list_shape(value)) else {
             return false;
         };
@@ -191,22 +196,27 @@ impl<'a> Body<'a, '_> {
             }
             _ => false,
         };
-        if !incompatible || open.iter().all(Option::is_none) {
+        if !incompatible {
             return false;
         }
-        let states = values.map(|value| self.states.at(value));
-        for (value, open) in values.into_iter().zip(open) {
-            if let Some((input, shape)) = open {
-                self.inference.report_type_error(input);
-                self.states.set(value, TypeState::Known(shape));
-            }
-        }
-        self.comparison_pair(expression, operator, left, right);
-        for (value, state) in values.into_iter().zip(states) {
-            if matches!(state, TypeState::Open(_)) {
-                self.states.set(value, state);
-            }
-        }
+        let expected =
+            if self.type_view(&a).wrapper.is_some() || self.type_view(&b).wrapper.is_some() {
+                "compatible comparable operands"
+            } else if a == ValueType::BOOL || b == ValueType::BOOL {
+                "compatible operands (bool supports only == and !=)"
+            } else if numeric(&a) || numeric(&b) {
+                "compatible numeric operands"
+            } else if a == ValueType::CHAR || b == ValueType::CHAR {
+                "two char operands"
+            } else if !matches!(op, "==" | "!=") {
+                "compatible ordered operands"
+            } else {
+                // Element types might still make equality possible.
+                return false;
+            };
+        self.report_list_operands(values);
+        self.value_operator_type_error(operator, expected, (left, a), (right, b));
+        self.mark_failed(expression);
         true
     }
 

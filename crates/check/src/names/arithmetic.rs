@@ -191,8 +191,12 @@ impl<'a> Body<'a, '_> {
         {
             return false;
         }
+        let Some(expected) = binary_requirement(op, &a, &b) else {
+            return false;
+        };
         self.report_list_operands([left, right]);
-        self.binary_result(expression, operator, Some(left), right, &a, &b);
+        self.value_operator_type_error(operator, expected, (left, a), (right, b));
+        self.mark_failed(expression);
         true
     }
 

@@ -407,35 +407,40 @@ impl<'a> Body<'a, '_> {
         let Some(actual) = actual.filter(|actual| !self.types.same(*actual, expected)) else {
             return;
         };
-        let (place, message) = if fell_through {
-            (
-                header,
-                format!("{description} can reach its end without returning {declared}"),
-            )
+        let place = if fell_through {
+            header
         } else {
-            (
-                value.map_or_else(
-                    || {
-                        tokens(node)
-                            .next()
-                            .map_or_else(|| node.range(), |word| word.range())
-                    },
-                    |value| value.range(),
-                ),
+            value.map_or_else(
+                || {
+                    tokens(node)
+                        .next()
+                        .map_or_else(|| node.range(), |word| word.range())
+                },
+                |value| value.range(),
+            )
+        };
+        let shown = value.map_or_else(
+            || super::deferred::MessageType::at(actual, None),
+            |value| self.message_type(value, actual),
+        );
+        self.type_message([shown], move |body, [actual]| {
+            let message = if fell_through {
+                format!("{description} can reach its end without returning {declared}")
+            } else {
                 format!(
                     "{description} returns {}, expected {declared}",
-                    self.types.display(&actual)
-                ),
-            )
-        };
-        let error = Diagnostic::error("M2026", message)
-            .at(Span::new(self.source, place))
-            .with_related("Result declared here", signature);
-        let error = if let Some(value) = value {
-            self.explain_default(error, value, &actual, declared, declared)
-        } else {
-            error
-        };
-        self.checked.diagnostics.push(error);
+                    body.types.display(&actual)
+                )
+            };
+            let error = Diagnostic::error("M2026", message)
+                .at(Span::new(body.source, place))
+                .with_related("Result declared here", signature);
+            let error = if let Some(value) = value {
+                body.explain_default(error, value, &actual, declared, declared)
+            } else {
+                error
+            };
+            body.checked.diagnostics.push(error);
+        });
     }
 }

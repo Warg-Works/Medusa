@@ -14,6 +14,20 @@ use std::collections::HashSet;
 use syntax::Node;
 
 type Check<'a, 'b> = Box<dyn FnOnce(&mut Body<'a, 'b>) -> CheckResult + 'b>;
+pub(super) type TypeMessage<'a, 'b> = Box<dyn FnOnce(&mut Body<'a, 'b>) + 'b>;
+
+/// A rejected operand can keep gathering type evidence for the diagnostic.
+#[derive(Clone, Copy)]
+pub(super) struct MessageType {
+    pub(super) fallback: ValueType,
+    input: Option<Pending>,
+}
+
+impl MessageType {
+    pub(super) fn at(fallback: ValueType, input: Option<Pending>) -> Self {
+        Self { fallback, input }
+    }
+}
 
 /// One check scheduled once, with one notification per distinct unresolved input.
 pub(super) struct Deferred<'a, 'b> {
@@ -25,6 +39,42 @@ pub(super) struct Deferred<'a, 'b> {
 }
 
 impl<'a: 'b, 'b> Body<'a, 'b> {
+    pub(super) fn message_type(&self, node: Node<'_>, fallback: ValueType) -> MessageType {
+        let input = match self.states.at(node) {
+            TypeState::Open(input) if self.types.has_open_part(fallback) => Some(input),
+            _ => None,
+        };
+        MessageType::at(fallback, input)
+    }
+
+    /// Delay only the words of an error known now, not the operation or its failure state.
+    pub(super) fn type_message<const N: usize>(
+        &mut self,
+        types: [MessageType; N],
+        emit: impl FnOnce(&mut Self, [ValueType; N]) + 'b,
+    ) {
+        if types.iter().all(|ty| ty.input.is_none()) {
+            emit(self, types.map(|ty| ty.fallback));
+        } else {
+            self.type_messages.push(Box::new(move |body| {
+                emit(
+                    body,
+                    types.map(|ty| {
+                        ty.input
+                            .and_then(|input| body.inference.known(input))
+                            .unwrap_or(ty.fallback)
+                    }),
+                );
+            }));
+        }
+    }
+
+    pub(super) fn finish_type_messages(&mut self) {
+        for emit in std::mem::take(&mut self.type_messages) {
+            emit(self);
+        }
+    }
+
     pub(super) fn open_list_shape(&self, value: Node<'_>) -> Option<(Pending, ValueType)> {
         let TypeState::Open(input) = self.type_state(value) else {
             return None;

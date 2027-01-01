@@ -428,7 +428,7 @@ impl<'a, 'b> Body<'a, 'b> {
 
     pub(super) fn argument_type_error(
         &mut self,
-        value: Node<'_>,
+        value: Node<'a>,
         name: Option<&str>,
         expected: ArgumentExpected<'_>,
         actual: &ValueType,
@@ -445,23 +445,32 @@ impl<'a, 'b> Body<'a, 'b> {
         };
         let argument =
             name.map_or_else(|| "Argument".to_owned(), |name| format!("Argument {name}"));
-        let mut error = Diagnostic::error(
-            "M2025",
-            format!(
-                "{argument} has type {}, expected {expected}",
-                self.types.display(actual)
-            ),
-        )
-        .at(Span::new(self.source, value.range()));
-        if let Some(related) = related {
+        let related = related.map(|related| {
             let label = name.map_or_else(
                 || format!("Callable declared here; expected {expected}"),
                 |name| format!("Parameter {name}: {expected}"),
             );
-            error = error.with_related(label, Span::new(self.source, related.range()));
-        }
-        let error = self.explain_default(error, value, actual, expected, scalar);
-        self.checked.diagnostics.push(error);
+            (label, related.range())
+        });
+        let (expected, scalar) = (expected.to_owned(), scalar.to_owned());
+        self.type_message(
+            [self.message_type(value, *actual)],
+            move |body, [actual]| {
+                let mut error = Diagnostic::error(
+                    "M2025",
+                    format!(
+                        "{argument} has type {}, expected {expected}",
+                        body.types.display(&actual)
+                    ),
+                )
+                .at(Span::new(body.source, value.range()));
+                if let Some((label, range)) = related {
+                    error = error.with_related(label, Span::new(body.source, range));
+                }
+                let error = body.explain_default(error, value, &actual, &expected, &scalar);
+                body.checked.diagnostics.push(error);
+            },
+        );
         self.mark_failed(value);
     }
 

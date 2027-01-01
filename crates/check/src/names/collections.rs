@@ -912,15 +912,19 @@ impl<'a> Body<'a, '_> {
         actual: &ValueType,
         origin: Option<Range<u32>>,
     ) {
-        let diagnostic = Diagnostic::error(
-            "M2008",
-            format!(
-                "Element has type {}, expected {}",
-                self.types.display(actual),
-                self.types.display(expected)
-            ),
-        );
-        self.literal_item_error(item, diagnostic, origin);
+        let expected = *expected;
+        let place = item.range();
+        self.type_message([self.message_type(item, *actual)], move |body, [actual]| {
+            let diagnostic = Diagnostic::error(
+                "M2008",
+                format!(
+                    "Element has type {}, expected {}",
+                    body.types.display(&actual),
+                    body.types.display(&expected)
+                ),
+            );
+            body.literal_item_error_at(place, diagnostic, origin);
+        });
     }
 
     fn length_error(&mut self, item: Node<'_>, kind: &str, expected: u128, actual: usize) {
@@ -937,7 +941,16 @@ impl<'a> Body<'a, '_> {
         diagnostic: Diagnostic,
         origin: Option<Range<u32>>,
     ) {
-        let mut diagnostic = diagnostic.at(Span::new(self.source, item.range()));
+        self.literal_item_error_at(item.range(), diagnostic, origin);
+    }
+
+    fn literal_item_error_at(
+        &mut self,
+        place: Range<u32>,
+        diagnostic: Diagnostic,
+        origin: Option<Range<u32>>,
+    ) {
+        let mut diagnostic = diagnostic.at(Span::new(self.source, place));
         if let Some(origin) = origin {
             diagnostic =
                 diagnostic.with_related("Element type set here", Span::new(self.source, origin));

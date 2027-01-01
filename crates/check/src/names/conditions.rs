@@ -43,16 +43,18 @@ impl<'a> Body<'a, '_> {
                     self.leave_to(node, "M6");
                     self.hold_peer_literals([right], "M6");
                 } else {
-                    self.checked.diagnostics.push(
-                        Diagnostic::error(
-                            "M2014",
-                            format!(
-                                "?? requires an optional value, found {}",
-                                self.types.display(&ty)
-                            ),
-                        )
-                        .at(Span::new(self.source, operator.range())),
-                    );
+                    self.type_message([self.message_type(left, ty)], move |body, [ty]| {
+                        body.checked.diagnostics.push(
+                            Diagnostic::error(
+                                "M2014",
+                                format!(
+                                    "?? requires an optional value, found {}",
+                                    body.types.display(&ty)
+                                ),
+                            )
+                            .at(Span::new(body.source, operator.range())),
+                        );
+                    });
                     self.mark_failed(node);
                 }
             }
@@ -144,13 +146,15 @@ impl<'a> Body<'a, '_> {
                 self.leave_to(condition, module);
                 return false;
             }
-            self.checked.diagnostics.push(
-                Diagnostic::error(
-                    "M2032",
-                    format!("Condition requires bool, found {}", self.types.display(&ty)),
-                )
-                .at(Span::new(self.source, condition.range())),
-            );
+            self.type_message([self.message_type(condition, ty)], move |body, [ty]| {
+                body.checked.diagnostics.push(
+                    Diagnostic::error(
+                        "M2032",
+                        format!("Condition requires bool, found {}", body.types.display(&ty)),
+                    )
+                    .at(Span::new(body.source, condition.range())),
+                );
+            });
             self.report_list_operands([condition]);
             self.mark_failed(condition);
             return false;

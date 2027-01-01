@@ -185,6 +185,7 @@ pub(super) fn check(
                 known: HashMap::new(),
                 deferred: HashMap::new(),
                 deferred_diagnostics: Vec::new(),
+                type_messages: Vec::new(),
                 item_clashes: Vec::new(),
                 arithmetic_prefixes: Vec::new(),
                 origins: HashMap::new(),
@@ -218,6 +219,7 @@ pub(super) fn check(
                     Some((name, body.type_state(value), known))
                 })
                 .flatten();
+            body.finish_type_messages();
             let body_has_error = has_syntax_error(declaration, syntax_errors)
                 || body.checked.diagnostics.iter().any(|error| {
                     error.severity == report::Severity::Error
@@ -494,6 +496,7 @@ struct Body<'a, 'b> {
     known: HashMap<usize, Known>,
     deferred: HashMap<Pending, deferred::Deferred<'a, 'b>>,
     deferred_diagnostics: Vec<Diagnostic>,
+    type_messages: Vec<deferred::TypeMessage<'a, 'b>>,
     item_clashes: Vec<collections::ItemClash<'a>>,
     arithmetic_prefixes: Vec<arithmetic::WaitingPrefix<'a>>,
     origins: HashMap<usize, Token<'a>>,

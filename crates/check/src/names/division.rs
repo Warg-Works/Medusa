@@ -10,6 +10,21 @@ use report::{Diagnostic, Span};
 use syntax::{Node, NodeKind, Token};
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn value_operator_type_error(
+        &mut self,
+        operator: Token<'a>,
+        expected: &'static str,
+        a: (Node<'a>, ValueType),
+        b: (Node<'a>, ValueType),
+    ) {
+        self.type_message(
+            [self.message_type(a.0, a.1), self.message_type(b.0, b.1)],
+            move |body, [a, b]| {
+                body.operator_type_error(operator, expected, &a, &b);
+            },
+        );
+    }
+
     pub(super) fn operator_type_error(
         &mut self,
         operator: Token<'_>,
