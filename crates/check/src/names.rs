@@ -1247,6 +1247,11 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
             }
             NodeKind::Binary => {
+                if let Some(module) = nodes(node).find_map(|operand| self.later_module(operand)) {
+                    self.hold_peer_literals(nodes(node), module);
+                    self.leave_to(node, module);
+                    return;
+                }
                 let expected = expected
                     .filter(|expected| !matches!(expected.direct, context::Direct::Compound { .. }))
                     .map(|expected| expected.ty.clone());
@@ -1365,6 +1370,13 @@ impl<'a, 'b> Body<'a, 'b> {
             NodeKind::Dict => collections::dictionary_operands(node).collect(),
             _ => nodes(node).collect(),
         };
+        if matches!(
+            node.kind(),
+            NodeKind::Conditional | NodeKind::Match | NodeKind::List | NodeKind::Set
+        ) && let Some(module) = values.iter().find_map(|&value| self.later_module(value))
+        {
+            self.hold_peer_literals(values.iter().copied(), module);
+        }
         self.constrain_value_items(node, expected, &values);
         if self.open_list_literal(node, expected, &values) {
             return None;

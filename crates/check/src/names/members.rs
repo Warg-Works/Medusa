@@ -500,6 +500,9 @@ impl<'a> Postfix<'a> {
                 return None;
             }
             if let Some(module) = body.later_module(part) {
+                if matches!(self.base.text(), "min" | "max") {
+                    body.hold_peer_literals(nodes(part).filter_map(super::argument_value), module);
+                }
                 body.leave_to(self.chain, module);
                 return None;
             }
@@ -726,6 +729,30 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         let name = callee.text();
+        let axis = nodes(arguments).any(|arg| {
+            arg.kind() == NodeKind::Argument
+                && words(arg)
+                    .next()
+                    .is_some_and(|label| label.text() == "axis")
+        });
+        if matches!(
+            name,
+            "mean"
+                | "median"
+                | "variance"
+                | "std"
+                | "try_sum"
+                | "try_mean"
+                | "try_median"
+                | "try_min"
+                | "try_max"
+                | "try_variance"
+                | "try_std"
+        ) || (axis && matches!(name, "sum" | "min" | "max"))
+        {
+            self.leave_to(chain, if axis { "M12" } else { "M8" });
+            return None;
+        }
         if matches!(name, "Some" | "None" | "Ok" | "Err") {
             self.leave_to(chain, "M6");
             return None;
@@ -743,6 +770,10 @@ impl<'a> Body<'a, '_> {
                     }
                 }) {
                     self.leave_to(chain, module);
+                    self.hold_peer_literals(
+                        nodes(arguments).filter_map(super::argument_value),
+                        module,
+                    );
                     return None;
                 }
             }

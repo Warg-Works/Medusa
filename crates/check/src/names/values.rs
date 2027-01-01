@@ -244,14 +244,18 @@ impl<'a> Body<'a, '_> {
             && !self.has_failure(value)
             && values.next().is_none()
             && if name == "panic" {
-                self.expression_type(value).as_deref() == Some("str")
+                match self.type_state(value) {
+                    crate::states::TypeState::Open(_) => true,
+                    crate::states::TypeState::Known(ty) => ty.as_ref() == "str",
+                    _ => false,
+                }
             } else {
                 self.known_value(value).and_then(Known::boolean) == Some(false)
             }
     }
 
     pub(super) fn known_value(&self, node: Node<'_>) -> Option<Known> {
-        if self.has_failure(node) || self.never(node) {
+        if self.has_failure(node) || self.never(node) || self.later_module(node).is_some() {
             return None;
         }
         if let Some(value) = self.known.get(&node.id()) {

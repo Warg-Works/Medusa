@@ -156,6 +156,7 @@ impl<'a> Body<'a, '_> {
         }
         if let Some(module) = self.later_module(right).or_else(|| self.later_module(left)) {
             self.leave_to(expression, module);
+            self.hold_peer_literals([left, right], module);
             return None;
         }
         if right.kind() == NodeKind::Range {
@@ -217,8 +218,7 @@ impl<'a> Body<'a, '_> {
         }
         if let Some(module) = self.later_module(left).or_else(|| self.later_module(right)) {
             self.leave_to(expression, module);
-            self.literals.hold(left);
-            self.literals.hold(right);
+            self.hold_peer_literals([left, right], module);
             return false;
         }
         let identity = op == "is";
@@ -249,8 +249,7 @@ impl<'a> Body<'a, '_> {
         }) {
             Rule::Later(module) => {
                 self.leave_to(expression, module);
-                self.literals.hold(left);
-                self.literals.hold(right);
+                self.hold_peer_literals([left, right], module);
                 return false;
             }
             Rule::Refused

@@ -68,6 +68,22 @@ impl Literals<'_> {
 }
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn hold_peer_literals(
+        &mut self,
+        peers: impl IntoIterator<Item = Node<'a>>,
+        module: &'static str,
+    ) {
+        for peer in peers {
+            if self.literals.untyped(peer).is_some() {
+                self.literals.hold(peer);
+                if let Some(&start) = self.literals.origins.get(&peer.id()) {
+                    self.checked.occurrences.forget(start);
+                }
+                self.leave_to(peer, module);
+            }
+        }
+    }
+
     pub(super) fn literal(&mut self, node: Node<'a>) -> Option<ValueType> {
         let token = tokens(node).next()?;
         Some(
@@ -197,6 +213,9 @@ impl<'a> Body<'a, '_> {
         let Some(&start) = self.literals.origins.get(&node.id()) else {
             return true;
         };
+        if self.later_module(node).is_some() {
+            return false;
+        }
         let expected = expected.map(|ty| super::rules::literal_base(self.types, ty));
         let site = self
             .literals

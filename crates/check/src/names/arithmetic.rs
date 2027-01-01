@@ -22,12 +22,8 @@ impl<'a> Body<'a, '_> {
             .next()
             .filter(|part| part.kind() == NodeKind::Member)?;
         let name_token = words(member).next()?;
-        let (operator, modular): (&str, fn(u128, u128) -> u128) = match name_token.text() {
-            "add" => ("+", u128::wrapping_add),
-            "sub" => ("-", u128::wrapping_sub),
-            "mul" => ("*", u128::wrapping_mul),
-            _ => return None,
-        };
+        let method = name_token.text();
+        super::builtins::policy(name, method)?;
         let args = parts
             .next()
             .filter(|part| part.kind() == NodeKind::Arguments)?;
@@ -35,42 +31,41 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         let mut supplied = nodes(args);
-        let (a, b) = match (supplied.next(), supplied.next(), supplied.next()) {
-            (Some(a), Some(b), None) => (a, b),
-            _ => return None,
-        };
-        let (a_ty, b_ty) = self.numeric_call_types(a, b)?;
-        let common = common_type(&a_ty, &b_ty).filter(|ty| integer_type(ty).is_some());
-        let Some(common) = common else {
-            self.checked.diagnostics.push(
-                Diagnostic::error(
-                    "M2011",
-                    format!(
-                        "{} needs a common integer type for {a_ty} and {b_ty}",
-                        name_token.text()
-                    ),
-                )
-                .at(Span::new(self.source, name_token.range())),
-            );
-            return None;
+        let a = supplied.next()?;
+        let b = supplied.next();
+        let common = if let Some(b) = b {
+            if matches!(method, "pow" | "shl" | "shr") {
+                self.literal_context(a, None);
+                self.literal_context(b, None);
+                self.expression_type(a)?
+            } else {
+                let (a_ty, b_ty) = self.numeric_call_types(a, b)?;
+                let Some(common) =
+                    common_type(&a_ty, &b_ty).filter(|ty| integer_type(ty).is_some())
+                else {
+                    self.checked.diagnostics.push(
+                        Diagnostic::error(
+                            "M2011",
+                            format!("{method} needs a common integer type for {a_ty} and {b_ty}"),
+                        )
+                        .at(Span::new(self.source, name_token.range())),
+                    );
+                    return None;
+                };
+                common.into()
+            }
+        } else {
+            self.expression_type(a)?
         };
         if name == "checked" {
             return Some(format!("result[{common}, ArithmeticError]").into());
         }
-        let (signed, width) = integer_type(common)?;
-        if parts.next().is_none()
-            && let (Some(Known::Integer(a)), Some(Known::Integer(b))) =
-                (self.known_value(a), self.known_value(b))
-        {
-            let value = if name == "wrapping" {
-                Integer::from_bits(modular(a.bits(), b.bits()), signed, width)
-            } else {
-                a.bounded_arithmetic(b, operator, signed, width)?
-                    .unwrap_or_else(|limit| limit)
-            };
-            self.remember_value(node, Some(Known::Integer(value)));
+        if parts.next().is_none() {
+            let lhs = self.known_value(a);
+            let rhs = b.and_then(|b| self.known_value(b));
+            self.remember_value(node, policy_value(name, method, &common, lhs, rhs));
         }
-        Some(common.into())
+        Some(common)
     }
 
     pub(super) fn numeric_call_types(
@@ -307,6 +302,44 @@ impl<'a> Body<'a, '_> {
         }
         self.checked.diagnostics.push(error);
     }
+}
+
+fn policy_value(
+    policy: &str,
+    method: &str,
+    ty: &str,
+    a: Option<Known>,
+    b: Option<Known>,
+) -> Option<Known> {
+    let (signed, width) = integer_type(ty)?;
+    let Known::Integer(a) = a? else { return None };
+    let (a, b, op) = if method == "neg" {
+        (Integer::new(0, false), a, "-")
+    } else {
+        let Known::Integer(b) = b? else { return None };
+        (
+            a,
+            b,
+            match method {
+                "add" => "+",
+                "sub" => "-",
+                "mul" => "*",
+                _ => return None,
+            },
+        )
+    };
+    let result = if policy == "wrapping" {
+        let bits = match op {
+            "+" => a.bits().wrapping_add(b.bits()),
+            "-" => a.bits().wrapping_sub(b.bits()),
+            _ => a.bits().wrapping_mul(b.bits()),
+        };
+        Integer::from_bits(bits, signed, width)
+    } else {
+        a.bounded_arithmetic(b, op, signed, width)?
+            .unwrap_or_else(|limit| limit)
+    };
+    Some(Known::Integer(result))
 }
 
 fn binary_requirement(op: &str, a: &str, b: &str) -> Option<&'static str> {

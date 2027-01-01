@@ -30,7 +30,7 @@ impl<'a> Body<'a, '_> {
         let mut parts = nodes(node);
         let callee = parts.next().filter(|part| part.kind() == NodeKind::Name)?;
         let name = callee.text();
-        if !matches!(name, "trunc_div" | "rem") {
+        if !matches!(name, "ceil_div" | "trunc_div" | "rem") {
             return None;
         }
         let operator = tokens(callee).next()?;
@@ -105,7 +105,11 @@ impl<'a> Body<'a, '_> {
         let op = operator.text().trim_end_matches('=');
         let floor = matches!(op, "//" | "%");
         let remainder = matches!(op, "%" | "rem");
-        let result = a.divide(b, floor, remainder);
+        let mut result = a.divide(b, floor, remainder);
+        if op == "ceil_div" && a.negative == b.negative && !a.magnitude.is_multiple_of(b.magnitude)
+        {
+            result = Integer::new(result.magnitude.checked_add(1)?, false);
+        }
         let max = Integer::max(signed, width);
         if result > max {
             if reachable {
