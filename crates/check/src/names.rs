@@ -739,6 +739,12 @@ impl<'a, 'b> Body<'a, 'b> {
                         let mut pattern = None;
                         if let Some((cast, _)) = self.visible_cast(node) {
                             self.cast_arguments.insert(cast.arguments.id());
+                            if let Some(diagnostic) =
+                                crate::availability::fp8_cast(self.source, cast.callee)
+                            {
+                                self.checked.diagnostics.push(diagnostic);
+                                self.mark_failed(node);
+                            }
                         }
                         if matches!(kind, For | Arm | Clause) {
                             let mut parts = nodes(node);
@@ -839,7 +845,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             result_type,
                             child_context,
                             call,
-                            postfix: (kind == Chain)
+                            postfix: (kind == Chain && !self.has_failure(node))
                                 .then(|| members::Postfix::new(node))
                                 .flatten(),
                             outer_graph,
@@ -1423,9 +1429,16 @@ impl<'a, 'b> Body<'a, 'b> {
 
     fn check_type_position(&mut self, annotation: Node<'a>, dimension: bool) {
         let mut pending = vec![annotation];
+        let mut tensor_options = HashSet::new();
         let mut failed = false;
         while let Some(node) = pending.pop() {
             self.states.set(node, TypeState::NoValue);
+            if tensor_options.contains(&node.id()) {
+                continue;
+            }
+            if node.kind() == NodeKind::Chain {
+                tensor_options.extend(crate::availability::tensor_options(node).map(Node::id));
+            }
             if node.kind() == NodeKind::Name
                 && !builtin(node.text())
                 && self.local(node.text()).is_none()
