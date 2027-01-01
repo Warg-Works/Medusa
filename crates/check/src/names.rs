@@ -160,7 +160,6 @@ pub(super) fn check(
                 literals: literals::Literals::default(),
                 known: HashMap::new(),
                 later_bindings: HashMap::new(),
-                list_shapes: HashMap::new(),
                 deferred: HashMap::new(),
                 deferred_diagnostics: Vec::new(),
                 origins: HashMap::new(),
@@ -192,8 +191,16 @@ pub(super) fn check(
                     Some((name, body.expression_type(value), known))
                 })
                 .flatten();
-            body.inference.publish(source, body.checked);
-            body.publish_undecided(declaration);
+            let body_has_error = has_syntax_error(declaration, syntax_errors)
+                || body.checked.diagnostics.iter().any(|error| {
+                    error.severity == report::Severity::Error
+                        && error
+                            .span
+                            .as_ref()
+                            .is_some_and(|span| declaration.range().contains(&span.start))
+                });
+            body.inference.publish(source, body.checked, body_has_error);
+            body.publish_undecided();
             drop(body);
             if let Some((name, ty, known)) = constant
                 && let Some(header) = headers.get_mut(name.text())
@@ -429,7 +436,6 @@ struct Body<'a, 'b> {
     literals: literals::Literals<'a>,
     known: HashMap<usize, Known>,
     later_bindings: HashMap<u32, (Token<'a>, &'static str)>,
-    list_shapes: HashMap<usize, (Node<'a>, usize)>,
     deferred: HashMap<Pending, deferred::Deferred<'a, 'b>>,
     deferred_diagnostics: Vec<Diagnostic>,
     origins: HashMap<usize, Token<'a>>,
@@ -1107,7 +1113,10 @@ impl<'a, 'b> Body<'a, 'b> {
             return;
         }
         self.states.set(node, TypeState::Open(pending));
-        if matches!(node.kind(), NodeKind::Name | NodeKind::Literal) {
+        if matches!(
+            node.kind(),
+            NodeKind::Name | NodeKind::Literal | NodeKind::List
+        ) {
             self.inference.observe(pending, node.range());
         }
     }
@@ -1357,6 +1366,9 @@ impl<'a, 'b> Body<'a, 'b> {
             _ => nodes(node).collect(),
         };
         self.constrain_value_items(node, expected, &values);
+        if self.open_list_literal(node, expected, &values) {
+            return None;
+        }
         let late_expected = expected.cloned();
         if self.defer_value(node, values.iter().copied(), move |body| {
             body.value_type(node, late_expected.as_ref())
@@ -1443,11 +1455,6 @@ impl<'a, 'b> Body<'a, 'b> {
             .and_then(|binding| binding.ty(&self.inference));
         let value = multiple::Part::Direct(rhs).value(self, expected.as_deref());
         self.assign_value(name, kind, value);
-        if let Some(pending) = self.local(name.text()).and_then(Binding::input)
-            && self.list_shapes.contains_key(&rhs.id())
-        {
-            self.remember_pending(rhs, pending);
-        }
     }
 
     fn assign_value(&mut self, name: Token<'a>, kind: BindingKind, value: multiple::Value) {
@@ -1463,7 +1470,7 @@ impl<'a, 'b> Body<'a, 'b> {
         let multiple::Value {
             ty,
             known,
-            mut pending,
+            pending,
             failed,
             converted,
             empty_list,
@@ -1571,9 +1578,6 @@ impl<'a, 'b> Body<'a, 'b> {
             .get(spelling)
             .is_some_and(|header| header.constant)
         {
-            if pending.is_none() && empty_list && !failed {
-                pending = Some(self.inference.empty_list(name));
-            }
             self.declare(name, kind, if pending.is_some() { None } else { ty });
             if let Some(binding) = self
                 .scopes
@@ -1588,6 +1592,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 binding.known = (kind == BindingKind::Constant).then_some(known).flatten();
             }
             if let Some(pending) = pending {
+                self.inference.name_list(pending, name);
                 self.inference.observe(pending, name.range());
             } else if !failed && let Some(module) = later {
                 self.defer_binding(name, module);
@@ -1654,6 +1659,10 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     fn element_evidence(&mut self, receiver: Pending, value: Node<'a>) {
+        if let Some(module) = self.later_module(value) {
+            self.inference.list_may_need(receiver, module);
+            return;
+        }
         let failed = self.has_failure(value);
         let input = self.open_type(value);
         let empty = value.kind() == NodeKind::List
@@ -1671,6 +1680,12 @@ impl<'a, 'b> Body<'a, 'b> {
             let ty = self.expression_type(value);
             self.inference
                 .constrain(receiver, value, ty, failed, self.source, self.checked);
+        }
+    }
+
+    fn hint_list_input(&mut self, value: Node<'_>, module: &'static str) {
+        if let Some(input) = self.tracked_input(value) {
+            self.inference.list_may_need(input, module);
         }
     }
 }

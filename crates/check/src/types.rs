@@ -15,6 +15,7 @@ pub(super) struct TypeNames<'a> {
     distinct: HashMap<&'a str, Option<ValueType>>,
     refinements: HashSet<&'a str>,
     nominals: HashSet<&'a str>,
+    enums: HashSet<&'a str>,
     component_traits: HashMap<&'a str, Vec<ValueType>>,
     file_names: HashSet<&'a str>,
 }
@@ -46,6 +47,7 @@ impl<'a> TypeNames<'a> {
             distinct: HashMap::new(),
             refinements: HashSet::new(),
             nominals: HashSet::new(),
+            enums: HashSet::new(),
             component_traits: HashMap::new(),
             file_names: declarations
                 .iter()
@@ -108,6 +110,9 @@ impl<'a> TypeNames<'a> {
                 }
                 NodeKind::Record | NodeKind::Component | NodeKind::Enum => {
                     types.nominals.insert(name.text());
+                    if node.kind() == NodeKind::Enum {
+                        types.enums.insert(name.text());
+                    }
                 }
                 _ => {}
             }
@@ -324,6 +329,10 @@ impl<'a> TypeNames<'a> {
 
     pub(super) fn is_nominal(&self, name: &str) -> bool {
         self.nominals.contains(name)
+    }
+
+    pub(super) fn is_enum(&self, name: &str) -> bool {
+        self.enums.contains(name)
     }
 
     pub(super) fn is_component(&self, name: &str) -> bool {

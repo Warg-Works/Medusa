@@ -314,6 +314,26 @@ impl<'a> Postfix<'a> {
 
     fn complete_link(&mut self, body: &mut Body<'a, '_>, link: Link<'a>, values: Vec<Node<'a>>) {
         let receiver = self.pending.take();
+        if let Some(module) = self.later_call(body, &link) {
+            for &value in &values {
+                body.hint_list_input(value, module);
+            }
+            if self.member.is_some() && body.types.is_enum(self.base.text())
+                || link.prelude && matches!(self.base.text(), "Some" | "None" | "Ok" | "Err")
+            {
+                body.leave_to(self.chain, module);
+                self.ty = None;
+                return;
+            }
+        }
+        if link.part.kind() == NodeKind::Arguments
+            && let Some(input) = receiver
+            && let Some(member) = self.member
+            && member.text() != "append"
+            && list_write(member.text())
+        {
+            body.inference.list_may_need(input, library_module("list"));
+        }
         let inputs: Vec<_> = receiver
             .into_iter()
             .chain(
@@ -390,6 +410,42 @@ impl<'a> Postfix<'a> {
         }));
         self.member = None;
         self.ty = None;
+    }
+
+    fn later_call(&self, body: &Body<'a, '_>, link: &Link<'a>) -> Option<&'static str> {
+        if link.part.kind() != NodeKind::Arguments || self.base.kind() != NodeKind::Name {
+            return None;
+        }
+        let name = self.base.text();
+        if body.local(name).is_some() {
+            return None;
+        }
+        if self.member.is_some() {
+            return body.types.is_enum(name).then_some("M6");
+        }
+        if !link.direct {
+            return None;
+        }
+        if link.prelude && matches!(name, "Some" | "None" | "Ok" | "Err")
+            || body.records.has_type(name)
+        {
+            return Some("M6");
+        }
+        let header = body.headers.get(name)?;
+        if header
+            .overloads
+            .as_ref()
+            .is_some_and(|overloads| overloads.len() > 1)
+        {
+            Some("M10")
+        } else if body
+            .named_signature(self.base)
+            .is_some_and(|signature| signature.generic)
+        {
+            Some("M7")
+        } else {
+            header.later
+        }
     }
 
     fn bind_late(&self, body: &mut Body<'a, '_>, args: Node<'a>, origin: Option<Token<'a>>) {

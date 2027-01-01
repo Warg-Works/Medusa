@@ -323,11 +323,6 @@ impl<'a> Body<'a, '_> {
         if !expected.is_empty() && self.bare_none(node) {
             return Some(self.fit_type(node, "None".into(), expected, true));
         }
-        if !expected.is_empty()
-            && let Some(ty) = self.type_empty_items(node, expected)
-        {
-            return Some(ty);
-        }
         if let Some(pending) = self.open_type(node)
             && let Some(shape) = self.inference.incompatible_list(pending, expected)
         {

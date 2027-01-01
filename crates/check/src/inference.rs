@@ -1,10 +1,10 @@
 //! Resolve empty-list types and the operations waiting for their elements.
 
-use crate::types::ValueType;
 use crate::{
     Checked,
     numbers::{Number, integer_type},
 };
+use crate::{Undecided, types::ValueType};
 use report::{Diagnostic, Source, Span};
 use std::{collections::VecDeque, ops::Range, sync::Arc};
 use syntax::{Node, Token};
@@ -23,6 +23,7 @@ struct Variable<'a> {
     size: usize,
     failed: bool,
     reported: bool,
+    later: Option<&'static str>,
     occurrences: Vec<(Pending, Range<u32>)>,
     waiting: Vec<Ready<'a>>,
 }
@@ -31,6 +32,7 @@ struct Variable<'a> {
 enum VariableKind<'a> {
     List {
         name: Option<Token<'a>>,
+        origin: Option<Range<u32>>,
         evidence: Option<Evidence>,
         nested: Option<(Pending, Range<u32>)>,
     },
@@ -82,13 +84,14 @@ impl<'a> Inference<'a> {
         }
     }
 
-    pub(super) fn empty_list(&mut self, name: Token<'a>) -> Pending {
-        self.list_variable(Some(name))
+    pub(super) fn list_literal(&mut self, node: Node<'_>) -> Pending {
+        self.list_variable(Some(node.range()))
     }
 
-    fn list_variable(&mut self, name: Option<Token<'a>>) -> Pending {
+    fn list_variable(&mut self, origin: Option<Range<u32>>) -> Pending {
         self.variable(VariableKind::List {
-            name,
+            name: None,
+            origin,
             evidence: None,
             nested: None,
         })
@@ -106,6 +109,7 @@ impl<'a> Inference<'a> {
             size: 1,
             failed: false,
             reported: false,
+            later: None,
             occurrences: Vec::new(),
             waiting: Vec::new(),
         });
@@ -119,6 +123,21 @@ impl<'a> Inference<'a> {
         self.variables[pending.index]
             .occurrences
             .push((pending, place));
+    }
+
+    pub(super) fn name_list(&mut self, pending: Pending, name: Token<'a>) {
+        if let Some(list) = self.list(pending)
+            && let VariableKind::List { name: label, .. } = &mut self.variables[list.index].kind
+            && label.is_none_or(|earlier| name.range().start < earlier.range().start)
+        {
+            *label = Some(name);
+        }
+    }
+
+    pub(super) fn list_may_need(&mut self, pending: Pending, module: &'static str) {
+        if let Some(list) = self.list(pending) {
+            self.variables[list.index].later.get_or_insert(module);
+        }
     }
 
     pub(super) fn known(&self, pending: Pending) -> Option<ValueType> {
@@ -218,7 +237,7 @@ impl<'a> Inference<'a> {
         } else if self.nested(receiver).is_some() {
             return true;
         } else {
-            self.list_variable(None)
+            self.list_literal(site)
         };
         if let Some(current) = self.nested(receiver) {
             return self.unify_lists(current, child);
@@ -256,21 +275,30 @@ impl<'a> Inference<'a> {
             let other = &mut self.variables[b.index];
             other.parent = a.index;
             let waiting = std::mem::take(&mut other.waiting);
-            let (size, reported) = (other.size, other.reported);
+            let (size, reported, later) = (other.size, other.reported, other.later);
             let VariableKind::List {
                 name: other_name,
+                origin: other_origin,
                 nested: other_child,
                 ..
             } = &mut other.kind
             else {
                 unreachable!("both variables are lists");
             };
-            let (other_name, other_child) = (*other_name, other_child.take());
+            let (other_name, other_origin, other_child) =
+                (*other_name, other_origin.take(), other_child.take());
             let root = &mut self.variables[a.index];
             root.size += size;
             root.reported |= reported;
+            root.later = root.later.or(later);
             root.waiting.extend(waiting);
-            let VariableKind::List { name, nested, .. } = &mut root.kind else {
+            let VariableKind::List {
+                name,
+                origin,
+                nested,
+                ..
+            } = &mut root.kind
+            else {
                 unreachable!("both variables are lists");
             };
             if let Some(other) = other_name
@@ -280,6 +308,9 @@ impl<'a> Inference<'a> {
             }
             if nested.is_none() {
                 *nested = other_child;
+            }
+            if origin.is_none() {
+                *origin = other_origin;
             }
             match (a_child, b_child) {
                 (Some(first), Some(last)) => {
@@ -441,6 +472,7 @@ impl<'a> Inference<'a> {
             name,
             evidence: first,
             nested,
+            ..
         } = &mut var.kind
         else {
             return;
@@ -457,7 +489,9 @@ impl<'a> Inference<'a> {
             (first.element != ty && !fits_integer_literal(evidence, &first.element))
                 .then(|| (first.element.clone(), first.place.clone()))
         } else {
-            wrong_shape.zip(nested.as_ref().map(|(_, place)| place.clone()))
+            wrong_shape
+                .map(|_| ValueType::from("a list with the inferred nesting"))
+                .zip(nested.as_ref().map(|(_, place)| place.clone()))
         };
         if let Some((expected, place)) = conflict {
             var.failed = true;
@@ -478,29 +512,87 @@ impl<'a> Inference<'a> {
         }
     }
 
-    pub(super) fn publish(&self, source: &Arc<Source>, checked: &mut Checked) {
+    pub(super) fn publish(
+        &self,
+        source: &Arc<Source>,
+        checked: &mut Checked,
+        body_has_error: bool,
+    ) {
+        let mut parents = vec![Vec::new(); self.variables.len()];
+        let mut children = vec![None; self.variables.len()];
+        let mut later = vec![None; self.variables.len()];
+        let mut work = VecDeque::new();
+        for (index, var) in self.variables.iter().enumerate() {
+            if index != var.parent || var.failed {
+                continue;
+            }
+            let list = Pending {
+                index,
+                element: false,
+            };
+            if let Some(child) = self.nested(list) {
+                parents[child.index].push(index);
+                children[index] = Some(child.index);
+            }
+            if self.known(list).is_none() && var.later.is_some() {
+                later[index] = var.later;
+                work.push_back(index);
+            }
+        }
+        // A later use of an inner list also leaves its still-open outer lists undecided.
+        while let Some(index) = work.pop_front() {
+            for next in parents[index].iter().copied().chain(children[index]) {
+                let pending = Pending {
+                    index: next,
+                    element: false,
+                };
+                if later[next].is_none() && !self.failed(pending) && self.known(pending).is_none() {
+                    later[next] = later[index];
+                    work.push_back(next);
+                }
+            }
+        }
         for (index, var) in self.variables.iter().enumerate() {
             if index == var.parent
                 && !var.failed
                 && !var.reported
+                && later[index].is_none()
+                && parents[index].is_empty()
                 && let VariableKind::List {
-                    name: Some(name),
+                    name,
+                    ref origin,
                     evidence: None,
                     ..
                 } = var.kind
+                && let Some(place) = name
+                    .map(|name| name.range())
+                    .or_else(|| (!body_has_error).then(|| origin.clone()).flatten())
             {
                 checked.diagnostics.push(
                     Diagnostic::error(
                         "M2007",
-                        format!("Cannot infer the element type of {}", name.text()),
+                        name.map_or_else(
+                            || "Cannot infer the element type of this list".to_owned(),
+                            |name| format!("Cannot infer the element type of {}", name.text()),
+                        ),
                     )
-                    .at(Span::new(source, name.range()))
+                    .at(Span::new(source, place))
                     .with_help("Add an element type annotation, such as list[int]."),
                 );
             }
             for (pending, span) in &var.occurrences {
                 if let Some(ty) = self.known(*pending) {
                     checked.occurrences.record(span.clone(), ty);
+                } else {
+                    let root = self.root(*pending).index;
+                    if !self.variables[root].failed
+                        && let Some(module) = later[root]
+                    {
+                        checked.undecided.push(Undecided {
+                            range: span.clone(),
+                            module,
+                        });
+                    }
                 }
             }
         }

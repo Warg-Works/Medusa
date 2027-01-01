@@ -63,6 +63,29 @@ pub(super) fn dictionary_operands(literal: Node<'_>) -> impl Iterator<Item = Nod
 }
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn open_list_literal(
+        &mut self,
+        literal: Node<'a>,
+        expected: Option<&Expected>,
+        items: &[Node<'a>],
+    ) -> bool {
+        if literal.kind() != NodeKind::List
+            || expected.is_some_and(|expected| array_items(&expected.ty).is_some())
+            || !items.iter().all(|&item| {
+                self.open_type(item)
+                    .is_some_and(|input| self.inference.is_open_list(input))
+            })
+        {
+            return false;
+        }
+        let list = self.inference.list_literal(literal);
+        self.remember_pending(literal, list);
+        for &item in items {
+            self.element_evidence(list, item);
+        }
+        true
+    }
+
     pub(super) fn finish_generator(
         &mut self,
         node: Node<'a>,
@@ -213,9 +236,7 @@ impl<'a> Body<'a, '_> {
             };
             return Some(format!("{kind}[{item}]").into());
         }
-        let mut items = nodes(literal).filter(|item| {
-            !self.list_shapes.contains_key(&item.id()) || self.expression_type(*item).is_some()
-        });
+        let mut items = nodes(literal);
         let anchor = items.next();
         let mut origin = expected.and_then(|expected| expected.origin.clone());
         let element = if let Some(ty) = supplied {
@@ -225,17 +246,6 @@ impl<'a> Body<'a, '_> {
             origin = Some(anchor.range());
             first_ty
         } else {
-            // Only a place that asks for a type can reject an empty list here.
-            // Everywhere else it stays open, so that inference can settle it.
-            if literal.kind() == NodeKind::List {
-                let depth = nodes(literal)
-                    .filter_map(|item| self.list_shapes.get(&item.id()))
-                    .map(|(_, depth)| *depth)
-                    .max()
-                    .unwrap_or(0)
-                    + 1;
-                self.list_shapes.insert(literal.id(), (literal, depth));
-            }
             return expected.map(|_| EMPTY_LIST.into());
         };
         for item in nodes(literal) {
