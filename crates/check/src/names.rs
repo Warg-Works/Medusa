@@ -46,6 +46,7 @@ struct Header<'a> {
     constant_type: Option<ValueType>,
     failed_initializer: bool,
     later: Option<&'static str>,
+    imported_module: bool,
     known: Option<Known>,
 }
 
@@ -121,6 +122,10 @@ pub(super) fn check(
                 constant_type,
                 failed_initializer,
                 (declaration.kind() == NodeKind::Import).then_some("M9"),
+                declaration.kind() == NodeKind::Import
+                    && words(declaration)
+                        .next()
+                        .is_some_and(|word| word.text() == "import"),
             ) {
                 checked.diagnostics.push(
                     Diagnostic::error("M2003", format!("Duplicate declaration of {}", name.text()))
@@ -242,6 +247,7 @@ fn register<'a>(
     constant_type: Option<ValueType>,
     failed_initializer: bool,
     later: Option<&'static str>,
+    imported_module: bool,
 ) -> Option<Token<'a>> {
     match headers.entry(name.text()) {
         Entry::Vacant(slot) => {
@@ -252,6 +258,7 @@ fn register<'a>(
                 constant_type,
                 failed_initializer,
                 later,
+                imported_module,
                 known: None,
             });
             None
@@ -446,6 +453,13 @@ struct Body<'a, 'b> {
     first_scope: usize,
 }
 
+/// A visible name that can qualify a value but is not itself a value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NonValueName {
+    Type,
+    Module,
+}
+
 impl<'a, 'b> Body<'a, 'b> {
     fn check_uses(&mut self, declaration: Node<'a>) {
         use NodeKind::*;
@@ -454,12 +468,21 @@ impl<'a, 'b> Body<'a, 'b> {
         loop {
             if let Some((node, expected, entry)) = next.take() {
                 self.block = entry;
-                if let Some(parent) = levels.last_mut()
-                    && annotation_child(parent.node, node)
-                {
-                    self.check_annotation(node);
-                    parent.path.completed(self, parent.node, node, Some(entry));
-                    continue;
+                if let Some(parent) = levels.last() {
+                    let enclosing = levels.iter().rev().nth(1).map(|frame| frame.node);
+                    let annotation = if annotation_child(parent.node, node)
+                        || self.type_operand(enclosing, parent.node, node)
+                    {
+                        self.check_annotation(node);
+                        true
+                    } else {
+                        self.check_type_arguments(parent.node, node)
+                    };
+                    if annotation {
+                        let parent = levels.last_mut().expect("annotation has a parent");
+                        parent.path.completed(self, parent.node, node, Some(entry));
+                        continue;
+                    }
                 }
                 let expected = expected
                     .as_ref()
@@ -493,6 +516,13 @@ impl<'a, 'b> Body<'a, 'b> {
                                 state => self.states.set(node, state),
                             }
                             self.remember_value(node, known);
+                        } else if let Some(kind) = self.non_value_name(name)
+                            && !self.types.failed_type_name(name)
+                            && !levels
+                                .last()
+                                .is_some_and(|frame| allows_non_value(frame.node, node, kind))
+                        {
+                            self.reject_non_value(node, kind);
                         } else if let Some(header) = self.headers.get(name) {
                             let known = header.known;
                             self.origins.insert(node.id(), header.first);
@@ -551,6 +581,13 @@ impl<'a, 'b> Body<'a, 'b> {
                         let binding = self.origins.get(&node.id()).map(|name| name.range().start);
                         self.observe_expression(node);
                         self.evaluate(node, binding);
+                        if let Some(parent) = levels.last_mut() {
+                            parent.path.completed(self, parent.node, node, Some(entry));
+                        }
+                    }
+                    Binary if let Some(first) = self.type_union_head(node) => {
+                        self.reject_non_value(first, NonValueName::Type);
+                        self.mark_failed(node);
                         if let Some(parent) = levels.last_mut() {
                             parent.path.completed(self, parent.node, node, Some(entry));
                         }
@@ -1183,7 +1220,145 @@ impl<'a, 'b> Body<'a, 'b> {
         self.states.set(node, TypeState::Failed);
     }
 
+    fn non_value_name(&self, name: &str) -> Option<NonValueName> {
+        if self.local(name).is_some() {
+            return None;
+        }
+        if let Some(header) = self.headers.get(name) {
+            return if header.imported_module {
+                Some(NonValueName::Module)
+            } else {
+                self.types
+                    .is_declared_type(name)
+                    .then_some(NonValueName::Type)
+            };
+        }
+        if matches!(name, "checked" | "wrapping" | "saturating" | "memory") {
+            Some(NonValueName::Module)
+        } else {
+            builtin_type_name(name).then_some(NonValueName::Type)
+        }
+    }
+
+    fn reject_non_value(&mut self, node: Node<'a>, kind: NonValueName) {
+        let name = node.text();
+        let form = if kind == NonValueName::Type {
+            "type"
+        } else {
+            "module"
+        };
+        let mut error = Diagnostic::error("M2035", format!("{name} is a {form}, not a value"))
+            .at(Span::new(self.source, node.range()));
+        if kind == NonValueName::Type {
+            if let Some(variant) = self.types.first_variant(name) {
+                error = error.with_help(format!("Name a variant, such as {name}.{variant}."));
+            } else if self.records.has_type(name) {
+                error = error.with_help(format!("Call it to make one, such as {name}(...)."));
+            }
+        }
+        self.checked.diagnostics.push(error);
+        self.mark_failed(node);
+    }
+
+    fn type_union_head(&self, node: Node<'a>) -> Option<Node<'a>> {
+        let mut work = vec![node];
+        let mut first: Option<Node<'a>> = None;
+        while let Some(part) = work.pop() {
+            match part.kind() {
+                NodeKind::Binary if tokens(part).all(|op| op.text() == "|") => {
+                    work.extend(nodes(part))
+                }
+                NodeKind::Paren => work.push(nodes(part).next()?),
+                NodeKind::Chain => {
+                    let mut links = nodes(part);
+                    let base = links.next().filter(|base| base.kind() == NodeKind::Name)?;
+                    if links.any(|link| link.kind() != NodeKind::Brackets)
+                        || tokens(part).any(|token| !matches!(token.text(), "?" | "??"))
+                    {
+                        return None;
+                    }
+                    work.push(base);
+                }
+                NodeKind::Name
+                    if self.non_value_name(part.text()) == Some(NonValueName::Type)
+                        && !self.types.failed_type_name(part.text()) =>
+                {
+                    if first.is_none_or(|prior| part.range().start < prior.range().start) {
+                        first = Some(part);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        first
+    }
+
+    fn type_operand(&self, enclosing: Option<Node<'a>>, parent: Node<'a>, node: Node<'a>) -> bool {
+        enclosing.is_some_and(|chain| {
+            if chain.kind() != NodeKind::Chain || parent.kind() != NodeKind::Arguments {
+                return false;
+            }
+            let mut links = nodes(chain);
+            links.next().is_some_and(|base| {
+                base.kind() == NodeKind::Name
+                    && matches!(base.text(), "sizeof" | "alignof")
+                    && self.local(base.text()).is_none()
+                    && !self.headers.contains_key(base.text())
+            }) && links.next().is_some_and(|first| first.id() == parent.id())
+                && nodes(parent)
+                    .next()
+                    .is_some_and(|first| first.id() == node.id())
+                && node.kind() != NodeKind::Argument
+        })
+    }
+
+    /// Brackets after a type or a known generic callee contain type arguments, not values.
+    fn check_type_arguments(&mut self, chain: Node<'a>, group: Node<'a>) -> bool {
+        if chain.kind() != NodeKind::Chain || group.kind() != NodeKind::Brackets {
+            return false;
+        }
+        let mut links = nodes(chain);
+        let Some(base) = links.next().filter(|base| base.kind() == NodeKind::Name) else {
+            return false;
+        };
+        let name = base.text();
+        let Some(first) = links.next() else {
+            return false;
+        };
+        let direct = first.id() == group.id();
+        let non_value = self.non_value_name(name);
+        let arguments = (direct && non_value == Some(NonValueName::Type))
+            || (direct && self.named_signature(base).is_some_and(|sig| sig.generic))
+            || (direct
+                && self.local(name).is_none()
+                && !self.headers.contains_key(name)
+                && matches!(name, "parse" | "bitcast" | "project" | "sizeof" | "alignof"))
+            || (first.kind() == NodeKind::Member
+                && non_value.is_some()
+                && links.next().is_some_and(|next| next.id() == group.id()));
+        if !arguments {
+            return false;
+        }
+        self.states.set(group, TypeState::NoValue);
+        if !self.has_failure(base) {
+            let dimensions = direct
+                .then(|| crate::types::dimensions_start(name))
+                .flatten();
+            for (i, item) in nodes(group).enumerate() {
+                self.check_type_position(item, dimensions.is_some_and(|first| i >= first));
+                if self.has_failure(item) {
+                    self.mark_failed(group);
+                }
+            }
+        }
+        true
+    }
+
     fn check_annotation(&mut self, annotation: Node<'a>) {
+        self.check_type_position(annotation, false);
+    }
+
+    fn check_type_position(&mut self, annotation: Node<'a>, dimension: bool) {
         let mut pending = vec![annotation];
         let mut failed = false;
         while let Some(node) = pending.pop() {
@@ -1208,6 +1383,17 @@ impl<'a, 'b> Body<'a, 'b> {
                 failed = true;
             }
             pending.extend(nodes(node));
+        }
+        for (name, declared, kind) in self.types.invalid_type_names(annotation, dimension) {
+            if self.local(name.text()).is_none() && !has_syntax_error(name, self.syntax_errors) {
+                self.checked.diagnostics.push(
+                    Diagnostic::error("M2036", format!("{} is a {kind}, not a type", name.text()))
+                        .at(Span::new(self.source, name.range()))
+                        .with_related("Declared here", Span::new(self.source, declared.range())),
+                );
+                self.mark_failed(name);
+                failed = true;
+            }
         }
         if failed {
             self.mark_failed(annotation);
@@ -1960,11 +2146,31 @@ fn call_base(chain: Node<'_>, name: Node<'_>) -> bool {
             .is_some_and(|link| link.kind() == NodeKind::Arguments)
 }
 
+fn allows_non_value(chain: Node<'_>, name: Node<'_>, kind: NonValueName) -> bool {
+    if !chain_base(chain, name) {
+        return false;
+    }
+    let mut links = nodes(chain).skip(1);
+    match links.next().map(|link| link.kind()) {
+        Some(NodeKind::Member) => true,
+        Some(NodeKind::Arguments) => kind == NonValueName::Type,
+        Some(NodeKind::Brackets) => {
+            kind == NonValueName::Type
+                && links.next().is_some_and(|link| {
+                    matches!(link.kind(), NodeKind::Arguments | NodeKind::Member)
+                })
+        }
+        _ => false,
+    }
+}
+
 fn builtin_type_name(name: &str) -> bool {
     crate::types::scalar_type(name)
         || matches!(
             name,
             "bool"
+                | "str"
+                | "bytes"
                 | "unit"
                 | "option"
                 | "result"
@@ -1985,6 +2191,19 @@ fn builtin_type_name(name: &str) -> bool {
                 | "vec"
                 | "matrix"
                 | "tensor"
+                | "StatsError"
+                | "ArithmeticError"
+                | "BorrowError"
+                | "ConstraintError"
+                | "ConversionError"
+                | "DeviceError"
+                | "Numeric"
+                | "Ordered"
+                | "Device"
+                | "Send"
+                | "Sync"
+                | "Pure"
+                | "Deterministic"
         )
 }
 

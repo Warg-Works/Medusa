@@ -200,6 +200,14 @@ example = "Conditional expression has arms of type i64 and bool"
 meaning = "Assignment targets do not match the number or shape of the supplied values."
 example = "Different numbers of assignment targets and values"
 
+[M2035]
+meaning = "A type or module name is used where an expression must produce a value."
+example = "int is a type, not a value"
+
+[M2036]
+meaning = "A function or constant is used where a type name is required."
+example = "f is a function, not a type"
+
 [M6001]
 meaning = "The native library and compiler disagree on a required version."
 example = "The native library has LLVM 22.1, but Medusa needs LLVM 23.1."

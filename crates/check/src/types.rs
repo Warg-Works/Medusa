@@ -30,10 +30,11 @@ pub(super) struct TypeNames<'a> {
     distinct: HashMap<&'a str, Option<ValueType>>,
     refinements: HashSet<&'a str>,
     nominals: HashSet<&'a str>,
-    enums: HashSet<&'a str>,
+    enums: HashMap<&'a str, Option<&'a str>>,
     traits: HashSet<&'a str>,
     component_traits: HashMap<&'a str, Vec<ValueType>>,
     file_names: HashSet<&'a str>,
+    value_names: HashMap<&'a str, (Token<'a>, &'static str)>,
 }
 
 /// A transparent declaration and the local aliases referenced in its right side.
@@ -66,9 +67,21 @@ impl<'a> TypeNames<'a> {
             distinct: HashMap::new(),
             refinements: HashSet::new(),
             nominals: HashSet::new(),
-            enums: HashSet::new(),
+            enums: HashMap::new(),
             traits: HashSet::new(),
             component_traits: HashMap::new(),
+            value_names: declarations
+                .iter()
+                .filter_map(|&node| {
+                    let kind = match node.kind() {
+                        NodeKind::Function => "function",
+                        NodeKind::Constant => "constant",
+                        _ => return None,
+                    };
+                    let name = declaration_name(node)?;
+                    Some((name.text(), (name, kind)))
+                })
+                .collect(),
             file_names: declarations
                 .iter()
                 .flat_map(|&node| {
@@ -93,8 +106,10 @@ impl<'a> TypeNames<'a> {
             if !names_seen.insert(name.text()) {
                 continue;
             }
-            for used in declaration_type_references(node) {
-                if !builtin(used) && !types.file_names.contains(used) {
+            for (used, dimension) in declaration_type_references(node) {
+                if (!builtin(used) && !types.file_names.contains(used))
+                    || types.value_name_in_type(used, dimension).is_some()
+                {
                     types.failed_names.insert(name.text());
                 } else {
                     type_dependencies.entry(used).or_default().push(name.text());
@@ -140,7 +155,14 @@ impl<'a> TypeNames<'a> {
                 NodeKind::Record | NodeKind::Component | NodeKind::Enum => {
                     types.nominals.insert(name.text());
                     if node.kind() == NodeKind::Enum {
-                        types.enums.insert(name.text());
+                        let first = nodes(node)
+                            .find(|part| part.kind() == NodeKind::Suite)
+                            .into_iter()
+                            .flat_map(nodes)
+                            .find(|part| part.kind() == NodeKind::Variant)
+                            .and_then(|variant| crate::names::words(variant).next())
+                            .map(Token::text);
+                        types.enums.insert(name.text(), first);
                     }
                 }
                 NodeKind::Trait => {
@@ -272,8 +294,39 @@ impl<'a> TypeNames<'a> {
     }
 
     pub(super) fn annotation(&self, node: Node<'_>) -> Option<ValueType> {
+        if self.invalid_type_names(node, false).next().is_some() {
+            return None;
+        }
         let id = self.lower(node)?;
         Some(self.table.borrow().text(id).clone())
+    }
+
+    pub(super) fn invalid_type_names<'n>(
+        &self,
+        node: Node<'n>,
+        dimension: bool,
+    ) -> impl Iterator<Item = (Node<'n>, Token<'a>, &'static str)> {
+        type_positions(node, dimension).filter_map(|(name, dimension)| {
+            let (declared, kind) = self.value_name_in_type(name.text(), dimension)?;
+            Some((name, declared, kind))
+        })
+    }
+
+    fn value_name_in_type(&self, name: &str, dimension: bool) -> Option<(Token<'a>, &'static str)> {
+        let &(declared, kind) = self.value_names.get(name)?;
+        (!dimension || kind != "constant").then_some((declared, kind))
+    }
+
+    pub(super) fn is_declared_type(&self, name: &str) -> bool {
+        self.nominals.contains(name)
+            || self.distinct.contains_key(name)
+            || self.traits.contains(name)
+            || self.aliases.contains_key(name)
+            || self.generic_aliases.contains(name)
+    }
+
+    pub(super) fn first_variant(&self, name: &str) -> Option<&str> {
+        self.enums.get(name).copied().flatten()
     }
 
     /// Read the immediate items even when the tuple's spelling is shortened.
@@ -566,7 +619,7 @@ fn is_union(node: Node<'_>) -> bool {
         .all(|token| token.text() == "|")
 }
 
-fn declaration_type_references(node: Node<'_>) -> impl Iterator<Item = &str> {
+fn declaration_type_references(node: Node<'_>) -> impl Iterator<Item = (&str, bool)> {
     let body = matches!(node.kind(), NodeKind::Alias | NodeKind::Type)
         .then(|| {
             nodes(node).find(|part| {
@@ -584,9 +637,54 @@ fn declaration_type_references(node: Node<'_>) -> impl Iterator<Item = &str> {
         .filter_map(|parameter| crate::names::words(parameter).next().map(Token::text))
         .collect();
     body.into_iter()
-        .flat_map(type_references)
-        .map(Node::text)
-        .filter(move |name| !parameters.contains(name))
+        .flat_map(|node| type_positions(node, false))
+        .map(|(name, dimension)| (name.text(), dimension))
+        .filter(move |(name, _)| !parameters.contains(name))
+}
+
+/// A name in a built-in shape position can refer to a constant rather than a type.
+fn type_positions(node: Node<'_>, dimension: bool) -> impl Iterator<Item = (Node<'_>, bool)> {
+    let mut work = vec![(node, dimension, None)];
+    std::iter::from_fn(move || {
+        while let Some((node, dimension, dimensions_from)) = work.pop() {
+            if node.kind() == NodeKind::Name {
+                return Some((node, dimension));
+            }
+            let mut children = nodes(node).peekable();
+            let start = work.len();
+            let shape = (node.kind() == NodeKind::Chain)
+                .then(|| children.peek().copied())
+                .flatten()
+                .filter(|base| base.kind() == NodeKind::Name)
+                .and_then(|base| dimensions_start(base.text()));
+            let mut index = 0;
+            while let Some(child) = children.next() {
+                let qualified_prefix = node.kind() == NodeKind::Chain
+                    && index == 0
+                    && children
+                        .peek()
+                        .is_some_and(|link| link.kind() == NodeKind::Member);
+                if !qualified_prefix {
+                    work.push((
+                        child,
+                        dimension || dimensions_from.is_some_and(|first| index >= first),
+                        if child.kind() == NodeKind::Brackets {
+                            shape
+                        } else {
+                            None
+                        },
+                    ));
+                }
+                index += 1;
+            }
+            work[start..].reverse();
+        }
+        None
+    })
+}
+
+pub(super) fn dimensions_start(base: &str) -> Option<usize> {
+    matches!(base, "array" | "vec" | "matrix" | "tensor").then_some(1)
 }
 
 fn type_references(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
