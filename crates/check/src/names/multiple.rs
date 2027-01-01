@@ -382,8 +382,16 @@ impl<'a> Body<'a, '_> {
 
     fn destructure_rule(&self, ty: &str) -> Rule {
         self.type_rule(ty, true, |base| {
-            super::collections::tuple_items(base).is_some()
+            self.types.is_interned_tuple(base)
+                || super::collections::tuple_items(base).is_some()
                 || destructurable_sequence(base).is_some()
+        })
+    }
+
+    fn destructure_tuple(&self, ty: &str) -> Option<Vec<ValueType>> {
+        self.types.tuple_parts(ty).or_else(|| {
+            // Inferred tuples may still be stored by spelling.
+            super::collections::tuple_items(ty).map(|items| items.map(ValueType::from).collect())
         })
     }
 
@@ -421,8 +429,7 @@ impl<'a> Body<'a, '_> {
         count: usize,
         place: Range<u32>,
     ) -> Option<Vec<ValueType>> {
-        if let Some(items) = super::collections::tuple_items(ty) {
-            let types: Vec<_> = items.map(ValueType::from).collect();
+        if let Some(types) = self.destructure_tuple(ty) {
             if types.len() != count {
                 self.unpack_error(place, "The number of tuple items must match its targets");
                 return None;

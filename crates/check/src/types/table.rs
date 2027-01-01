@@ -80,6 +80,13 @@ impl Table {
         self.by_text.get(text).copied()
     }
 
+    pub(super) fn tuple_parts(&self, ty: &str) -> Option<&[TypeId]> {
+        match self.form(self.id(ty)?) {
+            Form::Apply(base, args) if self.text(*base).as_ref() == "tuple" => Some(args),
+            _ => None,
+        }
+    }
+
     pub(super) fn has_generic_alias(&self, id: TypeId) -> bool {
         self.entries[id.0].has_generic_alias
     }

@@ -276,6 +276,17 @@ impl<'a> TypeNames<'a> {
         Some(self.table.borrow().text(id).clone())
     }
 
+    /// Read the immediate items even when the tuple's spelling is shortened.
+    pub(super) fn tuple_parts(&self, ty: &str) -> Option<Vec<ValueType>> {
+        let table = self.table.borrow();
+        let parts = table.tuple_parts(ty)?;
+        Some(parts.iter().map(|&id| table.text(id).clone()).collect())
+    }
+
+    pub(super) fn is_interned_tuple(&self, ty: &str) -> bool {
+        self.table.borrow().tuple_parts(ty).is_some()
+    }
+
     pub(super) fn applied_generic_alias(&self, ty: &str) -> bool {
         let table = self.table.borrow();
         table.id(ty).is_some_and(|id| table.has_generic_alias(id))
