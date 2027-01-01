@@ -282,8 +282,9 @@ impl Rows {
             }
             let trivia = matches!(piece.kind, Comment | BlockComment);
             if let Some(left) = previous {
-                if piece.closer() && writer.row.comment_only {
+                if writer.row.comment_only && !trivia {
                     writer.row.depth = piece.depth + brackets;
+                    writer.row.boundary = piece.boundary;
                 }
                 writer.row.body.push_str(&"  "[..piece.spaces_after(left)]);
                 writer.row.comment_only &= trivia;
