@@ -10,7 +10,7 @@ pub fn format(parsed: &Parsed) -> Option<String> {
         return None;
     }
     let mut pieces = Vec::new();
-    collect(parsed.tree.root(), 0, &mut pieces);
+    collect(parsed.tree.root(), 0, false, &mut pieces);
     Some(Rows::from_pieces(&wrap::lines(&pieces)).print())
 }
 
@@ -39,6 +39,7 @@ struct Piece<'a> {
     rank: Option<u8>,
     signature_parameters: bool,
     allow_trailing: bool,
+    write_arguments: bool,
     own_line: bool,
     comment_only: bool,
     boundary: Boundary,
@@ -56,6 +57,7 @@ impl<'a> Piece<'a> {
             rank: None,
             signature_parameters: false,
             allow_trailing: true,
+            write_arguments: false,
             own_line: false,
             comment_only: false,
             boundary: Boundary::Source,
@@ -144,7 +146,7 @@ fn rank(owner: NodeKind, text: &str) -> Option<u8> {
     })
 }
 
-fn collect<'a>(node: Node<'a>, depth: usize, out: &mut Vec<Piece<'a>>) {
+fn collect<'a>(node: Node<'a>, depth: usize, index_start: bool, out: &mut Vec<Piece<'a>>) {
     use NodeKind::*;
     let kind = node.kind();
     if kind == Interpolated {
@@ -155,6 +157,21 @@ fn collect<'a>(node: Node<'a>, depth: usize, out: &mut Vec<Piece<'a>>) {
     // A place after `on` starts with a Path; an ordinary postfix chain does not.
     let place = kind == Chain
         && matches!(node.children().next(), Some(Element::Node(base)) if base.kind() == Path);
+    let write_arguments = if kind == Chain && index_start {
+        let mut children = node.children();
+        match (children.next(), children.next()) {
+            (Some(Element::Node(name)), Some(Element::Node(arguments)))
+                if name.kind() == Name
+                    && name.text() == "write"
+                    && arguments.kind() == Arguments =>
+            {
+                Some(arguments.id())
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     let mut nested = depth;
     let mut first_suite_child = kind == Suite;
     let mut after_file_block = false;
@@ -162,7 +179,15 @@ fn collect<'a>(node: Node<'a>, depth: usize, out: &mut Vec<Piece<'a>>) {
         match part {
             Element::Node(child) => {
                 let from = out.len();
-                collect(child, nested, out);
+                collect(
+                    child,
+                    nested,
+                    kind == Brackets || (index_start && from == start),
+                    out,
+                );
+                if write_arguments == Some(child.id()) {
+                    out[from].write_arguments = true;
+                }
                 if kind == Closure && child.kind() == Parameters {
                     out[from].tight_before = false;
                 }

@@ -262,7 +262,9 @@ impl<'a, 'b> Line<'a, 'b> {
         let trailing = (self.tokens[last_code].text == ",").then_some(last_code);
         // A named item already makes a pattern a tuple without its comma.
         let singleton = self.tokens[open].owner == NodeKind::Tuple && commas == 1 && !named;
-        let omit_trailing = trailing.is_some() && !singleton;
+        // In an index, dropping this comma could turn a value into a type.
+        let write_comma = self.tokens[open].write_arguments && commas == 1 && !named;
+        let omit_trailing = trailing.is_some() && !singleton && !write_comma;
         let mut width = self.widths[open];
         let mut left = open;
         for index in self.items(open + 1..close).chain(std::iter::once(close)) {

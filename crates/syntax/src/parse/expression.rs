@@ -14,6 +14,7 @@ const POWER: u8 = 14;
 enum Mode {
     Value,
     Index,
+    IndexItem,
     WriteArgument,
     Shape,
     Type,
@@ -69,10 +70,12 @@ impl Parser<'_> {
             return;
         }
         let mark = self.mark();
+        let direct_index_item = mode == Mode::IndexItem;
+        let mode = if direct_index_item { Mode::Index } else { mode };
         if minimum == 0 && !mode.is_type() && closure && self.starts_closure() {
             self.closure(mark);
         } else {
-            self.operand(mark, minimum, mode);
+            self.operand(mark, minimum, mode, direct_index_item);
             self.infix(mark, minimum, mode);
             if minimum == 0 && !mode.is_type() && !self.failed && self.eat("if") {
                 self.expression(FALLBACK);
@@ -85,7 +88,7 @@ impl Parser<'_> {
         self.depth -= 1;
     }
 
-    fn operand(&mut self, mark: Mark, minimum: u8, mode: Mode) {
+    fn operand(&mut self, mark: Mark, minimum: u8, mode: Mode, direct_index_item: bool) {
         let shared_type =
             mode.type_items() && matches!(self.text(), "shared" | "weak") && self.peek(1) == "[";
         match self.text() {
@@ -111,7 +114,7 @@ impl Parser<'_> {
                 self.finish(mark, NodeKind::Prefix);
             }
             _ => {
-                let write_in_index = mode == Mode::Index && self.text() == "write";
+                let write_in_index = direct_index_item && self.text() == "write";
                 let type_name = mode.is_type()
                     && self.kind() == Some(TokenKind::Word)
                     && (!reserved(self.text()) || matches!(self.text(), "shared" | "weak"))
@@ -226,11 +229,12 @@ impl Parser<'_> {
                 }
                 "(" if !mode.is_type() => {
                     // The first call on bare `write` can also carry a parenthesized type.
-                    let arguments = if write_in_index && self.cursor == first {
-                        Mode::WriteArgument
-                    } else {
-                        Mode::Value
-                    };
+                    let arguments =
+                        if write_in_index && self.cursor == first && self.one_unnamed_argument() {
+                            Mode::WriteArgument
+                        } else {
+                            Mode::Value
+                        };
                     self.group("(", ")", NodeKind::Arguments, arguments);
                 }
                 "[" if !mode.is_type() || arguments => {
@@ -258,6 +262,35 @@ impl Parser<'_> {
         if self.cursor != first {
             self.finish(base, NodeKind::Chain);
         }
+    }
+
+    fn one_unnamed_argument(&self) -> bool {
+        let close = self.closes[self.cursor];
+        let mut at = self.after(self.cursor);
+        if at >= close {
+            return false;
+        }
+        let text = self.source.text();
+        if self
+            .token_at(at)
+            .is_some_and(|token| token.kind == TokenKind::Word)
+            && self
+                .token_at(self.after(at))
+                .is_some_and(|token| token.text(text) == "=")
+        {
+            return false;
+        }
+        // Delimiter pairs let us skip nested groups without scanning their contents twice.
+        while at < close {
+            if self
+                .token_at(at)
+                .is_some_and(|token| matches!(token.text(text), "," | "for"))
+            {
+                return false;
+            }
+            at = self.after(at.max(self.closes[at]));
+        }
+        true
     }
 
     fn infix(&mut self, mark: Mark, minimum: u8, mode: Mode) {
@@ -527,7 +560,14 @@ impl Parser<'_> {
             self.type_expr();
             self.finish(mark, Parameter);
         } else {
-            self.form(0, mode);
+            self.form(
+                0,
+                if kind == Brackets && mode == Mode::Index {
+                    Mode::IndexItem
+                } else {
+                    mode
+                },
+            );
         }
     }
 
