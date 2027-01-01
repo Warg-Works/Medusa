@@ -319,10 +319,18 @@ impl<'a> Body<'a, '_> {
         }
         let inputs = self.open_inputs(values.iter().copied());
         if !inputs.is_empty() {
+            let shape = if values.len() == breaks.len() {
+                self.join_value_parts(&values)
+            } else {
+                None
+            };
             for value in values {
                 self.literals.hold(value);
             }
             let result = self.defer(inputs, move |body| body.break_type(node, breaks, expected));
+            if let Some(shape) = shape {
+                self.inference.remember_shape(result, shape);
+            }
             self.remember_pending(node, result);
         } else if let Some(ty) = self.break_type(node, breaks, expected) {
             self.remember(node, ty);

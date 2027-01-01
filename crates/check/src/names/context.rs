@@ -120,14 +120,14 @@ impl<'a> Body<'a, '_> {
                     "=" if binding.is_some() => Direct::Literal,
                     op => compound(op)?,
                 };
-                (
-                    Route::One(rhs.id()),
-                    Expected {
-                        ty,
-                        direct,
-                        origin: local.type_origin.or(local.origin).map(Token::range),
-                    },
-                )
+                let origin = match &local.state {
+                    TypeState::Open(input) if self.inference.shape(*input).is_some() => {
+                        self.inference.nested_evidence_place(*input)
+                    }
+                    _ => None,
+                }
+                .or_else(|| local.type_origin.or(local.origin).map(Token::range));
+                (Route::One(rhs.id()), Expected { ty, direct, origin })
             }
             Paren if nodes(parent).all(|node| node.kind() != Generator) => {
                 (Route::All, operand(inherited)?)

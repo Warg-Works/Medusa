@@ -1941,7 +1941,9 @@ impl<'a, 'b> Body<'a, 'b> {
         if self.open_list_literal(node, expected, &values) {
             return None;
         }
-        let shape = self.open_collection_shape(node, &values);
+        let shape = self
+            .open_collection_shape(node, &values)
+            .or_else(|| self.join_value_parts(&peers));
         let late_expected = expected.cloned();
         let conditional_clash = node.kind() == NodeKind::Conditional
             && matches!(values.as_slice(), [first, test, last]
@@ -2175,6 +2177,19 @@ impl<'a, 'b> Body<'a, 'b> {
                         self.defer_binding_write(name, origin, current, prior_open, ty, value_open);
                     }
                 } else if prior_open.is_some() || value_open.is_some() {
+                    let left = current
+                        .map(TypeState::Known)
+                        .or_else(|| prior_open.map(TypeState::Open));
+                    let right = ty
+                        .map(TypeState::Known)
+                        .or_else(|| value_open.map(TypeState::Open));
+                    if let Some((left, right)) = left.zip(right) {
+                        self.agree_value_parts(
+                            left,
+                            right,
+                            site.clone().unwrap_or_else(|| name.range()),
+                        );
+                    }
                     self.defer_binding_write(name, origin, current, prior_open, ty, value_open);
                 }
             }

@@ -14,7 +14,7 @@ use crate::{
     types::{TypeNames, ValueType, builtin_name, integer_layout as integer_type, scalar_type},
 };
 use report::{Diagnostic, Span};
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 use syntax::{Node, NodeKind};
 
 /// A clash known from the list's nesting; later evidence can improve its wording.
@@ -79,6 +79,109 @@ impl<'a> Body<'a, '_> {
         rest.iter()
             .all(|&other| self.inference.unify_lists(first, other))
             .then_some(first)
+    }
+
+    /// Choices share the element types of corresponding parts, not their bindings.
+    pub(super) fn join_value_parts(&mut self, values: &[Node<'a>]) -> Option<Shape> {
+        let (&first, rest) = values.split_first()?;
+        let state = self.type_state(first);
+        for &node in rest {
+            if !self.agree_value_parts(state.clone(), self.type_state(node), node.range()) {
+                return None;
+            }
+        }
+        values
+            .iter()
+            .find_map(|&value| match self.states.at(value) {
+                TypeState::Open(input) => self.inference.shape(input).cloned(),
+                _ => None,
+            })
+    }
+
+    pub(super) fn agree_value_parts(
+        &mut self,
+        first: TypeState,
+        other: TypeState,
+        place: Range<u32>,
+    ) -> bool {
+        let mut work = vec![(first, other)];
+        let mut related = HashSet::new();
+        let mut links = Vec::new();
+        let mut contracts = Vec::new();
+        while let Some((first, other)) = work.pop() {
+            match (
+                first.resolve(&self.inference),
+                other.resolve(&self.inference),
+            ) {
+                (TypeState::Open(a), TypeState::Open(b)) => {
+                    if self.inference.same_type(a, b) || !related.insert((a, b)) {
+                        continue;
+                    }
+                    if self.inference.is_open_list(a) && self.inference.is_open_list(b) {
+                        links.push((a, b));
+                        continue;
+                    }
+                    match (self.inference.shape(a), self.inference.shape(b)) {
+                        (Some(Shape::Tuple(a)), Some(Shape::Tuple(b))) if a.len() == b.len() => {
+                            work.extend(a.iter().cloned().zip(b.iter().cloned()));
+                        }
+                        (Some(Shape::Dict(ka, a)), Some(Shape::Dict(kb, b)))
+                            if self.types.same(*ka, *kb) =>
+                        {
+                            work.push((a.clone(), b.clone()));
+                        }
+                        _ => return false,
+                    }
+                }
+                (TypeState::Open(input), TypeState::Known(ty))
+                | (TypeState::Known(ty), TypeState::Open(input)) => {
+                    if self.inference.is_open_list(input)
+                        && self.open_list_clash(input, &ty).is_none()
+                    {
+                        contracts.push((input, ty));
+                    } else {
+                        match self.inference.shape(input) {
+                            Some(Shape::Tuple(parts)) => {
+                                let Some(types) = self
+                                    .types
+                                    .tuple_parts(&ty)
+                                    .filter(|types| types.len() == parts.len())
+                                else {
+                                    return false;
+                                };
+                                work.extend(
+                                    parts
+                                        .iter()
+                                        .cloned()
+                                        .zip(types.into_iter().map(TypeState::Known)),
+                                );
+                            }
+                            Some(Shape::Dict(key, value)) => {
+                                let Some((_, item)) = dictionary(self.types, &ty)
+                                    .filter(|(other, _)| self.types.same(*key, *other))
+                                else {
+                                    return false;
+                                };
+                                work.push((value.clone(), TypeState::Known(item)));
+                            }
+                            _ => return false,
+                        }
+                    }
+                }
+                (TypeState::Known(a), TypeState::Known(b)) if self.types.same(a, b) => {}
+                _ => return false,
+            }
+        }
+        if !links
+            .into_iter()
+            .all(|(a, b)| self.inference.unify_lists(a, b))
+        {
+            return false;
+        }
+        for (input, ty) in contracts {
+            self.apply_open_context(input, &ty, place.clone());
+        }
+        true
     }
 
     pub(super) fn constrain_dictionary_values(

@@ -395,6 +395,31 @@ impl<'a, 'b> Inference<'a, 'b> {
         }
     }
 
+    pub(super) fn nested_evidence_place(&self, input: Pending) -> Option<Range<u32>> {
+        let mut pending = vec![input];
+        let mut seen = HashSet::new();
+        let mut first: Option<Range<u32>> = None;
+        while let Some(input) = pending.pop() {
+            if !seen.insert(self.root(input)) {
+                continue;
+            }
+            if let Some(place) = self.evidence_place(input)
+                && first
+                    .as_ref()
+                    .is_none_or(|earlier| place.start < earlier.start)
+            {
+                first = Some(place);
+            }
+            if let Some(shape) = self.shape(input) {
+                pending.extend(shape.parts().iter().filter_map(|part| match part {
+                    TypeState::Open(part) => Some(*part),
+                    _ => None,
+                }));
+            }
+        }
+        first
+    }
+
     pub(super) fn is_open_list(&self, pending: Pending) -> bool {
         self.list(pending).is_some() && self.known(pending).is_none() && !self.failed(pending)
     }
