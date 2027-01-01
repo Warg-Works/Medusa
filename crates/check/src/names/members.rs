@@ -1,0 +1,1238 @@
+//! Resolve record fields, collection postfix operations and elementary prelude calls.
+
+use super::{
+    Body, Headers, arithmetic::numeric, calls::callable_parts, child, declaration_name, nodes,
+    tokens, words,
+};
+use super::{
+    builtins::{APPEND, append_argument, policy},
+    context::{Direct, Expected},
+    list_element,
+    rules::Rule,
+};
+use crate::states::TypeState;
+use crate::types::{TypeNames, ValueType};
+use report::{Diagnostic, Span};
+use std::collections::{HashMap, hash_map::Entry};
+use std::ops::Range;
+use syntax::{Node, NodeKind, Token, TokenKind};
+
+/// Declared record members, indexed separately from values in local scope.
+pub(super) struct Records<'a>(HashMap<&'a str, HashMap<&'a str, Member<'a>>>);
+
+/// The type and declaration location of a record member.
+struct Member<'a> {
+    ty: Option<ValueType>,
+    name: Token<'a>,
+    method: bool,
+}
+
+impl<'a> Records<'a> {
+    pub(super) fn has_type(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
+    pub(super) fn has_method(&self, ty: &str, name: &str) -> bool {
+        self.0
+            .get(ty)
+            .and_then(|fields| fields.get(name))
+            .is_some_and(|member| member.method)
+    }
+
+    pub(super) fn collect(
+        declarations: &[Node<'a>],
+        headers: &Headers<'a>,
+        types: &TypeNames<'a>,
+    ) -> Self {
+        let mut records = HashMap::new();
+        for &record in declarations {
+            if !matches!(record.kind(), NodeKind::Record | NodeKind::Component) {
+                continue;
+            }
+            let Some(name) = declaration_name(record) else {
+                continue;
+            };
+            if headers
+                .get(name.text())
+                .is_none_or(|header| header.first.range() != name.range())
+            {
+                continue;
+            }
+            let mut fields = HashMap::new();
+            let mut levels = Vec::new();
+            if let Some(suite) = child(record, NodeKind::Suite) {
+                levels.push(nodes(suite));
+            }
+            while let Some(children) = levels.last_mut() {
+                match children.next() {
+                    Some(member) if member.kind() == NodeKind::Group => {
+                        if let Some(suite) = child(member, NodeKind::Suite) {
+                            levels.push(nodes(suite));
+                        }
+                    }
+                    Some(member) if member.kind() == NodeKind::Field => {
+                        if let Some(name) = words(member).last()
+                            && let Entry::Vacant(entry) = fields.entry(name.text())
+                        {
+                            entry.insert(Member {
+                                ty: nodes(member)
+                                    .find(|node| node.kind() != NodeKind::Attribute)
+                                    .and_then(|annotation| types.annotation(annotation)),
+                                name,
+                                method: false,
+                            });
+                        }
+                    }
+                    Some(member) if member.kind() == NodeKind::Function => {
+                        if let Some(name) = declaration_name(member) {
+                            fields.entry(name.text()).or_insert(Member {
+                                ty: None,
+                                name,
+                                method: true,
+                            });
+                        }
+                    }
+                    Some(_) => {}
+                    None => {
+                        levels.pop();
+                    }
+                }
+            }
+            records.insert(name.text(), fields);
+        }
+        Self(records)
+    }
+}
+
+/// The checked prefix of a chain, ready to supply context to its next link.
+#[derive(Clone)]
+pub(super) struct Postfix<'a> {
+    chain: Node<'a>,
+    base: Node<'a>,
+    previous: Option<Node<'a>>,
+    member: Option<Token<'a>>,
+    ty: Option<ValueType>,
+    pending: Option<crate::inference::Pending>,
+    constant: Option<super::writes::ConstantPlace<'a>>,
+    origin: Option<Token<'a>>,
+    direct: bool,
+    failed: bool,
+    end: u32,
+    propagation: Option<u32>,
+}
+
+/// A link's receiver span and the name lookup facts fixed at the source site.
+struct Link<'a> {
+    part: Node<'a>,
+    place: Range<u32>,
+    direct: bool,
+    prelude: bool,
+    local: Option<Token<'a>>,
+    reachable: bool,
+}
+
+impl<'a> Postfix<'a> {
+    pub(super) fn new(chain: Node<'a>) -> Option<Self> {
+        let base = nodes(chain).next()?;
+        Some(Self {
+            chain,
+            base,
+            previous: None,
+            member: None,
+            ty: None,
+            pending: None,
+            constant: None,
+            origin: None,
+            direct: true,
+            failed: false,
+            end: base.range().end,
+            propagation: tokens(chain)
+                .find(|token| matches!(token.text(), "?" | "??"))
+                .map(|token| token.range().start),
+        })
+    }
+
+    pub(super) fn next(
+        &mut self,
+        body: &mut Body<'a, '_>,
+        child: Option<Node<'a>>,
+        reachable: bool,
+    ) {
+        let Some(part) = std::mem::replace(&mut self.previous, child) else {
+            return;
+        };
+        if part.id() == self.base.id() {
+            (self.ty, self.pending) = match body.type_state(part) {
+                TypeState::Known(ty) => (Some(ty), None),
+                TypeState::Open(pending) => (None, Some(pending)),
+                _ => (None, None),
+            };
+            self.constant = body.constant_place(part);
+            self.origin = body.origins.get(&part.id()).copied();
+            self.failed = body.has_failure(part);
+            return;
+        }
+        if let Some(pending) = self.pending {
+            self.failed |= body.inference.failed(pending);
+            if let Some(ty) = body.inference.known(pending) {
+                self.ty = Some(ty);
+                self.pending = None;
+            }
+        }
+        if self.failed
+            || self
+                .propagation
+                .is_some_and(|stop| stop <= part.range().start)
+        {
+            self.ty = None;
+            self.pending = None;
+            return;
+        }
+        if part.kind() == NodeKind::Member
+            && child.is_some_and(|child| child.kind() == NodeKind::Arguments)
+        {
+            self.member = words(part).next();
+            return;
+        }
+        if part.kind() == NodeKind::Arguments && self.check_constant_list_write(body, part) {
+            self.failed = true;
+            self.member = None;
+            self.pending = None;
+            self.ty = None;
+            return;
+        }
+        let errors = body.checked.diagnostics.len();
+        let direct = std::mem::replace(&mut self.direct, false);
+        let link = Link {
+            part,
+            place: self.base.range().start..self.end,
+            direct,
+            prelude: direct
+                && self.base.kind() == NodeKind::Name
+                && body.local(self.base.text()).is_none()
+                && !body.headers.contains_key(self.base.text()),
+            local: direct
+                .then(|| body.local(self.base.text())?.origin)
+                .flatten(),
+            reachable,
+        };
+        self.end = part.range().end;
+        if direct && matches!(part.kind(), NodeKind::Arguments | NodeKind::Brackets) {
+            body.collect_list_evidence(self.chain);
+            (self.ty, self.pending) = match body.type_state(self.base) {
+                TypeState::Known(ty) => (Some(ty), None),
+                TypeState::Open(pending) => (None, Some(pending)),
+                _ => (None, None),
+            };
+        } else if part.kind() == NodeKind::Arguments
+            && self.member.is_some_and(|member| member.text() == "append")
+            && let Some(receiver) = self.pending
+            && let Some(value) = append_argument(part)
+        {
+            body.element_evidence(receiver, value);
+            self.ty = body.inference.known(receiver);
+            self.pending = self.ty.is_none().then_some(receiver);
+        }
+        let last = child.is_none();
+        let values: Vec<_> = match part.kind() {
+            NodeKind::Arguments => nodes(part).filter_map(super::argument_value).collect(),
+            NodeKind::Brackets => super::indexing::index_values(part).collect(),
+            _ => Vec::new(),
+        };
+        if direct
+            && part.kind() == NodeKind::Arguments
+            && let Some((site, ty)) = body.visible_cast(self.chain)
+            && site.arguments.id() == part.id()
+        {
+            self.convert(body, site, ty, values, last, reachable);
+        } else if body.checked.diagnostics.len() == errors && !body.has_failure(part) {
+            self.complete_link(body, link, values);
+        } else {
+            self.pending = None;
+            self.ty = None;
+        }
+        self.failed = body.checked.diagnostics.len() != errors || body.has_failure(part);
+        if part.kind() == NodeKind::Arguments {
+            // A call produces a new value, not another path to this constant.
+            self.constant = None;
+        }
+    }
+
+    fn constant_list_write(&self, body: &Body<'a, '_>) -> Option<super::writes::ConstantPlace<'a>> {
+        let place = self.constant?;
+        let member = self.member?;
+        if !list_write(member.text()) {
+            return None;
+        }
+        if let Some(ty) = &self.ty {
+            return list_element(ty).is_some().then_some(place);
+        }
+        self.pending?;
+        body.inference.is_open_list(place.pending?).then_some(place)
+    }
+
+    fn check_constant_list_write(&self, body: &mut Body<'a, '_>, args: Node<'a>) -> bool {
+        let (Some(member), Some(place)) = (self.member, self.constant_list_write(body)) else {
+            return false;
+        };
+        // Reject a malformed append call before reporting a write to the constant.
+        if member.text() != "append" || body.check_builtin_arguments(member, args, APPEND) {
+            body.constant_write(place, false, None);
+        } else if let Some(pending) = place.pending {
+            body.inference.report_type_error(pending);
+        }
+        true
+    }
+
+    fn convert(
+        &mut self,
+        body: &mut Body<'a, '_>,
+        site: super::casts::CastSite<'a>,
+        ty: ValueType,
+        values: Vec<Node<'a>>,
+        last: bool,
+        reachable: bool,
+    ) {
+        self.member = None;
+        let recovering = last && !site.exact && self.propagation.is_none();
+        if recovering {
+            body.conversions.insert(self.chain.id(), ty.clone());
+        }
+        let inputs = body.open_inputs(values);
+        let result = last.then_some(self.chain);
+        let chain = self.chain;
+        let arguments = site.arguments;
+        self.pending = None;
+        if inputs.is_empty() {
+            self.ty = body.check_conversion(result, site, ty.clone(), reachable);
+            if let TypeState::Later(module) = body.type_state(arguments) {
+                body.leave_to(chain, module);
+            } else if self.ty.is_none() && recovering {
+                self.ty = Some(ty);
+            }
+        } else {
+            let expected = ty.clone();
+            let output = body.defer(inputs, move |body| {
+                let ty = body.check_conversion(result, site, expected, reachable);
+                if let TypeState::Later(module) = body.type_state(arguments) {
+                    body.leave_to(chain, module);
+                }
+                ty
+            });
+            // A terminal plain conversion advertises its target while its source waits.
+            // A suffix waits for the conversion itself, so failure cannot cause a second error.
+            self.ty = recovering.then_some(ty);
+            self.pending = (!recovering).then_some(output);
+        }
+    }
+
+    fn complete_link(&mut self, body: &mut Body<'a, '_>, link: Link<'a>, values: Vec<Node<'a>>) {
+        let receiver = self.pending.take();
+        if let Some(module) = self.later_call(body, &link) {
+            for &value in &values {
+                body.hint_list_input(value, module);
+            }
+            if self.member.is_some() && body.types.qualified_module(self.base.text()).is_some()
+                || link.prelude && matches!(self.base.text(), "Some" | "None" | "Ok" | "Err")
+            {
+                body.leave_to(self.chain, module);
+                self.ty = None;
+                return;
+            }
+        }
+        if link.part.kind() == NodeKind::Arguments
+            && let Some(input) = receiver
+            && let Some(member) = self.member
+            && member.text() != "append"
+            && list_write(member.text())
+        {
+            body.inference.list_may_need(input, library_module("list"));
+        }
+        let inputs: Vec<_> = receiver
+            .into_iter()
+            .chain(
+                values
+                    .iter()
+                    .copied()
+                    .filter(|_| {
+                        link.part.kind() == NodeKind::Brackets
+                            || link.prelude
+                            || self.member.is_some()
+                    })
+                    .filter_map(|value| match body.type_state(value) {
+                        TypeState::Open(pending) => Some(pending),
+                        _ => None,
+                    }),
+            )
+            .collect();
+        if inputs.is_empty() {
+            self.ty = self.check_link(body, link);
+            return;
+        }
+        if link.part.kind() == NodeKind::Brackets
+            && receiver.is_none()
+            && let Some(ty) = self
+                .ty
+                .as_deref()
+                .and_then(|ty| super::indexing::index_context(ty, link.part))
+        {
+            // The index can fail independently of the type of the place it selects.
+            let mut prefix = self.clone();
+            body.defer(inputs, move |body| prefix.check_link(body, link));
+            self.ty = Some(ty);
+            return;
+        }
+        if let Some(element) = receiver.and_then(|pending| body.inference.element(pending))
+            && link.part.kind() == NodeKind::Brackets
+            && inputs.len() == 1
+        {
+            let errors = body.checked.diagnostics.len();
+            let kind = body.check_index(
+                self.chain,
+                super::collections::EMPTY_LIST,
+                link.place.clone(),
+                link.part,
+                false,
+            );
+            if kind.as_deref() == Some("?") {
+                // An index of an open list is a projection, not evidence for its type.
+                if link.reachable {
+                    let site = link.part.range();
+                    body.defer([element], move |body| {
+                        let ty = body.inference.known(element)?;
+                        body.guard_operation(site, ty);
+                        None
+                    });
+                }
+                self.pending = Some(element);
+                self.ty = None;
+                return;
+            }
+            if body.checked.diagnostics.len() != errors {
+                self.ty = None;
+                return;
+            }
+        }
+        for value in values {
+            body.literals.hold(value);
+        }
+        let mut prefix = self.clone();
+        self.pending = Some(body.defer(inputs, move |body| {
+            let errors = body.checked.diagnostics.len();
+            if let Some(receiver) = receiver {
+                prefix.ty = body.inference.known(receiver);
+                if link.part.kind() == NodeKind::Arguments {
+                    if prefix.check_constant_list_write(body, link.part) {
+                        return None;
+                    }
+                    prefix.bind_late(body, link.part, link.local.or(prefix.origin));
+                }
+            }
+            let ty = prefix.check_link(body, link);
+            (body.checked.diagnostics.len() == errors)
+                .then_some(ty)
+                .flatten()
+        }));
+        self.member = None;
+        self.ty = None;
+    }
+
+    fn later_call(&self, body: &Body<'a, '_>, link: &Link<'a>) -> Option<&'static str> {
+        if link.part.kind() != NodeKind::Arguments || self.base.kind() != NodeKind::Name {
+            return None;
+        }
+        let name = self.base.text();
+        if body.local(name).is_some() {
+            return None;
+        }
+        if self.member.is_some() {
+            return body.types.qualified_module(name);
+        }
+        if !link.direct {
+            return None;
+        }
+        if link.prelude && matches!(name, "Some" | "None" | "Ok" | "Err")
+            || body.records.has_type(name)
+        {
+            return Some("M6");
+        }
+        let header = body.headers.get(name)?;
+        if header
+            .overloads
+            .as_ref()
+            .is_some_and(|overloads| overloads.len() > 1)
+        {
+            Some("M10")
+        } else if body
+            .named_signature(self.base)
+            .is_some_and(|signature| signature.generic)
+        {
+            Some("M7")
+        } else {
+            header.later
+        }
+    }
+
+    fn bind_late(&self, body: &mut Body<'a, '_>, args: Node<'a>, origin: Option<Token<'a>>) {
+        let Some(receiver) = self.ty.as_deref() else {
+            return;
+        };
+        let (ty, origin) = if let Some(member) = self.member {
+            let Some(field) = body
+                .records
+                .0
+                .get(receiver)
+                .and_then(|fields| fields.get(member.text()))
+            else {
+                return;
+            };
+            let Some(ty) = field.ty.clone() else { return };
+            (ty, Some(field.name))
+        } else {
+            (receiver.into(), origin)
+        };
+        if let Some(call) = body.postfix_arguments(args, &ty, origin) {
+            body.check_late_arguments(call);
+        }
+    }
+
+    fn check_link(
+        &mut self,
+        body: &mut Body<'a, '_>,
+        Link {
+            part,
+            place,
+            direct,
+            prelude,
+            local,
+            reachable,
+        }: Link<'a>,
+    ) -> Option<ValueType> {
+        let member = self.member.take();
+        if self.base.kind() == NodeKind::Name && body.local(self.base.text()).is_none() {
+            if let Some(module) = body
+                .headers
+                .get(self.base.text())
+                .and_then(|header| header.later)
+            {
+                body.leave_to(self.chain, module);
+                return None;
+            }
+            if let Some(module) = body.types.qualified_module(self.base.text())
+                && (member.is_some() || part.kind() == NodeKind::Member)
+            {
+                body.leave_to(self.chain, module);
+                return None;
+            }
+        }
+        if let TypeState::Later(module) = body.first_later([self.chain, self.base]) {
+            body.leave_to(self.chain, module);
+            return None;
+        }
+        if prelude && matches!(self.base.text(), "tensor" | "vec" | "matrix") {
+            body.leave_to(self.chain, "M12");
+            return None;
+        }
+        if prelude && part.kind() == NodeKind::Arguments {
+            if !body.prelude_arguments(self.chain) {
+                return None;
+            }
+            if let TypeState::Later(module) = body.type_state(part) {
+                if matches!(self.base.text(), "min" | "max") {
+                    body.hold_peer_literals(nodes(part).filter_map(super::argument_value), module);
+                }
+                body.leave_to(self.chain, module);
+                return None;
+            }
+            if let Some(ty) = body
+                .arithmetic_policy(self.chain)
+                .or_else(|| body.named_division(self.chain, reachable))
+            {
+                return Some(ty);
+            }
+            if member.is_none() {
+                return body.call_prelude(self.chain, self.base, part);
+            }
+        }
+        if direct && member.is_none() && part.kind() == NodeKind::Arguments {
+            if self
+                .ty
+                .as_deref()
+                .is_some_and(|receiver| body.defer_callable(self.chain, receiver))
+            {
+                return None;
+            }
+            if let Some(local) = local {
+                return body.call_value(self.base, part, self.ty.as_deref()?, Some(local), true);
+            }
+            return body.call(self.chain, self.base, part, self.ty.take());
+        }
+        if let Some(member) = member.or_else(|| {
+            (part.kind() == NodeKind::Member)
+                .then(|| words(part).next())
+                .flatten()
+        }) {
+            if prelude && matches!(self.base.text(), "checked" | "wrapping" | "saturating") {
+                if policy(self.base.text(), member.text()).is_none() {
+                    body.member_error("Arithmetic policy", self.base.text(), member);
+                }
+                return None;
+            }
+            let Some(receiver) = self.ty.as_ref() else {
+                body.leave_type_member(self.chain, self.base);
+                return None;
+            };
+            let args = (part.kind() == NodeKind::Arguments).then_some(part);
+            if let Some(field) = body
+                .records
+                .0
+                .get(receiver.as_ref())
+                .and_then(|fields| fields.get(member.text()))
+            {
+                self.origin = Some(field.name);
+            }
+            return body.member_result(self.chain, receiver, member, args);
+        }
+        let receiver = self.ty.as_ref()?;
+        match part.kind() {
+            NodeKind::Brackets => body.check_index(self.chain, receiver, place, part, reachable),
+            NodeKind::Arguments => {
+                if body.defer_callable(self.chain, receiver) {
+                    return None;
+                }
+                if let Some(result) = callable_result(receiver) {
+                    (!body.has_failure(part)).then(|| result.into())
+                } else {
+                    body.not_callable("the result", part.range(), receiver, self.origin, false);
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn bind<'b>(
+        &self,
+        body: &mut Body<'a, 'b>,
+        arguments: Node<'a>,
+    ) -> Option<super::calls::BoundCall<'a, 'b>> {
+        if self.failed
+            || self
+                .propagation
+                .is_some_and(|stop| stop <= arguments.range().start)
+        {
+            return None;
+        }
+        if let Some(member) = self.member {
+            let field = body
+                .records
+                .0
+                .get(self.ty.as_deref()?)?
+                .get(member.text())?;
+            let ty = field.ty.clone()?;
+            return body.postfix_arguments(arguments, &ty, Some(field.name));
+        }
+        if self.direct {
+            return body.direct_call(self.chain, arguments);
+        }
+        body.postfix_arguments(arguments, self.ty.as_deref()?, self.origin)
+    }
+
+    pub(super) fn context(&self, body: &Body<'a, '_>, arguments: Node<'a>) -> Option<Expected> {
+        if self.failed
+            || arguments.kind() != NodeKind::Arguments
+            || self.constant_list_write(body).is_some()
+            || self.member?.text() != "append"
+            || self
+                .propagation
+                .is_some_and(|stop| stop <= arguments.range().start)
+        {
+            return None;
+        }
+        append_argument(arguments)?;
+        let evidence = match body.states.at(self.base) {
+            TypeState::Open(pending) => body.inference.evidence_place(pending),
+            _ => None,
+        };
+        let origin = evidence.or_else(|| self.origin.map(Token::range));
+        Some(Expected {
+            ty: list_element(self.ty.as_deref()?)?.into(),
+            direct: Direct::Append,
+            origin,
+        })
+    }
+
+    pub(super) fn result(self, body: &mut Body<'a, '_>) -> Option<ValueType> {
+        if self.propagation.is_some() {
+            if !self.failed {
+                body.leave_to(self.chain, "M6");
+            }
+            return None;
+        }
+        if let Some(origin) = self.origin {
+            body.origins.insert(self.chain.id(), origin);
+        }
+        if let Some(pending) = self.pending {
+            body.remember_pending(self.chain, pending);
+        }
+        self.ty
+    }
+}
+
+impl<'a> Body<'a, '_> {
+    fn defer_callable(&mut self, chain: Node<'a>, receiver: &str) -> bool {
+        if let Rule::Later(module) =
+            self.type_rule(receiver, true, |base| callable_result(base).is_some())
+        {
+            self.leave_to(chain, module);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The later module that types this value or decides what its type allows.
+    fn deciding_module(&self, value: Node<'_>) -> Option<&'static str> {
+        match self.type_state(value) {
+            TypeState::Later(module) => Some(module),
+            TypeState::Known(ty) => match self.type_rule(&ty, true, |_| true) {
+                Rule::Later(module) => Some(module),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// A member after the name of a scalar, alias or library type comes with a
+    /// later module.
+    fn leave_type_member(&mut self, chain: Node<'_>, base: Node<'_>) {
+        let name = base.text();
+        if base.kind() != NodeKind::Name || self.local(name).is_some() {
+            return;
+        }
+        let Some(ty) = self
+            .types
+            .cast_target(name)
+            .or_else(|| super::builtin_type_name(name).then(|| name.into()))
+        else {
+            return;
+        };
+        let module = self.types.qualified_module(&ty).unwrap_or_else(|| {
+            match self.type_rule(&ty, true, |_| true) {
+                Rule::Later(module) => module,
+                _ => library_module(&ty),
+            }
+        });
+        self.leave_to(chain, module);
+    }
+
+    pub(super) fn place_field_type(&self, receiver: &str, field: &str) -> Option<ValueType> {
+        self.records.0.get(receiver)?.get(field)?.ty.clone()
+    }
+
+    fn call(
+        &mut self,
+        chain: Node<'a>,
+        callee: Node<'a>,
+        arguments: Node<'a>,
+        callee_type: Option<ValueType>,
+    ) -> Option<ValueType> {
+        if self.has_failure(callee) {
+            return None;
+        }
+        if callee.kind() != NodeKind::Name {
+            return self.call_value(
+                callee,
+                arguments,
+                callee_type.as_deref()?,
+                self.origins.get(&callee.id()).copied(),
+                false,
+            );
+        }
+        let name = callee.text();
+        if let Some(binding) = self.local(name) {
+            let ty = callee_type?;
+            return self.call_value(callee, arguments, &ty, binding.origin, true);
+        }
+        if self.has_failure(arguments) {
+            return None;
+        }
+        if self.records.0.contains_key(name) {
+            return Some(name.into());
+        }
+        if let Some(signature) = self.named_signature(callee) {
+            if signature.generic {
+                self.leave_to(chain, "M7");
+                return None;
+            }
+            return signature.result.clone();
+        }
+        if let Some(header) = self.headers.get(name) {
+            if header
+                .overloads
+                .as_ref()
+                .is_some_and(|overloads| overloads.len() > 1)
+            {
+                self.leave_to(chain, "M10");
+                return None;
+            }
+            if let Some(ty) = callee_type {
+                return self.call_value(
+                    callee,
+                    arguments,
+                    &ty,
+                    self.origins.get(&callee.id()).copied(),
+                    false,
+                );
+            }
+            return None;
+        }
+        self.call_prelude(chain, callee, arguments)
+    }
+
+    fn call_prelude(
+        &mut self,
+        chain: Node<'a>,
+        callee: Node<'a>,
+        arguments: Node<'a>,
+    ) -> Option<ValueType> {
+        if self.has_failure(arguments) {
+            return None;
+        }
+        let name = callee.text();
+        if matches!(name, "global_id" | "barrier" | "workgroup_array") {
+            self.leave_to(chain, "M20");
+            return None;
+        }
+        if let Some(module) = match name {
+            "map" | "parse" => Some("M8"),
+            "get" | "box" | "pin" | "split_at_mut" | "try_borrow_regions" | "memory" => Some("M11"),
+            "replace_fields" | "project" | "typeof" | "bitcast" => Some("M6"),
+            _ => None,
+        } {
+            self.leave_to(chain, module);
+            return None;
+        }
+        if matches!(name, "linspace" | "fma" | "broadcast_to" | "eq_elements") {
+            self.leave_to(chain, "M12");
+            return None;
+        }
+        let axis = nodes(arguments).any(|arg| {
+            arg.kind() == NodeKind::Argument
+                && words(arg)
+                    .next()
+                    .is_some_and(|label| label.text() == "axis")
+        });
+        if matches!(
+            name,
+            "mean"
+                | "median"
+                | "variance"
+                | "std"
+                | "try_sum"
+                | "try_mean"
+                | "try_median"
+                | "try_min"
+                | "try_max"
+                | "try_variance"
+                | "try_std"
+        ) || (axis && matches!(name, "sum" | "min" | "max"))
+        {
+            let module = if axis {
+                Some("M12")
+            } else {
+                nodes(arguments)
+                    .filter_map(super::argument_value)
+                    .find_map(|value| self.deciding_module(value))
+            };
+            self.leave_to(chain, module.unwrap_or("M8"));
+            return None;
+        }
+        if matches!(name, "Some" | "None" | "Ok" | "Err") {
+            self.leave_to(chain, "M6");
+            return None;
+        }
+        if matches!(name, "bool" | "str") {
+            return self.call_value(callee, arguments, name, None, false);
+        }
+        if matches!(name, "min" | "max") {
+            for value in nodes(arguments).filter_map(super::argument_value) {
+                if let Some(module) = self.deciding_module(value) {
+                    self.leave_to(chain, module);
+                    self.hold_peer_literals(
+                        nodes(arguments).filter_map(super::argument_value),
+                        module,
+                    );
+                    return None;
+                }
+            }
+            return self.extremum(arguments);
+        }
+        let mut supplied = nodes(arguments);
+        let input = supplied
+            .next()
+            .and_then(|value| match self.type_state(value) {
+                TypeState::Known(ty) => Some(ty),
+                _ => None,
+            });
+        builtin_result(name, input.as_deref(), supplied.next().is_none()).map(ValueType::from)
+    }
+
+    fn call_value(
+        &mut self,
+        callee: Node<'_>,
+        arguments: Node<'_>,
+        ty: &str,
+        origin: Option<Token<'_>>,
+        local: bool,
+    ) -> Option<ValueType> {
+        if let Some(result) = callable_result(ty) {
+            return (!self.has_failure(arguments)).then(|| result.into());
+        }
+        self.not_callable(callee.text(), callee.range(), ty, origin, local);
+        None
+    }
+
+    fn not_callable(
+        &mut self,
+        name: &str,
+        place: Range<u32>,
+        ty: &str,
+        origin: Option<Token<'_>>,
+        local: bool,
+    ) {
+        let mut diagnostic = Diagnostic::error(
+            "M2021",
+            format!("Cannot call {name} because its type is {ty}"),
+        )
+        .at(Span::new(self.source, place));
+        if let Some(origin) = origin {
+            let label = if local {
+                "Local binding"
+            } else {
+                "Declared here"
+            };
+            diagnostic = diagnostic.with_related(label, Span::new(self.source, origin.range()));
+        }
+        if local && super::builtin(name) {
+            diagnostic = diagnostic
+                .with_cause(format!("The local binding hides the prelude name {name}."))
+                .with_help(format!(
+                    "Rename the local binding to call the prelude {name}."
+                ));
+        }
+        self.checked.diagnostics.push(diagnostic);
+    }
+
+    fn member_result(
+        &mut self,
+        chain: Node<'a>,
+        receiver: &str,
+        member: Token<'a>,
+        args: Option<Node<'a>>,
+    ) -> Option<ValueType> {
+        let name = member.text();
+        if super::rules::option_inner(receiver).is_some() && library_has_member(receiver, name) {
+            self.leave_to(chain, "M6");
+            return None;
+        }
+        if self.types.implements(receiver, name) {
+            self.leave_to(chain, "M10");
+            return None;
+        }
+        match self.type_rule(receiver, true, |base| {
+            library_has_member(base, name)
+                || self
+                    .records
+                    .0
+                    .get(base)
+                    .is_some_and(|members| members.contains_key(name))
+        }) {
+            Rule::Later(module) => {
+                self.leave_to(chain, module);
+                return None;
+            }
+            Rule::Refused if self.type_view(receiver).wrapper.is_some() => {
+                self.member_error("Type", receiver, member);
+                return None;
+            }
+            _ => {}
+        }
+        if let Some(fields) = self.records.0.get(receiver) {
+            if let Some(field) = fields.get(name) {
+                let Some(ty) = field.ty.clone() else {
+                    self.leave_to(chain, "M6");
+                    return None;
+                };
+                let Some(args) = args else { return Some(ty) };
+                if let Some(result) = callable_result(&ty) {
+                    return (!self.has_failure(args)).then(|| result.into());
+                }
+                self.not_callable(member.text(), args.range(), &ty, Some(field.name), false);
+                return None;
+            }
+            self.member_error("Type", receiver, member);
+            return None;
+        }
+        if numeric(receiver)
+            || matches!(receiver, "char" | "bool" | "unit")
+            || callable_parts(receiver).is_some()
+            || self.types.is_distinct(receiver)
+        {
+            self.member_error("Type", receiver, member);
+            return None;
+        }
+        if library_members(receiver).is_some() {
+            if !library_has_member(receiver, name) {
+                self.member_error("Type", receiver, member);
+                return None;
+            }
+            if let Some(args) = args {
+                if self.has_failure(args) {
+                    return None;
+                }
+                return match name {
+                    "copy" => self.check_builtin_arguments(member, args, &[]).then(|| {
+                        sequence_element(receiver).map_or_else(
+                            || receiver.into(),
+                            |element| format!("list[{element}]").into(),
+                        )
+                    }),
+                    "is_empty" => self
+                        .check_builtin_arguments(member, args, &[])
+                        .then(|| "bool".into()),
+                    "append" => self.list_append(chain, member, args, list_element(receiver)?),
+                    _ => {
+                        self.leave_to(chain, library_module(receiver));
+                        None
+                    }
+                };
+            }
+            self.leave_to(chain, library_module(receiver));
+        }
+        None
+    }
+
+    fn list_append(
+        &mut self,
+        chain: Node<'a>,
+        member: Token<'a>,
+        args: Node<'a>,
+        expected: &str,
+    ) -> Option<ValueType> {
+        if !self.check_builtin_arguments(member, args, APPEND) {
+            return None;
+        }
+        let value = append_argument(args)?;
+        if let Some(actual) = self.type_for_contract(value, expected)
+            && actual.as_ref() != expected
+        {
+            let mut error = Diagnostic::error(
+                "M2008",
+                format!("Element has type {actual}, expected {expected}"),
+            )
+            .at(Span::new(self.source, value.range()));
+            if let Some(origin) = nodes(chain)
+                .next()
+                .and_then(|base| self.origins.get(&base.id()))
+            {
+                error = error
+                    .with_related("List declared here", Span::new(self.source, origin.range()));
+            }
+            self.checked.diagnostics.push(error);
+            return None;
+        }
+        Some("unit".into())
+    }
+
+    fn member_error(&mut self, kind: &str, receiver: &str, member: Token<'_>) {
+        self.checked.diagnostics.push(
+            Diagnostic::error(
+                "M2009",
+                format!("{kind} {receiver} has no member {}", member.text()),
+            )
+            .at(Span::new(self.source, member.range())),
+        );
+    }
+
+    pub(super) fn character_literal(&self, node: Node<'_>) -> Option<ValueType> {
+        string_literal(node)
+            .and_then(one_scalar)
+            .map(|_| "char".into())
+    }
+}
+
+fn library_has_member(receiver: &str, name: &str) -> bool {
+    library_members(receiver)
+        .is_some_and(|names| names.split_ascii_whitespace().any(|known| known == name))
+        || (list_element(receiver).is_some() && list_write(name))
+}
+
+/// Member names in the standard library; later modules type the rest of their signatures.
+fn library_members(receiver: &str) -> Option<&'static str> {
+    let family = if receiver.ends_with('?') {
+        "option"
+    } else {
+        receiver
+            .split_once('[')
+            .map_or(receiver, |(family, _)| family)
+    };
+    Some(match family {
+        "str" => {
+            "copy is_empty starts_with ends_with contains find byte_slice split lines strip lower upper replace join"
+        }
+        "list" => "copy is_empty",
+        "dict" => "copy is_empty insert remove keys values items clear",
+        "set" => "copy is_empty add remove union intersection difference clear",
+        "array" | "tuple" | "bytes" => "copy is_empty",
+        "slice" => "copy stride",
+        "buffer" => "copy is_empty filled uninit",
+        "uninit_buffer" => "put into_initialized try_into_initialized",
+        "option" => "is_some is_none unwrap ok_or map",
+        "result" => "is_ok is_err unwrap ok map map_err",
+        "shared" | "weak" => "share upgrade",
+        "tensor" => "shape rank reshape reshape_copy transpose copy item to_list",
+        "ptr" => "null is_null offset put take drop_value move_from",
+        "atomic" => "load store fetch_add fetch_sub fetch_and fetch_or fetch_xor compare_exchange",
+        "mutex" => "lock try_lock",
+        "rwlock" => "read write",
+        "cell" => "get replace try_borrow try_borrow_write",
+        _ => return None,
+    })
+}
+
+fn list_write(name: &str) -> bool {
+    matches!(
+        name,
+        "append"
+            | "insert"
+            | "pop"
+            | "remove"
+            | "replace"
+            | "swap"
+            | "extend"
+            | "clear"
+            | "reverse"
+            | "sort"
+            | "sort_by"
+            | "reserve"
+            | "try_reserve"
+    )
+}
+
+fn library_module(ty: &str) -> &'static str {
+    if ty.ends_with('?') || ty.starts_with("option[") || ty.starts_with("result[") {
+        "M6"
+    } else {
+        match ty.split('[').next().unwrap_or(ty) {
+            "list" | "str" | "bytes" => "M8",
+            "tensor" => "M12",
+            _ => "M11",
+        }
+    }
+}
+
+pub(super) fn string_literal(mut node: Node<'_>) -> Option<&str> {
+    while node.kind() == NodeKind::Paren {
+        node = nodes(node).next()?;
+    }
+    (node.kind() == NodeKind::Literal)
+        .then(|| tokens(node).next())
+        .flatten()
+        .filter(|token| token.kind() == TokenKind::String)
+        .map(Token::text)
+}
+
+pub(super) fn one_scalar(text: &str) -> Option<char> {
+    let (text, raw) = text
+        .strip_prefix('r')
+        .map_or((text, false), |text| (text, true));
+    let quote = text.as_bytes().first()?;
+    let marks = if text
+        .as_bytes()
+        .iter()
+        .take(3)
+        .filter(|mark| *mark == quote)
+        .count()
+        == 3
+    {
+        3
+    } else {
+        1
+    };
+    let body = text.get(marks..text.len().checked_sub(marks)?)?;
+    if !raw && let Some(escaped) = body.strip_prefix('\\') {
+        return match escaped {
+            "n" => Some('\n'),
+            "r" => Some('\r'),
+            "t" => Some('\t'),
+            "\\" => Some('\\'),
+            "'" => Some('\''),
+            "\"" => Some('"'),
+            _ => {
+                let digits = escaped.strip_prefix("u{")?.strip_suffix('}')?;
+                if digits.is_empty() {
+                    return None;
+                }
+                let digits = digits.trim_start_matches('0');
+                let scalar = if digits.is_empty() {
+                    0
+                } else {
+                    u32::from_str_radix(digits, 16).ok()?
+                };
+                char::from_u32(scalar)
+            }
+        };
+    }
+    let mut scalars = body.chars();
+    let scalar = scalars.next()?;
+    scalars.next().is_none().then_some(scalar)
+}
+
+/// The result of a callable type, after its balanced parameter list.
+fn callable_result(ty: &str) -> Option<&str> {
+    callable_parts(ty).map(|(_, result)| result)
+}
+
+pub(super) fn sequence_element(ty: &str) -> Option<&str> {
+    let (kind, args) = ty.split_once('[')?;
+    let args = args.strip_suffix(']')?;
+    match kind {
+        "list" | "buffer" | "slice" => Some(args),
+        "array" => {
+            let mut depth = 0;
+            for (index, character) in args.char_indices() {
+                match character {
+                    '[' | '(' => depth += 1,
+                    ']' | ')' => depth -= 1,
+                    ',' if depth == 0 => return Some(args[..index].trim_end()),
+                    _ => {}
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn builtin_result<'a>(name: &str, input: Option<&'a str>, one_argument: bool) -> Option<&'a str> {
+    match name {
+        "len" | "byte_len" | "numel" | "sizeof" | "alignof" => Some("i64"),
+        "print" | "assert" | "debug_assert" | "panic" | "drop" => Some("unit"),
+        "is_close" => Some("bool"),
+        "chars" => Some("list[char]"),
+        "graphemes" => Some("list[str]"),
+        "bytes_of" => Some("slice[u8]"),
+        "sum" if one_argument => {
+            let ty = input?;
+            match sequence_element(ty).or_else(|| super::collections::generated_item(ty))? {
+                "i8" | "i16" | "i32" | "i64" => Some("i64"),
+                "u8" | "u16" | "u32" | "u64" => Some("u64"),
+                "f8e4m3fn" | "f8e5m2" | "f16" | "bf16" | "f32" => Some("f32"),
+                ty @ ("i128" | "u128" | "f64") => Some(ty),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}

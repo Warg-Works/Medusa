@@ -511,6 +511,7 @@ Decisions from D-33 on stand in files of their own:
 - [D-36](specification/decisions/D-36.md): Budgets are measured in tests first
 - [D-37](specification/decisions/D-37.md): One recorded order of tasks for each run
 - [D-38](specification/decisions/D-38.md): Replaceable services are ordinary parameters
+- [D-40](specification/decisions/D-40.md): Values that must agree give a literal its type
 
 ### D-1 Infer routine facts, keep properties optional
 
@@ -1015,3 +1016,4 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2026-12-23 | Added D-32: source files end in `.dusa` instead of `.med`, everywhere and without an alias. This changes FR-56, 8.1, 9.1, 11.1, 11.2, the formats, the cases and the examples. | The user's decision before the signoff of M2 |
 | 2026-12-23 | 1.N3 says how deep a comment line before a closing bracket stands, that it is no element, and that an added comma counts for the length of its line. | The second review of M2 |
 | 2026-12-30 | Added linear types (3.13), `errdefer` (4.4), racing and time limits (5.1.1), generated tests, budgets, repeatable orders of tasks (11.2.4 to 11.2.6), and for later releases comparing targets, device budgets, replaceable services, affected tests and changing a running interface. FR-58 to FR-68, D-33 to D-38, the cases LIN, TST, CMP, BUD, SVC, SEL and HOT, ERR02 to ERR04, ASY11 and ASY12. No earlier requirement changed. | The user asked for the features of Blood that help Medusa |
+| 2027-01-01 | Added D-40: a literal takes the type of a value that it must agree with, also outside of arithmetic (1.2.3). D-39 belongs to M23 and comes with it. | The quality check and the review of M3 |

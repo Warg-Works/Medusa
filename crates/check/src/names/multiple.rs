@@ -1,0 +1,444 @@
+//! Evaluate assignment values before unpacking and writing targets left to right.
+
+use super::{
+    Body, context::Expected, flow::BlockId, indexing::index_context, members::sequence_element,
+    nodes, rules::Rule, words,
+};
+use crate::{inference::Pending, scalar::Known, states::TypeState, types::ValueType};
+use report::{Diagnostic, Span};
+use std::{collections::HashSet, ops::Range};
+use syntax::{Element, Node, NodeKind};
+
+/// A whole value keeps its direct-conversion syntax; an unpacked piece does not.
+pub(super) enum Part<'a> {
+    Direct(Node<'a>),
+    Item(Node<'a>),
+    Projected(TypeState),
+}
+
+/// Binding data from the already evaluated right-hand side.
+pub(super) struct Value {
+    pub(super) ty: Option<ValueType>,
+    pub(super) pending: Option<Pending>,
+    pub(super) known: Option<Known>,
+    pub(super) converted: bool,
+    pub(super) failed: bool,
+    pub(super) empty_list: bool,
+    pub(super) site: Option<Range<u32>>,
+    pub(super) later: Option<&'static str>,
+}
+
+impl<'a> Part<'a> {
+    pub(super) fn value(self, body: &mut Body<'a, '_>, expected: Option<&str>) -> Value {
+        let direct = matches!(self, Self::Direct(_));
+        match self {
+            Self::Direct(node) | Self::Item(node) => {
+                body.literal_context(node, expected);
+                let conversion = direct.then(|| body.conversions.get(&node.id())).flatten();
+                let failed = body.has_failure(node);
+                let converted = conversion.is_some();
+                let ty = if failed {
+                    conversion.cloned()
+                } else {
+                    body.type_for_contract(node, expected.unwrap_or(""))
+                };
+                Value {
+                    ty,
+                    pending: match body.states.at(node) {
+                        TypeState::Open(pending) => Some(pending),
+                        _ => None,
+                    },
+                    known: body.known_value(node),
+                    converted,
+                    failed,
+                    empty_list: node.kind() == NodeKind::List && nodes(node).next().is_none(),
+                    site: Some(node.range()),
+                    later: match body.type_state(node) {
+                        TypeState::Later(module) => Some(module),
+                        _ => None,
+                    },
+                }
+            }
+            Self::Projected(state) => {
+                let (ty, pending, failed, later) = match state.resolve(&body.inference) {
+                    TypeState::Known(ty) => (Some(ty), None, false, None),
+                    TypeState::Open(input) => (None, Some(input), false, None),
+                    TypeState::Failed => (None, None, true, None),
+                    TypeState::Later(module) => (None, None, false, Some(module)),
+                    _ => (None, None, false, None),
+                };
+                Value {
+                    ty,
+                    pending,
+                    known: None,
+                    converted: false,
+                    failed,
+                    empty_list: false,
+                    site: None,
+                    later,
+                }
+            }
+        }
+    }
+}
+
+/// A pending write. Place targets are visited at the write, not at declaration.
+struct Write<'a> {
+    target: Node<'a>,
+    part: Part<'a>,
+}
+
+/// The state of one destructuring or parallel assignment in the syntax walk.
+pub(super) struct Multiple<'a> {
+    targets: Vec<Node<'a>>,
+    values: Vec<Node<'a>>,
+    writes: Option<Vec<Write<'a>>>,
+    place: Option<Write<'a>>,
+    declared: HashSet<&'a str>,
+}
+
+impl<'a> Multiple<'a> {
+    pub(super) fn read(node: Node<'a>) -> Option<Self> {
+        let mut targets = Vec::new();
+        let mut children = node.children();
+        loop {
+            match children.next()? {
+                Element::Node(target) => targets.push(target),
+                Element::Token(token) if token.text() == "=" => break,
+                Element::Token(token) if token.text() != "," => return None,
+                _ => {}
+            }
+        }
+        let values: Vec<_> = children
+            .filter_map(|part| match part {
+                Element::Node(value) => Some(value),
+                _ => None,
+            })
+            .collect();
+        if targets.is_empty()
+            || values.is_empty()
+            || (targets.len() == 1 && values.len() == 1 && !grouped(targets[0]))
+        {
+            return None;
+        }
+        Some(Self {
+            targets,
+            values,
+            writes: None,
+            place: None,
+            declared: HashSet::new(),
+        })
+    }
+
+    pub(super) fn values_start(&self) -> u32 {
+        self.values[0].range().start
+    }
+
+    pub(super) fn context(&self, body: &Body<'a, '_>, value: Node<'a>) -> Option<Expected> {
+        if self.values.len() != self.targets.len() {
+            return None;
+        }
+        let index = self
+            .values
+            .binary_search_by_key(&value.range().start, |value| value.range().start)
+            .ok()?;
+        place_type(body, self.targets[index]).map(Expected::literal)
+    }
+
+    pub(super) fn next_place(
+        &mut self,
+        body: &mut Body<'a, '_>,
+        block: Option<BlockId>,
+    ) -> Option<Node<'a>> {
+        body.block = block.unwrap_or_else(|| body.graph.detached());
+        if let Some(Write { target, part }) = self.place.take() {
+            if let Some(place) = body.constant_place(target) {
+                body.constant_write(place, false, None);
+            } else if let Part::Direct(value) | Part::Item(value) = part {
+                body.write_expression(target, value);
+            } else {
+                let expected = match body.type_state(target) {
+                    TypeState::Known(ty) => Some(ty),
+                    _ => None,
+                };
+                let value = part.value(body, expected.as_deref());
+                self.write(body, target, value);
+            }
+        }
+        if self.writes.is_none() {
+            self.writes = Some(self.plan_writes(body));
+        }
+        while let Some(Write { target, part }) = self.writes.as_mut()?.pop() {
+            if target.kind() == NodeKind::Name {
+                let expected = place_type(body, target);
+                let value = part.value(body, expected.as_deref());
+                self.write(body, target, value);
+            } else {
+                self.place = Some(Write { target, part });
+                return Some(target);
+            }
+        }
+        None
+    }
+
+    fn write(&mut self, body: &mut Body<'a, '_>, target: Node<'a>, mut value: Value) {
+        if value.site.is_none()
+            && let (Some(actual), Some(expected)) = (value.ty.as_ref(), place_type(body, target))
+        {
+            value.ty = Some(body.fit_type(target, actual.clone(), &expected, false));
+        }
+        let name = (target.kind() == NodeKind::Name)
+            .then(|| words(target).next())
+            .flatten();
+        if let Some(name) = name
+            && self.declared.contains(name.text())
+        {
+            if let Some(kind) = body.binding_kind(name) {
+                body.declare(name, kind, value.ty);
+            }
+            return;
+        }
+        if let Some(place) = body.constant_place(target) {
+            body.constant_write(place, target.kind() == NodeKind::Name, None);
+            return;
+        }
+        if let Some(name) = name {
+            if let Some(kind) = body.binding_kind(name) {
+                if body.local(name.text()).is_none() {
+                    self.declared.insert(name.text());
+                }
+                body.assign_value(name, kind, value);
+            }
+        } else if !value.failed
+            && let Some(input) = value.pending
+        {
+            let mut inputs = body.open_inputs([target]);
+            inputs.push(input);
+            body.defer(inputs, move |body| {
+                let actual = body.inference.known(input)?;
+                let TypeState::Known(expected) = body.type_state(target) else {
+                    return None;
+                };
+                let actual = body.fit_type(target, actual, &expected, false);
+                body.write_place(target, Some(actual));
+                None
+            });
+        } else if !value.failed {
+            body.write_place(target, value.ty);
+        }
+    }
+
+    fn plan_writes(&self, body: &mut Body<'a, '_>) -> Vec<Write<'a>> {
+        let mut pending = Vec::new();
+        if self.values.len() == 1 && self.targets.len() > 1 {
+            let value = self.values[0];
+            let parts = unpack(body, Part::Item(value), &self.targets, value.range());
+            pending.extend(self.targets.iter().copied().zip(parts).rev());
+        } else {
+            let count = self.targets.len().min(self.values.len());
+            let extra = self.targets.get(count).or_else(|| self.values.get(count));
+            if let Some(extra) = extra {
+                body.unpack_error(
+                    extra.range(),
+                    "Different numbers of assignment targets and values",
+                );
+            }
+            let parts = self
+                .values
+                .iter()
+                .copied()
+                .map(Part::Direct)
+                .chain(std::iter::repeat_with(|| {
+                    Part::Projected(TypeState::Failed)
+                }))
+                .take(self.targets.len())
+                .collect::<Vec<_>>();
+            pending.extend(self.targets.iter().copied().zip(parts).rev());
+        }
+        let mut writes = Vec::new();
+        while let Some((target, value)) = pending.pop() {
+            match target.kind() {
+                NodeKind::Paren | NodeKind::Argument => {
+                    if let Some(inner) = nodes(target).last() {
+                        pending.push((inner, value));
+                    }
+                }
+                NodeKind::Tuple => {
+                    let items: Vec<_> = nodes(target).collect();
+                    let parts = unpack(body, value, &items, target.range());
+                    pending.extend(items.into_iter().zip(parts).rev());
+                }
+                _ => {
+                    if let Some(fields) = record_fields(target) {
+                        let start = pending.len();
+                        pending.extend(
+                            nodes(fields)
+                                .map(|field| (field, Part::Projected(TypeState::Later("M6")))),
+                        );
+                        pending[start..].reverse();
+                    } else {
+                        writes.push(Write {
+                            target,
+                            part: value,
+                        });
+                    }
+                }
+            }
+        }
+        writes.reverse();
+        writes
+    }
+}
+
+fn grouped(target: Node<'_>) -> bool {
+    matches!(target.kind(), NodeKind::Tuple | NodeKind::Paren) || record_fields(target).is_some()
+}
+
+fn record_fields(target: Node<'_>) -> Option<Node<'_>> {
+    (target.kind() == NodeKind::Chain)
+        .then(|| nodes(target).last())
+        .flatten()
+        .filter(|postfix| postfix.kind() == NodeKind::Arguments)
+}
+
+fn unpack<'a>(
+    body: &mut Body<'a, '_>,
+    part: Part<'a>,
+    targets: &[Node<'a>],
+    place: Range<u32>,
+) -> Vec<Part<'a>> {
+    let count = targets.len();
+    let (state, place) = match part {
+        Part::Direct(node) | Part::Item(node) if node.kind() == NodeKind::Tuple => {
+            let mut values: Vec<_> = nodes(node).collect();
+            if values.len() != count {
+                let extra = values
+                    .get(count)
+                    .or_else(|| targets.get(values.len()))
+                    .map_or(place, |value| value.range());
+                body.unpack_error(extra, "The number of tuple items must match its targets");
+            }
+            values.truncate(count);
+            return values
+                .into_iter()
+                .map(Part::Item)
+                .chain(std::iter::repeat_with(|| {
+                    Part::Projected(TypeState::Failed)
+                }))
+                .take(count)
+                .collect();
+        }
+        Part::Direct(node) | Part::Item(node) => {
+            let state = body.type_state(node);
+            if let TypeState::Known(ty) = &state
+                && let Rule::Later(module) = body.destructure_rule(ty)
+            {
+                body.leave_to(node, module);
+                return (0..count)
+                    .map(|_| Part::Projected(TypeState::Later(module)))
+                    .collect();
+            }
+            (state, node.range())
+        }
+        Part::Projected(state) => (state, place),
+    };
+    body.project_parts(state, count, place)
+        .into_iter()
+        .map(Part::Projected)
+        .collect()
+}
+
+fn place_type(body: &Body<'_, '_>, target: Node<'_>) -> Option<ValueType> {
+    match target.kind() {
+        NodeKind::Name => {
+            let binding = body.local(target.text())?;
+            match binding.state.resolve(&body.inference) {
+                TypeState::Known(ty) => Some(ty),
+                _ => None,
+            }
+        }
+        NodeKind::Chain => {
+            let mut parts = nodes(target);
+            let mut ty = place_type(body, parts.next()?)?;
+            for part in parts {
+                ty = match part.kind() {
+                    NodeKind::Brackets => index_context(&ty, part)?,
+                    NodeKind::Member => body.place_field_type(&ty, words(part).next()?.text())?,
+                    _ => return None,
+                };
+            }
+            Some(ty)
+        }
+        _ => None,
+    }
+}
+
+impl<'a> Body<'a, '_> {
+    pub(super) fn unpack_error(&mut self, place: Range<u32>, message: &str) {
+        self.checked
+            .diagnostics
+            .push(Diagnostic::error("M2034", message).at(Span::new(self.source, place)));
+    }
+
+    fn destructure_rule(&self, ty: &str) -> Rule {
+        self.type_rule(ty, true, |base| {
+            super::collections::tuple_items(base).is_some()
+                || destructurable_sequence(base).is_some()
+        })
+    }
+
+    pub(super) fn project_parts(
+        &mut self,
+        state: TypeState,
+        count: usize,
+        place: Range<u32>,
+    ) -> Vec<TypeState> {
+        match state.resolve(&self.inference) {
+            TypeState::Known(ty) => {
+                if let Rule::Later(module) = self.destructure_rule(&ty) {
+                    vec![TypeState::Later(module); count]
+                } else if let Some(types) = self.destructure_types(&ty, count, place) {
+                    types.into_iter().map(TypeState::Known).collect()
+                } else {
+                    vec![TypeState::Failed; count]
+                }
+            }
+            TypeState::Open(input) => self
+                .defer_parts(input, count, move |body| {
+                    let ty = body.inference.known(input)?;
+                    body.destructure_types(&ty, count, place)
+                })
+                .into_iter()
+                .map(TypeState::Open)
+                .collect(),
+            other => vec![other; count],
+        }
+    }
+
+    fn destructure_types(
+        &mut self,
+        ty: &str,
+        count: usize,
+        place: Range<u32>,
+    ) -> Option<Vec<ValueType>> {
+        if let Some(items) = super::collections::tuple_items(ty) {
+            let types: Vec<_> = items.map(ValueType::from).collect();
+            if types.len() != count {
+                self.unpack_error(place, "The number of tuple items must match its targets");
+                return None;
+            }
+            Some(types)
+        } else if let Some(element) = destructurable_sequence(ty) {
+            Some(vec![element.into(); count])
+        } else {
+            self.unpack_error(place, &format!("Cannot take apart a value of type {ty}"));
+            None
+        }
+    }
+}
+
+fn destructurable_sequence(ty: &str) -> Option<&str> {
+    (!ty.starts_with("buffer["))
+        .then(|| sequence_element(ty))
+        .flatten()
+}

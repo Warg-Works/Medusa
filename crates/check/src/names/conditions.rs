@@ -1,0 +1,162 @@
+//! Check Boolean conditions and agree on the result type of both conditional arms.
+
+use super::{Body, child, context::Expected, nodes, tokens};
+use crate::states::TypeState;
+use crate::{scalar::Known, types::ValueType};
+use report::{Diagnostic, Span};
+use syntax::{Element, Node, NodeKind};
+
+pub(super) fn guard(node: Node<'_>) -> Option<Node<'_>> {
+    let mut parts = node
+        .children()
+        .skip_while(|part| !matches!(part, Element::Token(token) if token.text() == "if"));
+    parts.next()?;
+    match parts.next()? {
+        Element::Node(condition) => Some(condition),
+        _ => None,
+    }
+}
+
+pub(super) fn match_values(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    child(node, NodeKind::Suite)
+        .into_iter()
+        .flat_map(nodes)
+        .filter(|arm| tokens(*arm).any(|token| token.text() == "=>"))
+        .filter_map(|arm| nodes(arm).last())
+}
+
+impl<'a> Body<'a, '_> {
+    pub(super) fn check_condition(&mut self, condition: Node<'a>) {
+        if let TypeState::Open(input) = self.type_state(condition) {
+            self.defer([input], move |body| {
+                body.require_bool(condition);
+                None
+            });
+        } else {
+            self.require_bool(condition);
+        }
+    }
+
+    pub(super) fn match_value_type(
+        &mut self,
+        node: Node<'a>,
+        expected: Option<&Expected>,
+    ) -> Option<ValueType> {
+        let values = || match_values(node);
+        let context = values()
+            .filter(|&value| self.literals.untyped(value).is_none())
+            .find_map(|value| match self.type_state(value) {
+                TypeState::Known(ty) => Some(ty),
+                _ => None,
+            });
+        let expected = expected
+            .map(|expected| expected.ty.as_ref())
+            .or(context.as_deref());
+        let mut first: Option<(Node<'_>, ValueType)> = None;
+        for value in values() {
+            if self.never(value) {
+                continue;
+            }
+            if self.has_failure(value) || !self.literal_context(value, expected) {
+                return None;
+            }
+            let ty = self.type_for_contract(value, expected.unwrap_or(""))?;
+            if let Some((earlier, earlier_ty)) = &first {
+                if ty != *earlier_ty {
+                    self.checked.diagnostics.push(
+                        Diagnostic::error(
+                            "M2033",
+                            format!("Match expression has arms of type {earlier_ty} and {ty}"),
+                        )
+                        .at(Span::new(self.source, value.range()))
+                        .with_related(
+                            format!("First arm has type {earlier_ty}"),
+                            Span::new(self.source, earlier.range()),
+                        ),
+                    );
+                    return None;
+                }
+            } else {
+                first = Some((value, ty));
+            }
+        }
+        first.map(|(_, ty)| ty)
+    }
+
+    pub(super) fn require_bool(&mut self, condition: Node<'a>) -> bool {
+        if matches!(
+            self.type_state(condition),
+            TypeState::Failed | TypeState::Later(_)
+        ) {
+            return false;
+        }
+        if let TypeState::Known(ty) = self.type_state(condition)
+            && ty.as_ref() != "bool"
+        {
+            if let super::rules::Rule::Later(module) =
+                self.type_rule(&ty, false, |base| base == "bool")
+            {
+                self.leave_to(condition, module);
+                return false;
+            }
+            self.checked.diagnostics.push(
+                Diagnostic::error("M2032", format!("Condition requires bool, found {ty}"))
+                    .at(Span::new(self.source, condition.range())),
+            );
+            self.mark_failed(condition);
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn conditional_type(
+        &mut self,
+        node: Node<'a>,
+        expected: Option<&Expected>,
+    ) -> Option<ValueType> {
+        let mut parts = nodes(node);
+        let (first, test, last) = (parts.next()?, parts.next()?, parts.next()?);
+        if !self.require_bool(test) || [first, last].iter().any(|&arm| self.has_failure(arm)) {
+            return None;
+        }
+        let expected = expected
+            .filter(|expected| !matches!(expected.direct, super::context::Direct::Compound { .. }));
+        let context = expected
+            .map(|expected| expected.ty.clone())
+            .or_else(|| self.peer_type([first, last]));
+        let peer = context.as_deref().unwrap_or("");
+        if self.never(first) {
+            return self.type_with_peer(last, peer, false);
+        }
+        if self.never(last) {
+            return self.type_with_peer(first, peer, false);
+        }
+        let a = self.type_with_peer(first, peer, false)?;
+        let b = self.type_with_peer(last, peer, false)?;
+        if expected.is_some_and(|expected| super::list_element(&expected.ty).is_none())
+            && (a.as_ref() == super::collections::EMPTY_LIST
+                || b.as_ref() == super::collections::EMPTY_LIST)
+        {
+            // The result's contract owns a mismatch on an as-yet untyped list.
+            return Some(super::collections::EMPTY_LIST.into());
+        }
+        if a != b {
+            self.checked.diagnostics.push(
+                Diagnostic::error(
+                    "M2033",
+                    format!("Conditional expression has arms of type {a} and {b}"),
+                )
+                .at(Span::new(self.source, last.range()))
+                .with_related(
+                    format!("First arm has type {a}"),
+                    Span::new(self.source, first.range()),
+                ),
+            );
+            return None;
+        }
+        if let Some(choice) = self.known_value(test).and_then(Known::boolean) {
+            self.remember_value(node, self.known_value(if choice { first } else { last }));
+        }
+        Some(a)
+    }
+}
