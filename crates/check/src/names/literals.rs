@@ -51,7 +51,8 @@ pub(super) struct Literals<'a> {
     sites: BTreeMap<u32, Site<'a>>,
     origins: HashMap<usize, SignedUse>,
     list_defaults: HashMap<usize, Node<'a>>,
-    binding_defaults: HashMap<u32, DefaultSource<'a>>,
+    binding_defaults: HashMap<u32, BindingDefault<'a>>,
+    default_help: Vec<DefaultAdvice>,
 }
 
 /// Each wrapper shares the source number but keeps its own sign.
@@ -65,8 +66,23 @@ struct SignedUse {
 #[derive(Clone, Copy)]
 enum DefaultSource<'a> {
     Scalar(Node<'a>),
-    ListItem(Node<'a>),
+    List(Node<'a>, Node<'a>),
     Range(Node<'a>, Node<'a>),
+}
+
+/// An annotation can change every use of this binding, not only the one in the error.
+struct BindingDefault<'a> {
+    source: DefaultSource<'a>,
+    reads: usize,
+    appends: Vec<Node<'a>>,
+}
+
+/// Check the rest of the binding's uses before adding an annotation to the message.
+struct DefaultAdvice {
+    error: Diagnostic,
+    binding: u32,
+    scalar: String,
+    text: String,
 }
 
 impl Literals<'_> {
@@ -226,7 +242,7 @@ impl<'a> Body<'a, '_> {
 
     pub(super) fn remember_binding_default(&mut self, name: Token<'a>, value: Node<'a>) {
         let source = if let Some(&item) = self.literals.list_defaults.get(&value.id()) {
-            Some(DefaultSource::ListItem(item))
+            Some(DefaultSource::List(value, item))
         } else {
             self.literals
                 .number_site(value)
@@ -234,9 +250,7 @@ impl<'a> Body<'a, '_> {
                 .map(|_| DefaultSource::Scalar(value))
         };
         if let Some(source) = source {
-            self.literals
-                .binding_defaults
-                .insert(name.range().start, source);
+            self.save_default_source(name, source);
         }
     }
 
@@ -254,74 +268,170 @@ impl<'a> Body<'a, '_> {
             })
             && let Some(name) = words(pattern).next()
         {
-            self.literals
-                .binding_defaults
-                .insert(name.range().start, DefaultSource::Range(lower, range));
+            self.save_default_source(name, DefaultSource::Range(lower, range));
         }
     }
 
-    pub(super) fn explain_default(
-        &self,
-        error: Diagnostic,
-        value: Node<'_>,
+    fn save_default_source(&mut self, name: Token<'a>, source: DefaultSource<'a>) {
+        self.literals.binding_defaults.insert(
+            name.range().start,
+            BindingDefault {
+                source,
+                reads: 0,
+                appends: Vec::new(),
+            },
+        );
+    }
+
+    pub(super) fn forget_default_source(&mut self, origin: Token<'_>) {
+        // Even a same-type write can replace the literal's value on another path.
+        self.literals.binding_defaults.remove(&origin.range().start);
+    }
+
+    pub(super) fn use_default_source(&mut self, origin: Token<'_>, parent: Option<Node<'a>>) {
+        let Some(binding) = self
+            .literals
+            .binding_defaults
+            .get_mut(&origin.range().start)
+        else {
+            return;
+        };
+        if matches!(binding.source, DefaultSource::List(..))
+            && let Some(chain) = parent.filter(|node| node.kind() == NodeKind::Chain)
+        {
+            let mut parts = nodes(chain).skip(1);
+            if let (Some(member), Some(args), None) = (parts.next(), parts.next(), parts.next())
+                && member.kind() == NodeKind::Member
+                && words(member)
+                    .next()
+                    .is_some_and(|name| name.text() == "append")
+                && args.kind() == NodeKind::Arguments
+                && let Some(value) = super::builtins::append_argument(args)
+            {
+                binding.appends.push(value);
+                return;
+            }
+        }
+        binding.reads += 1;
+    }
+
+    pub(super) fn report_with_default(
+        &mut self,
+        mut error: Diagnostic,
+        value: Option<Node<'_>>,
         actual: &ValueType,
         expected: &str,
         scalar: &str,
-    ) -> Diagnostic {
+    ) {
+        if let Some((name, literal, source)) =
+            value.and_then(|value| self.default_origin(value, actual))
+        {
+            let number = self.literals.number(literal).expect("defaulted literal");
+            let default = if number.fractional() { "float" } else { "int" };
+            error = error.with_related(
+                format!("{} has the default type {default}", literal.text()),
+                Span::new(self.source, literal.range()),
+            );
+            if let Some(text) = self.default_replacement(name, source, expected, scalar) {
+                self.literals.default_help.push(DefaultAdvice {
+                    error,
+                    binding: name.range().start,
+                    scalar: scalar.to_owned(),
+                    text,
+                });
+                return;
+            }
+        }
+        self.checked.diagnostics.push(error);
+    }
+
+    fn default_origin(
+        &self,
+        value: Node<'_>,
+        actual: &ValueType,
+    ) -> Option<(Token<'a>, Node<'a>, DefaultSource<'a>)> {
         let (base, indexed) = if value.kind() == NodeKind::Chain {
             let mut parts = nodes(value);
             match (parts.next(), parts.next(), parts.next()) {
                 (Some(base), Some(index), None) if index.kind() == NodeKind::Brackets => {
                     (base, true)
                 }
-                _ => return error,
+                _ => return None,
             }
         } else {
             (value, false)
         };
-        let Some(name) = self.origins.get(&base.id()) else {
-            return error;
-        };
-        let Some(source) = self.literals.binding_defaults.get(&name.range().start) else {
-            return error;
-        };
-        let literal = match *source {
-            DefaultSource::ListItem(item) if indexed => item,
+        let name = self.origins.get(&base.id())?;
+        let start = name.range().start;
+        let binding = self.literals.binding_defaults.get(&start)?;
+        let literal = match binding.source {
+            DefaultSource::List(_, item) if indexed => item,
             DefaultSource::Scalar(item) | DefaultSource::Range(item, _) if !indexed => item,
-            _ => return error,
+            _ => return None,
         };
-        let Some(number) = self.literals.number(literal) else {
-            return error;
-        };
-        if builtin_name(actual) != number.default_type()
-            || number.fits(scalar) != Some(true)
-            || literal.text().len() > 60
-        {
-            return error;
-        }
-        let default = if number.fractional() { "float" } else { "int" };
-        let help = match *source {
-            DefaultSource::Scalar(_) => {
-                format!("Write the type: {}: {expected} = ...", name.text())
+        (builtin_name(actual) == self.literals.number(literal)?.default_type()
+            && literal.text().len() <= 60)
+            .then_some((*name, literal, binding.source))
+    }
+
+    fn default_replacement(
+        &self,
+        name: Token<'a>,
+        source: DefaultSource<'a>,
+        expected: &str,
+        scalar: &str,
+    ) -> Option<String> {
+        let fits = |value| self.literal_fits(value, scalar);
+        match source {
+            DefaultSource::Scalar(literal) if fits(literal) => {
+                Some(format!("Write the type: {}: {expected} = ...", name.text()))
             }
-            DefaultSource::ListItem(_) => {
-                format!("Write the type: {}: list[{expected}] = ...", name.text())
-            }
-            DefaultSource::Range(_, range) => {
+            DefaultSource::List(list, _) if nodes(list).all(fits) => Some(format!(
+                "Write the type: {}: list[{expected}] = ...",
+                name.text()
+            )),
+            DefaultSource::Range(literal, range)
+                if integer_type(scalar).is_some() && nodes(range).take(2).all(fits) =>
+            {
                 let rest = (literal.range().end - range.range().start) as usize;
                 let suffix = &range.text()[rest..];
-                if suffix.len() > 60 || suffix.contains('\n') {
-                    return error;
-                }
-                format!("Write {expected}({}){suffix}", literal.text())
+                (suffix.len() <= 60 && !suffix.contains('\n'))
+                    .then(|| format!("Write {expected}({}){suffix}", literal.text()))
             }
-        };
-        error
-            .with_related(
-                format!("{} has the default type {default}", literal.text()),
-                Span::new(self.source, literal.range()),
-            )
-            .with_help(help)
+            _ => None,
+        }
+    }
+
+    fn literal_fits(&self, value: Node<'_>, scalar: &str) -> bool {
+        self.literals
+            .number(value)
+            .is_some_and(|number| number.fits(scalar) == Some(true))
+    }
+
+    pub(super) fn finish_default_help(&mut self) {
+        for DefaultAdvice {
+            mut error,
+            binding,
+            scalar,
+            text,
+        } in std::mem::take(&mut self.literals.default_help)
+        {
+            if self
+                .literals
+                .binding_defaults
+                .get(&binding)
+                .is_some_and(|binding| {
+                    binding.reads == 1
+                        && binding
+                            .appends
+                            .iter()
+                            .all(|&value| self.literal_fits(value, &scalar))
+                })
+            {
+                error = error.with_help(text);
+            }
+            self.checked.diagnostics.push(error);
+        }
     }
 
     /// Prefer a typed peer; two untyped numbers use the floating type if either is floating.

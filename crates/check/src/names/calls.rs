@@ -467,8 +467,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 if let Some((label, range)) = related {
                     error = error.with_related(label, Span::new(body.source, range));
                 }
-                let error = body.explain_default(error, value, &actual, &expected, &scalar);
-                body.checked.diagnostics.push(error);
+                body.report_with_default(error, Some(value), &actual, &expected, &scalar);
             },
         );
         self.mark_failed(value);

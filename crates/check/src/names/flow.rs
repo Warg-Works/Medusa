@@ -435,12 +435,7 @@ impl<'a> Body<'a, '_> {
             let error = Diagnostic::error("M2026", message)
                 .at(Span::new(body.source, place))
                 .with_related("Result declared here", signature);
-            let error = if let Some(value) = value {
-                body.explain_default(error, value, &actual, declared, declared)
-            } else {
-                error
-            };
-            body.checked.diagnostics.push(error);
+            body.report_with_default(error, value, &actual, declared, declared);
         });
     }
 }

@@ -232,6 +232,11 @@ impl<'a> Body<'a, '_> {
             );
             return;
         }
+        if target.kind() == NodeKind::Name
+            && let Some(origin) = origin
+        {
+            self.forget_default_source(origin);
+        }
         self.operation(
             OperationKind::Write,
             target.range(),

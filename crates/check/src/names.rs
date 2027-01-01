@@ -220,6 +220,7 @@ pub(super) fn check(
                 })
                 .flatten();
             body.finish_type_messages();
+            body.finish_default_help();
             let body_has_error = has_syntax_error(declaration, syntax_errors)
                 || body.checked.diagnostics.iter().any(|error| {
                     error.severity == report::Severity::Error
@@ -571,6 +572,10 @@ impl<'a, 'b> Body<'a, 'b> {
                             let state = binding.state.clone();
                             if let Some(origin) = origin {
                                 self.origins.insert(node.id(), origin);
+                                self.use_default_source(
+                                    origin,
+                                    levels.last().map(|frame| frame.node),
+                                );
                             }
                             match state {
                                 TypeState::Open(pending) => {
@@ -2162,6 +2167,7 @@ impl<'a, 'b> Body<'a, 'b> {
             let binding = &self.scopes[scope][spelling];
             let previous = binding.state.clone();
             let binding_origin = binding.origin.map(|name| name.range().start);
+            let declaration = binding.origin;
             let captured = scope < self.first_scope;
             let can_retype = !captured && binding.kind == BindingKind::Variable;
             let prior = match binding.state {
@@ -2271,6 +2277,12 @@ impl<'a, 'b> Body<'a, 'b> {
             } else {
                 None
             };
+            if !failed
+                && !never
+                && let Some(declaration) = declaration
+            {
+                self.forget_default_source(declaration);
+            }
             if can_retype && (retyping || (!failed && may_fill)) {
                 let state = match ty {
                     Some(ty) => Some(TypeState::Known(ty)),
