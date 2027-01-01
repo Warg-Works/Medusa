@@ -37,9 +37,17 @@ impl ConstantUpdate<'_> {
         if value.chars().take(61).count() > 60 || value.contains(['\r', '\n']) {
             return None;
         }
-        let op = self.operator.text().trim_end_matches('=');
-        Some(if op.is_empty() {
-            format!("Use a new variable for {value}.")
+        let op = self.operator.text().strip_suffix('=')?;
+        if op.is_empty() {
+            return Some(format!("Use a new variable for {value}."));
+        }
+        let needs_parens = match self.value.kind() {
+            NodeKind::Name | NodeKind::Literal | NodeKind::Interpolated | NodeKind::Paren => false,
+            NodeKind::Chain => nodes(self.value).nth(1).is_none(),
+            _ => true,
+        };
+        Some(if needs_parens {
+            format!("Use a new variable for {name} {op} ({value}).")
         } else {
             format!("Use a new variable for {name} {op} {value}.")
         })
