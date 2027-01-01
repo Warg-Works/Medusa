@@ -1,8 +1,8 @@
 # Medusa
 
 Medusa is a statically typed systems language that is still being built. Today
-`medusa` checks the grammar of a `.dusa` source file and formats it. It cannot
-compile your programs yet.
+`medusa` checks a `.dusa` source file for grammar, name and type errors, and
+formats it. It cannot compile your programs yet.
 
 ## What you need
 
@@ -23,34 +23,39 @@ This puts `medusa` into `~/.cargo/bin`, which rustup adds to your `PATH`.
 
 ## Example
 
-Save this as `hello.dusa`:
+Save this as `room.dusa`:
 
 ```text
-fn main()->i32:
-    value=[1,2,3]
-    return value[0]
+fn area(width:f64,height:f64)->f64:
+    return width*height
+
+fn main():
+    ROOM=area(3,4)
+    ROOM=20.0
 ```
 
 ```sh
-medusa check hello.dusa   # prints nothing: the grammar is fine
-medusa fmt hello.dusa     # rewrites the file in the standard layout
+medusa check room.dusa   # finds the mistake
+medusa fmt room.dusa     # rewrites the file in the standard layout
 ```
 
-The file now reads:
+`check` answers:
 
 ```text
-fn main() -> i32:
-    value = [1, 2, 3]
-    return value[0]
+error[M2001]: Cannot reassign ROOM
+  --> room.dusa:6:5
+   |
+ 6 |     ROOM=20.0
+   |     ^^^^
+  declared  room.dusa:5:5  ROOM=area(3,4)
+  cause: ROOM is a constant.
+  help: Use a new variable for 20.0.
 ```
 
-A mistake is reported with its place. Indent with spaces: a tab gives
+A name in capitals is a constant. Write `room` instead of `ROOM` in both lines
+and `check` prints nothing.
 
-```text
-error[M1004]: A tab cannot indent a line
-```
-
-`check` does not look at names or types yet, so a misspelled name passes.
+The checker is incomplete: a file that passes can still have type errors.
 
 ## More
 
