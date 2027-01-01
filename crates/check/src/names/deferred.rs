@@ -25,6 +25,29 @@ pub(super) struct Deferred<'a, 'b> {
 }
 
 impl<'a: 'b, 'b> Body<'a, 'b> {
+    pub(super) fn open_list_shape(&self, value: Node<'_>) -> Option<(Pending, ValueType)> {
+        let TypeState::Open(input) = self.type_state(value) else {
+            return None;
+        };
+        Some((input, self.inference.open_list_type(input)?))
+    }
+
+    pub(super) fn known_or_list_shape(&self, value: Node<'_>) -> Option<ValueType> {
+        match self.type_state(value) {
+            TypeState::Known(ty) => Some(ty),
+            TypeState::Open(input) => self.inference.open_list_type(input),
+            _ => None,
+        }
+    }
+
+    pub(super) fn report_list_operands(&mut self, values: impl IntoIterator<Item = Node<'a>>) {
+        for value in values {
+            if let Some((input, _)) = self.open_list_shape(value) {
+                self.inference.report_type_error(input);
+            }
+        }
+    }
+
     /// The unsettled inputs among these values, in their order.
     pub(super) fn open_inputs(&self, values: impl IntoIterator<Item = Node<'a>>) -> Vec<Pending> {
         values

@@ -128,6 +128,13 @@ impl<'a> Body<'a, '_> {
         expected: Option<ValueType>,
         reachable: bool,
     ) -> Option<ValueType> {
+        let mut operands = nodes(node);
+        if let (Some(left), Some(right), Some(operator)) =
+            (operands.next(), operands.next(), tokens(node).next())
+            && self.reject_list_binary(node, operator, left, right)
+        {
+            return None;
+        }
         if tokens(node).all(|token| arithmetic_action(token.text()).is_some())
             && let Some((index, first_open)) = nodes(node)
                 .enumerate()
@@ -160,6 +167,33 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         self.arithmetic_type(node, expected.as_ref(), reachable)
+    }
+
+    pub(super) fn reject_list_binary(
+        &mut self,
+        expression: Node<'a>,
+        operator: Token<'a>,
+        left: Node<'a>,
+        right: Node<'a>,
+    ) -> bool {
+        let op = operator.text().trim_end_matches('=');
+        if (self.open_list_shape(left).is_none() && self.open_list_shape(right).is_none())
+            || arithmetic_action(op).is_none()
+        {
+            return false;
+        }
+        let [Some(a), Some(b)] = [left, right].map(|value| self.known_or_list_shape(value)) else {
+            return false;
+        };
+        if self.operator_rule(op, &a, Some(&b), |a, b| {
+            binary_requirement(op, a, b.expect("binary operand")).is_none()
+        }) != Rule::Refused
+        {
+            return false;
+        }
+        self.report_list_operands([left, right]);
+        self.binary_result(expression, operator, Some(left), right, &a, &b);
+        true
     }
 
     pub(super) fn check_unsettled_prefixes(&mut self) {

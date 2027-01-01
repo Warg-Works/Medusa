@@ -110,6 +110,9 @@ impl<'a> Body<'a, '_> {
             self.write_expression(target, value);
             return;
         };
+        if self.reject_list_binary(node, operator, target, value) {
+            return;
+        }
         if let TypeState::Known(expected) = self.type_state(target)
             && let TypeState::Open(input) = self.type_state(value)
             && let Some(shape) = self.open_list_clash(input, &expected)

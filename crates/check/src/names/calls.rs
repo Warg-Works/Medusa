@@ -330,7 +330,15 @@ impl<'a, 'b> Body<'a, 'b> {
     ) -> Vec<crate::inference::Pending> {
         let mut checks = Vec::new();
         for matched in matches {
-            let pending = if let Some(ty) = matched.input.ty() {
+            let incompatible_builtin = match &matched.input {
+                Input::Named(Formal::Builtin(parameter)) => self
+                    .open_list_shape(matched.value)
+                    .is_some_and(|(_, shape)| !parameter.kind.accepts(self.types, &shape)),
+                _ => false,
+            };
+            let pending = if incompatible_builtin {
+                None
+            } else if let Some(ty) = matched.input.ty() {
                 self.contract_input(matched.value, ty, matched.input.origin().map(Token::range))
             } else {
                 match self.type_state(matched.value) {
@@ -369,7 +377,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     }
                     return Ok(());
                 }
-                let TypeState::Known(ty) = self.type_state(value) else {
+                let Some(ty) = self.known_or_list_shape(value) else {
                     return Ok(());
                 };
                 // The pair is judged together by the same rule as `<`.
@@ -398,6 +406,7 @@ impl<'a, 'b> Body<'a, 'b> {
             }
         };
         if let Some(actual) = actual {
+            self.report_list_operands([value]);
             let (name, expected, related) = match &input {
                 Input::Named(Formal::Builtin(parameter)) => (
                     Some(parameter.name),

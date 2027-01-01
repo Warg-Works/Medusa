@@ -381,8 +381,13 @@ impl<'a> Body<'a, '_> {
         inner: Node<'_>,
         reachable: bool,
     ) -> Option<ValueType> {
-        let TypeState::Known(ty) = self.type_state(inner) else {
-            return None;
+        let ty = if list_rejecting_prefix(node)
+            && let Some((input, shape)) = self.open_list_shape(inner)
+        {
+            self.inference.report_type_error(input);
+            shape
+        } else {
+            self.type_state(inner).answer().ok()?
         };
         // A literal wrapper can still take context from a containing operator.
         if self.literals.number(node).is_some() {
@@ -535,6 +540,13 @@ impl<'a> Body<'a, '_> {
             .at(Span::new(self.source, operator.range())),
         );
     }
+}
+
+pub(super) fn list_rejecting_prefix(node: Node<'_>) -> bool {
+    node.kind() == NodeKind::Prefix
+        && tokens(node)
+            .next()
+            .is_some_and(|op| matches!(op.text(), "+" | "-" | "~" | "not"))
 }
 
 pub(super) fn prefix_module(node: Node<'_>) -> Option<&'static str> {

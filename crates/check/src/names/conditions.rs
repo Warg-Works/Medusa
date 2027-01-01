@@ -31,7 +31,13 @@ impl<'a> Body<'a, '_> {
         let left = operands.next()?;
         let right = operands.next()?;
         let operator = tokens(node).next()?;
-        match self.type_state(left) {
+        let state = if let Some((input, shape)) = self.open_list_shape(left) {
+            self.inference.report_type_error(input);
+            TypeState::Known(shape)
+        } else {
+            self.type_state(left)
+        };
+        match state {
             TypeState::Known(ty) => {
                 if self.types.is_option(&ty) {
                     self.leave_to(node, "M6");
@@ -57,7 +63,9 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn check_condition(&mut self, condition: Node<'a>) {
-        if let TypeState::Open(input) = self.type_state(condition) {
+        if let TypeState::Open(input) = self.type_state(condition)
+            && self.open_list_shape(condition).is_none()
+        {
             self.defer([input], move |body| {
                 body.require_bool(condition);
                 None
@@ -127,7 +135,7 @@ impl<'a> Body<'a, '_> {
         ) {
             return false;
         }
-        if let TypeState::Known(ty) = self.type_state(condition)
+        if let Some(ty) = self.known_or_list_shape(condition)
             && ty != ValueType::BOOL
         {
             if let super::rules::Rule::Later(module) =
@@ -143,6 +151,7 @@ impl<'a> Body<'a, '_> {
                 )
                 .at(Span::new(self.source, condition.range())),
             );
+            self.report_list_operands([condition]);
             self.mark_failed(condition);
             return false;
         }

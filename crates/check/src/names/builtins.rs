@@ -184,6 +184,34 @@ pub(super) fn append_argument(args: Node<'_>) -> Option<Node<'_>> {
 }
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn needs_open_prelude_check(&self, name: &str, arguments: Node<'a>) -> bool {
+        let Some(parameters) = prelude(name) else {
+            return false;
+        };
+        let mut positional = parameters
+            .iter()
+            .filter(|parameter| parameter.passing != Passing::NamedOnly);
+        for argument in nodes(arguments) {
+            let parameter = if argument.kind() == NodeKind::Argument {
+                words(argument).next().and_then(|label| {
+                    parameters
+                        .iter()
+                        .find(|parameter| parameter.name == label.text())
+                })
+            } else {
+                positional.next()
+            };
+            if let Some(parameter) = parameter
+                && let Some(value) = super::argument_value(argument)
+                && let Some((_, shape)) = self.open_list_shape(value)
+                && !parameter.kind.accepts(self.types, &shape)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) fn prelude_arguments(&mut self, chain: Node<'a>) -> bool {
         let check = || {
             let mut parts = nodes(chain);

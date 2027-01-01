@@ -414,6 +414,19 @@ impl<'a, 'b> Inference<'a, 'b> {
         self.list(pending).is_some() && self.known(pending).is_none() && !self.failed(pending)
     }
 
+    pub(super) fn open_list_type(&self, input: Pending) -> Option<ValueType> {
+        if !self.is_open_list(input) {
+            return None;
+        }
+        let mut list = self.list(input)?;
+        let mut depth = 1;
+        while let Some(child) = self.nested(list) {
+            depth += 1;
+            list = child;
+        }
+        Some((0..depth).fold(self.types.open_part(), |ty, _| self.types.list(ty)))
+    }
+
     pub(super) fn same_known_type(&self, a: ValueType, b: ValueType) -> bool {
         self.types.same(a, b)
     }

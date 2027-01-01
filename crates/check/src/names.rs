@@ -1719,9 +1719,12 @@ impl<'a, 'b> Body<'a, 'b> {
                     if let TypeState::Open(pending) = self.states.at(value) {
                         self.remember_pending(node, pending);
                     }
-                } else if self.defer_value(node, [value], move |body| {
-                    body.unary_or_paren(node, value, reachable)
-                }) {
+                } else if !(values::list_rejecting_prefix(node)
+                    && self.open_list_shape(value).is_some())
+                    && self.defer_value(node, [value], move |body| {
+                        body.unary_or_paren(node, value, reachable)
+                    })
+                {
                     return None;
                 }
                 self.unary_or_paren(node, value, reachable)
@@ -1743,9 +1746,13 @@ impl<'a, 'b> Body<'a, 'b> {
                     .next()
                     .is_some_and(|token| token.text() == "??") =>
             {
-                if self.defer_value(node, nodes(node).take(1), move |body| {
-                    body.check_fallback(node)
-                }) {
+                if nodes(node)
+                    .next()
+                    .is_some_and(|value| self.open_list_shape(value).is_none())
+                    && self.defer_value(node, nodes(node).take(1), move |body| {
+                        body.check_fallback(node)
+                    })
+                {
                     None
                 } else {
                     self.check_fallback(node)

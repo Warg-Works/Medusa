@@ -136,6 +136,9 @@ impl<'a> Body<'a, '_> {
                 _ => {}
             }
         }
+        if !membership && self.reject_list_comparison(expression, operator.first, left, right) {
+            return (false, None);
+        }
         let inputs = self.open_inputs([left, right]);
         if inputs.is_empty() {
             if membership {
@@ -160,6 +163,51 @@ impl<'a> Body<'a, '_> {
             })
         });
         (false, Some(pending))
+    }
+
+    fn reject_list_comparison(
+        &mut self,
+        expression: Node<'a>,
+        operator: Token<'a>,
+        left: Node<'a>,
+        right: Node<'a>,
+    ) -> bool {
+        let values = [left, right];
+        let open = values.map(|value| self.open_list_shape(value));
+        let [Some(a), Some(b)] = values.map(|value| self.known_or_list_shape(value)) else {
+            return false;
+        };
+        let op = operator.text();
+        let incompatible = match op {
+            "<" | ">" | "<=" | ">=" => self.ordering_rule(op, &a, &b) == Rule::Refused,
+            "==" | "!=" => {
+                self.operator_rule(op, &a, Some(&b), |a, b| {
+                    let b = b.expect("comparison operand");
+                    (numeric(a) && numeric(b)) || self.types.same(*a, *b)
+                }) == Rule::Refused
+                    && [a, b]
+                        .iter()
+                        .any(|ty| numeric(ty) || matches!(*ty, ValueType::BOOL | ValueType::CHAR))
+            }
+            _ => false,
+        };
+        if !incompatible || open.iter().all(Option::is_none) {
+            return false;
+        }
+        let states = values.map(|value| self.states.at(value));
+        for (value, open) in values.into_iter().zip(open) {
+            if let Some((input, shape)) = open {
+                self.inference.report_type_error(input);
+                self.states.set(value, TypeState::Known(shape));
+            }
+        }
+        self.comparison_pair(expression, operator, left, right);
+        for (value, state) in values.into_iter().zip(states) {
+            if matches!(state, TypeState::Open(_)) {
+                self.states.set(value, state);
+            }
+        }
+        true
     }
 
     fn check_membership(

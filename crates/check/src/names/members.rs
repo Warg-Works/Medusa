@@ -562,6 +562,33 @@ impl<'a> Postfix<'a> {
             self.ty = None;
             return;
         }
+        if let Some((input, shape)) =
+            receiver.and_then(|input| body.inference.open_list_type(input).map(|ty| (input, ty)))
+        {
+            let member = self.member.or_else(|| {
+                (link.part.kind() == NodeKind::Member)
+                    .then(|| words(link.part).next())
+                    .flatten()
+            });
+            if member.is_some_and(|member| !library_has_member(body.types, &shape, member.text()))
+                || member.is_none() && link.part.kind() == NodeKind::Arguments
+            {
+                body.inference.report_type_error(input);
+                self.ty = Some(shape);
+                self.ty = self.check_link(body, link);
+                return;
+            }
+        }
+        if link.prelude
+            && self.member.is_none()
+            && link.part.kind() == NodeKind::Arguments
+            && body.needs_open_prelude_check(self.base.text(), link.part)
+            && !body.prelude_arguments(self.chain)
+        {
+            body.mark_failed(self.chain);
+            self.ty = None;
+            return;
+        }
         if link.part.kind() == NodeKind::Arguments
             && let Some(input) = receiver
             && let Some(member) = self.member
