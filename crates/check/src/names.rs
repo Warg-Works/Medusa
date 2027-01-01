@@ -190,7 +190,7 @@ pub(super) fn check(
                         TypeState::Known(ty) => Some(ty),
                         _ => None,
                     };
-                    Some((name, ty, known))
+                    Some((name, ty, known, body.has_failure(value)))
                 })
                 .flatten();
             let body_has_error = has_syntax_error(declaration, syntax_errors)
@@ -216,12 +216,13 @@ pub(super) fn check(
             body.publish_late_operations(first_graph);
             body.publish_undecided();
             drop(body);
-            if let Some((name, ty, known)) = constant
+            if let Some((name, ty, known, failed)) = constant
                 && let Some(header) = headers.get_mut(name.text())
                 && header.first.range() == name.range()
             {
                 header.constant_type = header.constant_type.take().or(ty);
                 header.known = known;
+                header.failed_initializer |= failed;
             }
         }
     }
