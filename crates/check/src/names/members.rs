@@ -1,7 +1,7 @@
 //! Resolve record fields, collection postfix operations and elementary prelude calls.
 
 use super::{
-    Body, Headers, arithmetic::numeric, calls::callable_parts, child, declaration_name, nodes,
+    Body, Headers, arithmetic::numeric, calls::callable_result, child, declaration_name, nodes,
     tokens, words,
 };
 use super::{
@@ -808,8 +808,8 @@ impl<'a> Postfix<'a> {
                 if body.defer_callable(self.chain, receiver) {
                     return None;
                 }
-                if let Some(result) = callable_result(receiver) {
-                    (!body.has_failure(part)).then(|| result.into())
+                if let Some(result) = callable_result(body.types, receiver) {
+                    (!body.has_failure(part)).then_some(result)
                 } else {
                     body.not_callable("the result", part.range(), receiver, self.origin, false);
                     None
@@ -885,9 +885,9 @@ impl<'a> Postfix<'a> {
 
 impl<'a> Body<'a, '_> {
     fn defer_callable(&mut self, chain: Node<'a>, receiver: &str) -> bool {
-        if let Rule::Later(module) =
-            self.type_rule(receiver, true, |base| callable_result(base).is_some())
-        {
+        if let Rule::Later(module) = self.type_rule(receiver, true, |base| {
+            callable_result(self.types, base).is_some()
+        }) {
             self.leave_to(chain, module);
             true
         } else {
@@ -1113,8 +1113,8 @@ impl<'a> Body<'a, '_> {
         origin: Option<Token<'_>>,
         local: bool,
     ) -> Option<ValueType> {
-        if let Some(result) = callable_result(ty) {
-            return (!self.has_failure(arguments)).then(|| result.into());
+        if let Some(result) = callable_result(self.types, ty) {
+            return (!self.has_failure(arguments)).then_some(result);
         }
         self.not_callable(callee.text(), callee.range(), ty, origin, local);
         None
@@ -1204,8 +1204,8 @@ impl<'a> Body<'a, '_> {
                     return None;
                 };
                 let Some(args) = args else { return Some(ty) };
-                if let Some(result) = callable_result(&ty) {
-                    return (!self.has_failure(args)).then(|| result.into());
+                if let Some(result) = callable_result(self.types, &ty) {
+                    return (!self.has_failure(args)).then_some(result);
                 }
                 self.not_callable(member.text(), args.range(), &ty, Some(field.name), false);
                 return None;
@@ -1222,7 +1222,7 @@ impl<'a> Body<'a, '_> {
         }
         if numeric(receiver)
             || matches!(receiver, "char" | "bool" | "unit")
-            || callable_parts(receiver).is_some()
+            || callable_result(self.types, receiver).is_some()
             || self.types.is_distinct(receiver)
         {
             self.member_error("Type", receiver, member);
@@ -1334,8 +1334,14 @@ fn constructor_help(name: &str) -> Option<&'static str> {
 fn library_family<'t>(types: &TypeNames<'_>, receiver: &'t str) -> &'t str {
     if receiver.ends_with('?') {
         "option"
-    } else if receiver.starts_with('\0') && types.list_element(receiver).is_some() {
-        "list"
+    } else if receiver.starts_with('\0') {
+        if types.list_element(receiver).is_some() {
+            "list"
+        } else if types.dictionary_parts(receiver).is_some() {
+            "dict"
+        } else {
+            receiver
+        }
     } else {
         receiver
             .split_once('[')
@@ -1454,11 +1460,6 @@ pub(super) fn one_scalar(text: &str) -> Option<char> {
     let mut scalars = body.chars();
     let scalar = scalars.next()?;
     scalars.next().is_none().then_some(scalar)
-}
-
-/// The result of a callable type, after its balanced parameter list.
-fn callable_result(ty: &str) -> Option<&str> {
-    callable_parts(ty).map(|(_, result)| result)
 }
 
 pub(super) fn sequence_element(types: &TypeNames<'_>, ty: &str) -> Option<ValueType> {

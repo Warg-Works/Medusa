@@ -73,7 +73,7 @@ impl<'a> Body<'a, '_> {
                 let TypeState::Known(ty) = self.type_state(index) else {
                     return None;
                 };
-                let Some(Known::Integer(value)) = self.known_value(index) else {
+                let Known::Integer(value) = self.known_value(index)? else {
                     return None;
                 };
                 if integer_type(&ty).is_none() {
@@ -105,7 +105,7 @@ impl<'a> Body<'a, '_> {
         if let Rule::Later(module) = self.operator_rule("[]", receiver, Some(""), |base, _| {
             indexed_sequence_element(self.types, base).is_some()
                 || self.is_tuple(base)
-                || dictionary(base).is_some()
+                || dictionary(self.types, base).is_some()
         }) {
             self.leave_to(chain, module);
             return None;
@@ -144,7 +144,7 @@ impl<'a> Body<'a, '_> {
         if self.has_failure(brackets) || has_syntax_error(brackets, self.syntax_errors) {
             return Ok(None);
         }
-        let dict = dictionary(receiver);
+        let dict = dictionary(self.types, receiver);
         let tuple = self.is_tuple(receiver);
         let sequence = indexed_sequence_element(self.types, receiver);
         if dict.is_none() && !tuple && sequence.is_none() {
@@ -177,15 +177,15 @@ impl<'a> Body<'a, '_> {
                 ));
             }
             let TypeState::Known(actual) = self.type_state(index) else {
-                return Ok(Some(element.into()));
+                return Ok(Some(element));
             };
-            if actual.as_ref() != key {
+            if actual != key {
                 return Err(IndexError::at(
                     index,
                     format!("Expected a key of type {key}, found {actual}"),
                 ));
             }
-            return Ok(Some(element.into()));
+            return Ok(Some(element));
         }
         if tuple {
             if index.kind() == NodeKind::Range {
@@ -291,7 +291,7 @@ impl<'a> Body<'a, '_> {
     fn not_iterable(&self, ty: &str) -> bool {
         numeric(ty)
             || matches!(ty, "bool" | "char" | "unit")
-            || super::calls::callable_parts(ty).is_some()
+            || super::calls::callable_result(self.types, ty).is_some()
             || self.records.has_type(ty)
             || self.types.is_nominal(ty)
             || ty.starts_with("result[")
@@ -406,7 +406,7 @@ fn iterable_item(types: &TypeNames<'_>, ty: &str) -> Option<ValueType> {
                     .strip_suffix(']')
                     .map(ValueType::from)
             })
-            .or_else(|| dictionary(ty).map(|(key, _)| key.into())),
+            .or_else(|| dictionary(types, ty).map(|(key, _)| key)),
     }
 }
 
@@ -421,8 +421,8 @@ pub(super) fn index_context(
     if indices.next().is_some() {
         return None;
     }
-    if let Some((_, item)) = dictionary(receiver) {
-        return (index.kind() != NodeKind::Range).then(|| item.into());
+    if let Some((_, item)) = dictionary(types, receiver) {
+        return (index.kind() != NodeKind::Range).then_some(item);
     }
     Some(sequence_index_type(
         indexed_sequence_element(types, receiver)?,
@@ -442,7 +442,10 @@ fn sequence_index_type(element: ValueType, index: Node<'_>) -> ValueType {
     }
 }
 
-pub(super) fn dictionary(ty: &str) -> Option<(&str, &str)> {
+pub(super) fn dictionary(types: &TypeNames<'_>, ty: &str) -> Option<(ValueType, ValueType)> {
+    if let Some(parts) = types.dictionary_parts(ty) {
+        return Some(parts);
+    }
     let mut args = top_level(ty.strip_prefix("dict[")?.strip_suffix(']')?, ',');
-    Some((args.next()?.trim(), args.next()?.trim()))
+    Some((args.next()?.trim().into(), args.next()?.trim().into()))
 }

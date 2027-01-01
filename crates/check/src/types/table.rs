@@ -211,9 +211,7 @@ impl Table {
         let mut fields = text.split('\0');
         let mut out = fields.next().unwrap_or_default().to_owned();
         while let Some(id) = fields.next() {
-            let Some(tail) = fields.next() else {
-                return None;
-            };
+            let tail = fields.next()?;
             let id = TypeId(id.parse().ok()?);
             let entry = self.entries.get(id.0)?;
             let display = entry.display.get_or_init(|| {

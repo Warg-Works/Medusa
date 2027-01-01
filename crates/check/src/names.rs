@@ -811,7 +811,12 @@ impl<'a, 'b> Body<'a, 'b> {
                             ),
                         };
                         let child_context = if let Some(key) = comprehension_key {
-                            context::dictionary_context(key, nodes(node).next(), expected.as_ref())
+                            context::dictionary_context(
+                                self.types,
+                                key,
+                                nodes(node).next(),
+                                expected.as_ref(),
+                            )
                         } else {
                             self.child_context(
                                 node,

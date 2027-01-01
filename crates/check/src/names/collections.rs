@@ -104,8 +104,8 @@ impl<'a> Body<'a, '_> {
         let items = || values.iter().copied().skip(1).step_by(2);
         let context = expected
             .and_then(|expected| {
-                dictionary(&expected.ty)
-                    .map(|(_, value)| (ValueType::from(value), expected.origin.clone()))
+                dictionary(self.types, &expected.ty)
+                    .map(|(_, value)| (value, expected.origin.clone()))
             })
             .or_else(|| {
                 items().find_map(|item| match self.type_state(item) {
@@ -244,12 +244,12 @@ impl<'a> Body<'a, '_> {
                 }
                 stack.extend(nodes(node).zip(items));
             } else if node.kind() == NodeKind::Dict
-                && let Some((key, value)) = dictionary(&ty)
+                && let Some((key, value)) = dictionary(self.types, &ty)
             {
                 for pair in nodes(node) {
                     let mut parts = nodes(pair);
                     if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
-                        stack.extend([(a, key.into()), (b, value.into())]);
+                        stack.extend([(a, key.clone()), (b, value.clone())]);
                     }
                 }
             } else if node.kind() == NodeKind::Name
@@ -282,8 +282,9 @@ impl<'a> Body<'a, '_> {
             NodeKind::Dict => (
                 1,
                 2,
-                expected
-                    .and_then(|expected| dictionary(&expected.ty).map(|(_, value)| value.into())),
+                expected.and_then(|expected| {
+                    dictionary(self.types, &expected.ty).map(|(_, value)| value)
+                }),
             ),
             _ => return false,
         };
@@ -408,14 +409,20 @@ impl<'a> Body<'a, '_> {
             let item = if let Some(key) = key {
                 let contract = expected
                     .as_ref()
-                    .and_then(|expected| dictionary(&expected.ty));
+                    .and_then(|expected| dictionary(body.types, &expected.ty));
                 let origin = expected
                     .as_ref()
                     .and_then(|expected| expected.origin.clone());
-                let key_type =
-                    body.dictionary_item([key], contract.map(|(key, _)| key), origin.clone())?;
-                let value_type =
-                    body.dictionary_item([value], contract.map(|(_, value)| value), origin)?;
+                let key_type = body.dictionary_item(
+                    [key],
+                    contract.as_ref().map(|(key, _)| key.as_ref()),
+                    origin.clone(),
+                )?;
+                let value_type = body.dictionary_item(
+                    [value],
+                    contract.as_ref().map(|(_, value)| value.as_ref()),
+                    origin,
+                )?;
                 format!("tuple[{key_type}, {value_type}]").into()
             } else {
                 let TypeState::Known(ty) = body.type_state(value) else {
@@ -456,10 +463,11 @@ impl<'a> Body<'a, '_> {
             let TypeState::Known(ty) = self.type_state(generator) else {
                 return None;
             };
-            let pair = generated_item(&ty)?
-                .strip_prefix("tuple[")?
-                .strip_suffix(']')?;
-            return Some(format!("dict[{pair}]").into());
+            let mut pair = tuple_items(generated_item(&ty)?)?;
+            return Some(
+                self.types
+                    .dictionary(pair.next()?.into(), pair.next()?.into()),
+            );
         }
         let parts: Vec<_> = pairs
             .filter_map(|pair| {
@@ -467,19 +475,19 @@ impl<'a> Body<'a, '_> {
                 Some((items.next()?, items.next()?))
             })
             .collect();
-        let contract = expected.and_then(|expected| dictionary(&expected.ty));
+        let contract = expected.and_then(|expected| dictionary(self.types, &expected.ty));
         let origin = expected.and_then(|expected| expected.origin.clone());
         let key = self.dictionary_item(
             parts.iter().map(|&(key, _)| key),
-            contract.map(|(key, _)| key),
+            contract.as_ref().map(|(key, _)| key.as_ref()),
             origin.clone(),
         )?;
         let value = self.dictionary_item(
             parts.iter().map(|&(_, value)| value),
-            contract.map(|(_, value)| value),
+            contract.as_ref().map(|(_, value)| value.as_ref()),
             origin,
         )?;
-        Some(format!("dict[{key}, {value}]").into())
+        Some(self.types.dictionary(key, value))
     }
 
     fn dictionary_item(
@@ -720,7 +728,7 @@ fn has_collection_shape(types: &TypeNames<'_>, kind: NodeKind, ty: &str) -> bool
     match kind {
         NodeKind::List | NodeKind::Set => bracket_element(types, kind, ty).is_some(),
         NodeKind::Tuple => tuple_items(ty).is_some(),
-        NodeKind::Dict => dictionary(ty).is_some(),
+        NodeKind::Dict => dictionary(types, ty).is_some(),
         _ => false,
     }
 }

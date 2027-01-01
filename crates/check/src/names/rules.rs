@@ -152,7 +152,7 @@ impl<'a> Body<'a, '_> {
                 continue;
             }
             if self.flexible_signature(&actual).is_some()
-                && super::calls::callable_parts(&expected).is_some()
+                && super::calls::callable_result(self.types, &expected).is_some()
             {
                 return Rule::Later(wrapper.unwrap_or("M10"));
             }

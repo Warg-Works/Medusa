@@ -7,7 +7,7 @@ use super::{
     nodes, tokens, words,
 };
 use crate::states::TypeState;
-use crate::types::ValueType;
+use crate::types::{TypeNames, ValueType};
 use std::{collections::HashMap, ops::Range};
 use syntax::{Element, Node, NodeKind, Token};
 
@@ -180,7 +180,7 @@ impl<'a> Body<'a, '_> {
                     (Route::One(generator.id()), inherited?.clone())
                 } else {
                     let mut parts = nodes(parent);
-                    return dictionary_context(parts.next()?, parts.next(), inherited);
+                    return dictionary_context(self.types, parts.next()?, parts.next(), inherited);
                 }
             }
             Tuple => {
@@ -199,15 +199,13 @@ impl<'a> Body<'a, '_> {
 }
 
 pub(super) fn dictionary_context(
+    types: &TypeNames<'_>,
     key: Node<'_>,
     value: Option<Node<'_>>,
     inherited: Option<&Expected>,
 ) -> Option<(Route, Expected)> {
-    let (key_type, value_type) = dictionary(propagated(inherited)?)?;
-    let types = HashMap::from([
-        (key.id(), key_type.into()),
-        (value?.id(), value_type.into()),
-    ]);
+    let (key_type, value_type) = dictionary(types, propagated(inherited)?)?;
+    let types = HashMap::from([(key.id(), key_type), (value?.id(), value_type)]);
     Some((Route::Items(types), inherited?.clone()))
 }
 

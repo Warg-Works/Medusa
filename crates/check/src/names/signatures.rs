@@ -109,8 +109,8 @@ impl<'a> Signature<'a> {
             });
         let callable_type = if generics.is_empty() {
             result
-                .as_deref()
-                .and_then(|result| callable_type(&entries, result))
+                .as_ref()
+                .and_then(|result| callable_type(types, &entries, result))
         } else {
             None
         };
@@ -159,9 +159,24 @@ fn flexible_inputs(parameters: &[Parameter<'_>]) -> bool {
 }
 
 // Keep the declaration's calling convention when a positional type cannot express it.
-fn callable_type(parameters: &[Parameter<'_>], result: &str) -> Option<ValueType> {
-    let mut text = String::from("fn(");
+fn callable_type(
+    types: &TypeNames<'_>,
+    parameters: &[Parameter<'_>],
+    result: &ValueType,
+) -> Option<ValueType> {
     let flexible = flexible_inputs(parameters);
+    if !flexible
+        && parameters
+            .iter()
+            .all(|parameter| parameter.access.is_none())
+    {
+        let inputs = parameters
+            .iter()
+            .map(|parameter| parameter.ty.clone())
+            .collect::<Option<Vec<_>>>()?;
+        return Some(types.positional_callable(inputs, result.clone()));
+    }
+    let mut text = String::from("fn(");
     let mut named = false;
     for (index, parameter) in parameters.iter().enumerate() {
         if index != 0 {
@@ -344,8 +359,8 @@ impl<'a> Body<'a, '_> {
                         }
                     }
                     Shape::Dict(_, TypeState::Open(value)) => {
-                        if let Some((_, ty)) = super::indexing::dictionary(&ty) {
-                            work.push((*value, ty.into()));
+                        if let Some((_, ty)) = super::indexing::dictionary(self.types, &ty) {
+                            work.push((*value, ty));
                         }
                     }
                     _ => {}

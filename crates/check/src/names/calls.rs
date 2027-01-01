@@ -9,7 +9,10 @@ use super::{
     words,
 };
 use crate::states::TypeState;
-use crate::{has_syntax_error, types::ValueType};
+use crate::{
+    has_syntax_error,
+    types::{TypeNames, ValueType},
+};
 use report::{Diagnostic, Span};
 use std::{collections::HashMap, ops::Range};
 use syntax::{Node, NodeKind, Token};
@@ -456,8 +459,17 @@ impl<'a, 'b> Body<'a, 'b> {
         receiver: &str,
         origin: Option<Token<'a>>,
     ) -> Option<Vec<Matched<'a, 'b>>> {
-        let (inputs, _) = callable_parts(receiver)?;
-        let inputs: Vec<_> = top_level(inputs, ',').map(input_type).collect();
+        let inputs: Vec<_> = self
+            .types
+            .callable_inputs(receiver)
+            .or_else(|| {
+                // Flexible declarations still retain their calling convention in text.
+                let (inputs, _) = callable_parts(receiver)?;
+                Some(top_level(inputs, ',').map(|ty| ty.trim().into()).collect())
+            })?
+            .into_iter()
+            .map(positional_input)
+            .collect();
         if inputs.iter().any(|input| input.starts_with('*')) {
             return None;
         }
@@ -480,7 +492,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 matches.push(Matched {
                     site: node,
                     value: node,
-                    input: Input::Positional(input.into(), origin),
+                    input: Input::Positional(input, origin),
                 });
             } else {
                 self.argument_error(
@@ -522,15 +534,20 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 }
 
-fn input_type(input: &str) -> &str {
-    let input = input.trim();
+fn positional_input(input: ValueType) -> ValueType {
     if let Some((access, rest)) = input.split_once(' ')
         && matches!(access, "copy" | "read" | "write" | "owned")
         && !rest.starts_with("fn(")
     {
-        return rest;
+        return rest.into();
     }
     input
+}
+
+pub(super) fn callable_result(types: &TypeNames<'_>, ty: &str) -> Option<ValueType> {
+    types
+        .callable_result(ty)
+        .or_else(|| callable_parts(ty).map(|(_, result)| result.into()))
 }
 
 /// Separate the inputs and result without cutting through a nested type.

@@ -356,13 +356,68 @@ impl<'a> TypeNames<'a> {
 
     /// Reuse the element entry instead of spelling out a growing list chain.
     pub(super) fn list(&self, element: ValueType) -> ValueType {
+        self.apply("list", [element])
+    }
+
+    pub(super) fn dictionary(&self, key: ValueType, value: ValueType) -> ValueType {
+        self.apply("dict", [key, value])
+    }
+
+    fn apply(&self, head: &str, parts: impl IntoIterator<Item = ValueType>) -> ValueType {
         let mut table = self.table.borrow_mut();
-        let list = table
-            .id("list")
-            .unwrap_or_else(|| table.intern_spelling("list".into()));
-        let element = table.intern_spelling(element);
-        let id = table.intern(Form::Apply(list, [element].into()));
+        let head = table
+            .id(head)
+            .unwrap_or_else(|| table.intern_spelling(head.into()));
+        let parts = parts
+            .into_iter()
+            .map(|part| table.intern_spelling(part))
+            .collect();
+        let id = table.intern(Form::Apply(head, parts));
         table.text(id).clone()
+    }
+
+    pub(super) fn dictionary_parts(&self, ty: &str) -> Option<(ValueType, ValueType)> {
+        let table = self.table.borrow();
+        let &[key, value] = table.applied_parts(ty, "dict")? else {
+            return None;
+        };
+        Some((table.text(key).clone(), table.text(value).clone()))
+    }
+
+    pub(super) fn positional_callable(
+        &self,
+        inputs: Vec<ValueType>,
+        result: ValueType,
+    ) -> ValueType {
+        let mut table = self.table.borrow_mut();
+        let inputs = inputs
+            .into_iter()
+            .map(|ty| table.intern_spelling(ty))
+            .collect();
+        let result = table.intern_spelling(result);
+        let id = table.intern(Form::Callable("fn".into(), inputs, result));
+        table.text(id).clone()
+    }
+
+    pub(super) fn callable_inputs(&self, ty: &str) -> Option<Vec<ValueType>> {
+        let table = self.table.borrow();
+        let Form::Callable(_, inputs, _) = table.form(table.id(ty)?) else {
+            return None;
+        };
+        Some(
+            inputs
+                .iter()
+                .map(|&input| table.text(input).clone())
+                .collect(),
+        )
+    }
+
+    pub(super) fn callable_result(&self, ty: &str) -> Option<ValueType> {
+        let table = self.table.borrow();
+        let Form::Callable(_, _, result) = table.form(table.id(ty)?) else {
+            return None;
+        };
+        Some(table.text(*result).clone())
     }
 
     pub(super) fn list_element(&self, ty: &str) -> Option<ValueType> {

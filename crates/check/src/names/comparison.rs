@@ -346,7 +346,7 @@ impl<'a> Body<'a, '_> {
 
 fn membership_item(types: &TypeNames<'_>, ty: &str) -> Option<ValueType> {
     sequence_element(types, ty)
-        .or_else(|| dictionary(ty).map(|(key, _)| key.into()))
+        .or_else(|| dictionary(types, ty).map(|(key, _)| key))
         .or_else(|| {
             ty.strip_prefix("set[")?
                 .strip_suffix(']')
