@@ -354,6 +354,18 @@ impl<'a> TypeNames<'a> {
         self.table.borrow().tuple_parts(ty).is_some()
     }
 
+    /// Read one interned tuple item without copying or expanding the other items.
+    pub(super) fn tuple_item(&self, ty: &str, offset: usize, from_end: bool) -> Option<ValueType> {
+        let table = self.table.borrow();
+        let parts = table.tuple_parts(ty)?;
+        let position = if from_end {
+            parts.len().checked_sub(offset)?
+        } else {
+            offset
+        };
+        Some(table.text(*parts.get(position)?).clone())
+    }
+
     pub(super) fn applied_generic_alias(&self, ty: &str) -> bool {
         let table = self.table.borrow();
         table.id(ty).is_some_and(|id| table.has_generic_alias(id))

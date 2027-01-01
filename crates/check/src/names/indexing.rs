@@ -99,7 +99,7 @@ impl<'a> Body<'a, '_> {
     ) -> Option<ValueType> {
         if let Rule::Later(module) = self.operator_rule("[]", receiver, Some(""), |base, _| {
             indexed_sequence_element(base).is_some()
-                || tuple_items(base).is_some()
+                || self.is_tuple(base)
                 || dictionary(base).is_some()
         }) {
             self.leave_to(chain, module);
@@ -112,7 +112,7 @@ impl<'a> Body<'a, '_> {
         match self.index_result(receiver, brackets) {
             Ok(ty) => {
                 if guard
-                    && tuple_items(receiver).is_none()
+                    && !self.is_tuple(receiver)
                     && let Some(ty) = &ty
                 {
                     self.guard_operation(brackets.range(), ty.clone());
@@ -135,9 +135,9 @@ impl<'a> Body<'a, '_> {
             return Ok(None);
         }
         let dict = dictionary(receiver);
-        let tuple = tuple_items(receiver);
+        let tuple = self.is_tuple(receiver);
         let sequence = indexed_sequence_element(receiver);
-        if dict.is_none() && tuple.is_none() && sequence.is_none() {
+        if dict.is_none() && !tuple && sequence.is_none() {
             return if self.not_iterable(receiver)
                 || generated_item(receiver).is_some()
                 || receiver == "str"
@@ -177,7 +177,7 @@ impl<'a> Body<'a, '_> {
             }
             return Ok(Some(element.into()));
         }
-        if let Some(mut items) = tuple {
+        if tuple {
             if index.kind() == NodeKind::Range {
                 return Err(IndexError::at(
                     index,
@@ -191,15 +191,21 @@ impl<'a> Body<'a, '_> {
                 return Err(IndexError::at(index, "A tuple needs a known integer index"));
             };
             let element = usize::try_from(value.magnitude).ok().and_then(|offset| {
-                if value.negative {
-                    let len = items.count();
-                    tuple_items(receiver)?.nth(len.checked_sub(offset)?)
-                } else {
-                    items.nth(offset)
-                }
+                self.types
+                    .tuple_item(receiver, offset, value.negative)
+                    .or_else(|| {
+                        // Inferred tuples may still be stored by spelling.
+                        let mut items = tuple_items(receiver)?;
+                        let position = if value.negative {
+                            tuple_items(receiver)?.count().checked_sub(offset)?
+                        } else {
+                            offset
+                        };
+                        items.nth(position).map(ValueType::from)
+                    })
             });
             return element
-                .map(|ty| Some(ty.into()))
+                .map(Some)
                 .ok_or_else(|| IndexError::at(index, format!("Index is outside {receiver}")));
         }
         let element = sequence.expect("sequence, tuple or dictionary");
@@ -274,6 +280,10 @@ impl<'a> Body<'a, '_> {
             && (self.records.has_method(ty, "iter") || self.records.has_method(ty, "next"))
     }
 
+    fn is_tuple(&self, ty: &str) -> bool {
+        self.types.is_interned_tuple(ty) || tuple_items(ty).is_some()
+    }
+
     fn not_iterable(&self, ty: &str) -> bool {
         numeric(ty)
             || matches!(ty, "bool" | "char" | "unit")
@@ -281,7 +291,7 @@ impl<'a> Body<'a, '_> {
             || self.records.has_type(ty)
             || self.types.is_nominal(ty)
             || ty.starts_with("result[")
-            || tuple_items(ty).is_some()
+            || self.is_tuple(ty)
     }
 
     pub(super) fn index_error(&mut self, place: Range<u32>, message: String) {
