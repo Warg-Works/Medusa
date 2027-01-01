@@ -307,10 +307,10 @@ impl<'a> Body<'a, '_> {
         b: &Binding<'a>,
         edge: &str,
     ) {
-        let message = if node.kind() == NodeKind::If {
-            format!("{name} has different types after this if")
-        } else {
-            format!("{name} has different types on the loop's {edge}")
+        let message = match node.kind() {
+            NodeKind::If => format!("{name} has different types after this if"),
+            NodeKind::Match => format!("{name} has different types after this match"),
+            _ => format!("{name} has different types on the loop's {edge}"),
         };
         let mut error = Diagnostic::error("M2031", message)
             .at(Span::new(self.source, join_place(node)))

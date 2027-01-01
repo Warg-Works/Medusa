@@ -55,6 +55,7 @@ impl<'a> Body<'a, '_> {
         inherited: Option<&Expected>,
         result_type: Option<&ValueType>,
         expression_body: Option<Node<'a>>,
+        match_suite: bool,
     ) -> Option<(Route, Expected)> {
         use NodeKind::*;
         Some(match parent.kind() {
@@ -114,6 +115,14 @@ impl<'a> Body<'a, '_> {
                 Route::Except(nodes(parent).nth(1)?.id()),
                 Expected::literal(propagated(inherited)?.clone()),
             ),
+            Match => (
+                Route::One(nodes(parent).find(|child| child.kind() == Suite)?.id()),
+                Expected::literal(propagated(inherited)?.clone()),
+            ),
+            Suite if match_suite => (Route::All, inherited?.clone()),
+            Arm if tokens(parent).any(|token| token.text() == "=>") => {
+                (Route::One(nodes(parent).last()?.id()), inherited?.clone())
+            }
             List => (
                 Route::All,
                 Expected::literal(list_element(propagated(inherited)?)?.into()),

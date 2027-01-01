@@ -1,9 +1,9 @@
 //! Check Boolean conditions and agree on the result type of both conditional arms.
 
-use super::{Body, context::Expected, nodes};
+use super::{Body, child, context::Expected, nodes, tokens};
 use crate::{scalar::Known, types::ValueType};
 use report::{Diagnostic, Span};
-use syntax::{Element, Node};
+use syntax::{Element, Node, NodeKind};
 
 pub(super) fn guard(node: Node<'_>) -> Option<Node<'_>> {
     let mut parts = node
@@ -17,6 +17,54 @@ pub(super) fn guard(node: Node<'_>) -> Option<Node<'_>> {
 }
 
 impl Body<'_, '_> {
+    pub(super) fn match_value_type(
+        &mut self,
+        node: Node<'_>,
+        expected: Option<&Expected>,
+    ) -> Option<ValueType> {
+        let suite = child(node, NodeKind::Suite)?;
+        let values = || {
+            nodes(suite)
+                .filter(|arm| tokens(*arm).any(|token| token.text() == "=>"))
+                .filter_map(|arm| nodes(arm).last())
+        };
+        let context = values()
+            .filter(|&value| self.literals.untyped(value).is_none())
+            .find_map(|value| self.expression_type(value));
+        let expected = expected
+            .map(|expected| expected.ty.as_ref())
+            .or(context.as_deref());
+        let mut first: Option<(Node<'_>, ValueType)> = None;
+        for value in values() {
+            if self.never(value) {
+                continue;
+            }
+            if self.failed.contains(&value.id()) || !self.literal_context(value, expected) {
+                return None;
+            }
+            let ty = self.type_for_contract(value, expected.unwrap_or(""))?;
+            if let Some((earlier, earlier_ty)) = &first {
+                if ty != *earlier_ty {
+                    self.checked.diagnostics.push(
+                        Diagnostic::error(
+                            "M2033",
+                            format!("Match expression has arms of type {earlier_ty} and {ty}"),
+                        )
+                        .at(Span::new(self.source, value.range()))
+                        .with_related(
+                            format!("First arm has type {earlier_ty}"),
+                            Span::new(self.source, earlier.range()),
+                        ),
+                    );
+                    return None;
+                }
+            } else {
+                first = Some((value, ty));
+            }
+        }
+        first.map(|(_, ty)| ty)
+    }
+
     pub(super) fn require_bool(&mut self, condition: Node<'_>) -> bool {
         if self.failed.contains(&condition.id()) {
             return false;

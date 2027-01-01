@@ -310,6 +310,7 @@ struct Frame<'a, 'b, I> {
     saw_arguments: bool,
     outer_graph: Option<(Graph, BlockId, usize)>,
     function: Option<Node<'a>>,
+    match_subject: Option<Node<'a>>,
     path: values::Path<'a>,
 }
 
@@ -476,9 +477,18 @@ impl<'a, 'b> Body<'a, 'b> {
                             self.scopes.push(HashMap::new());
                             self.enter_scope(node);
                         }
-                        if kind == If || joins::is_loop(kind) {
+                        if matches!(kind, If | Match) || joins::is_loop(kind) {
                             self.begin_join(node, entry);
                         }
+                        let parent = levels.last();
+                        let match_suite =
+                            kind == Suite && parent.is_some_and(|frame| frame.node.kind() == Match);
+                        let match_subject = match kind {
+                            Match => nodes(node).next(),
+                            Suite if match_suite => parent.and_then(|frame| frame.match_subject),
+                            Arm => parent.and_then(|frame| frame.match_subject),
+                            _ => None,
+                        };
                         let (mut skip, bind_after) = if in_body {
                             local_binding(node)
                         } else {
@@ -496,7 +506,10 @@ impl<'a, 'b> Body<'a, 'b> {
                             if let Some(target) = parts.next() {
                                 skip = Some(target.id());
                                 if kind == Arm {
-                                    self.bind_pattern(target, None);
+                                    let ty = (target.kind() == Name)
+                                        .then(|| self.expression_type(match_subject?))
+                                        .flatten();
+                                    self.bind_pattern(target, ty);
                                 } else if let Some(iterable) = parts.next() {
                                     pattern = Some(PendingPattern {
                                         target,
@@ -531,6 +544,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             expected.as_ref(),
                             result_type.as_ref(),
                             expression_body,
+                            match_suite,
                         );
                         let errors_before = self.checked.diagnostics.len();
                         let call = levels
@@ -542,6 +556,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             Closure => None,
                             _ => levels.last().and_then(|frame| frame.function),
                         };
+                        let guard_miss = parent.and_then(|frame| frame.path.next_arm_block());
                         levels.push(Frame {
                             node,
                             children: evaluation_children(node),
@@ -558,7 +573,8 @@ impl<'a, 'b> Body<'a, 'b> {
                             saw_arguments: false,
                             outer_graph,
                             function,
-                            path: values::Path::new(node, entry, self),
+                            match_subject,
+                            path: values::Path::new(node, entry, self, match_suite, guard_miss),
                         });
                     }
                 }
@@ -607,7 +623,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     let kind = frame.node.kind();
                     frame.path.finish(self, frame.node);
                     let mut end = frame.path.end;
-                    if joins::is_loop(kind) || kind == If {
+                    if joins::is_loop(kind) || matches!(kind, If | Match) {
                         if kind == If {
                             self.join_implicit_edge(end);
                         }
@@ -980,6 +996,7 @@ impl<'a, 'b> Body<'a, 'b> {
             }
             NodeKind::Comparison => Some("bool".into()),
             NodeKind::Conditional => self.conditional_type(node, expected),
+            NodeKind::Match => self.match_value_type(node, expected),
             NodeKind::If | NodeKind::ElseIf | NodeKind::While => {
                 if let Some(condition) = nodes(node).next() {
                     self.require_bool(condition);

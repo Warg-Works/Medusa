@@ -18,10 +18,18 @@ pub(super) struct Path<'a> {
     merge: Option<BlockId>,
     logical_stop: Option<bool>,
     comparison: Option<Comparison<'a>>,
+    remaining_arms: Option<usize>,
+    guard_miss: Option<BlockId>,
 }
 
 impl<'a> Path<'a> {
-    pub(super) fn new(node: Node<'a>, entry: BlockId, body: &mut Body<'a, '_>) -> Self {
+    pub(super) fn new(
+        node: Node<'a>,
+        entry: BlockId,
+        body: &mut Body<'a, '_>,
+        match_suite: bool,
+        guard_miss: Option<BlockId>,
+    ) -> Self {
         let logical_stop = logical(node);
         let comparison = (node.kind() == NodeKind::Comparison).then(|| Comparison::new(node));
         let merge = (logical_stop.is_some()
@@ -40,7 +48,17 @@ impl<'a> Path<'a> {
             merge,
             logical_stop,
             comparison,
+            remaining_arms: match_suite.then(|| {
+                nodes(node)
+                    .filter(|arm| arm.kind() == NodeKind::Arm)
+                    .count()
+            }),
+            guard_miss,
         }
+    }
+
+    pub(super) fn next_arm_block(&self) -> Option<BlockId> {
+        self.remaining_arms.and(self.end)
     }
 
     pub(super) fn enter(
@@ -52,6 +70,32 @@ impl<'a> Path<'a> {
         use NodeKind::*;
         let truth = |node| body.known_value(node).and_then(Known::boolean);
         let from = match (parent.kind(), child.kind(), self.previous.replace(child)) {
+            (Suite, Arm, _) if self.remaining_arms.is_some() => {
+                let left = self.remaining_arms.as_mut().expect("match suite");
+                *left -= 1;
+                // M6 checks exhaustiveness. There is no implicit exit past the last arm.
+                let (yes, no) = body
+                    .graph
+                    .branch(self.end.take(), (*left == 0).then_some(true));
+                self.end = no;
+                yes
+            }
+            (Arm, _, Some(previous))
+                if super::conditions::guard(parent)
+                    .is_some_and(|guard| guard.id() == previous.id()) =>
+            {
+                let truth = truth(previous);
+                let (yes, no) = body.graph.branch(self.end, truth);
+                if let Some(no) = no {
+                    if let Some(next) = self.guard_miss {
+                        body.graph.jump(no, next);
+                    } else {
+                        body.graph.stop(no, previous);
+                    }
+                }
+                self.end = yes;
+                yes
+            }
             (If | ElseIf, Suite, previous) => {
                 let truth = previous.and_then(truth);
                 let (yes, no) = body.graph.branch(self.end, truth);
@@ -131,6 +175,7 @@ impl<'a> Path<'a> {
         let end = if self.attached { end } else { None };
         match (parent.kind(), child.kind()) {
             (If | ElseIf | Else | Loop | For | While, Suite) => body.finish_arm(child, end),
+            (Suite, Arm) if self.remaining_arms.is_some() => body.finish_arm(child, end),
             (Conditional, _)
                 if nodes(parent)
                     .nth(1)
