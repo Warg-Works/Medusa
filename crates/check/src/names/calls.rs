@@ -349,11 +349,39 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         let parameters: Vec<_> = parameters.iter().copied().map(Formal::Builtin).collect();
         let matches = self.bind_arguments(name.text(), name.range(), arguments, &parameters);
+        if self.has_failure(arguments) {
+            let unmatched = nodes(arguments).filter(|argument| {
+                !matches
+                    .iter()
+                    .any(|matched| matched.site.id() == argument.id())
+            });
+            for value in unmatched.filter_map(super::argument_value) {
+                self.report_rejected_generator(value);
+            }
+        }
         self.check_matched(matches, arguments, true);
         if self.has_failure(arguments) {
             self.report_list_operands(nodes(arguments).filter_map(super::argument_value));
         }
         !self.has_failure(arguments)
+    }
+
+    fn report_rejected_generator(&mut self, mut value: Node<'a>) {
+        while value.kind() == NodeKind::Paren {
+            let Some(inner) = nodes(value).next() else {
+                return;
+            };
+            value = inner;
+        }
+        if value.kind() != NodeKind::Generator {
+            return;
+        }
+        // A malformed call does not need the rejected generator's inputs to settle.
+        let mut parts = vec![value];
+        while let Some(part) = parts.pop() {
+            self.report_list_operands([part]);
+            parts.extend(nodes(part));
+        }
     }
 
     fn check_matched(

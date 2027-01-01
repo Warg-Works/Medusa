@@ -334,41 +334,6 @@ impl<'a> Body<'a, '_> {
         }
     }
 
-    pub(super) fn open_generator_list(
-        &mut self,
-        literal: Node<'a>,
-        expected: Option<&Expected>,
-        values: &[Node<'a>],
-    ) -> bool {
-        if literal.kind() != NodeKind::List
-            || expected.is_some_and(|expected| self.types.list_element(&expected.ty).is_none())
-            || !matches!(values, [only] if only.kind() == NodeKind::Generator)
-        {
-            return false;
-        }
-        let generator = values[0];
-        let TypeState::Open(output) = self.type_state(generator) else {
-            return false;
-        };
-        let Some(Shape::Generator(TypeState::Open(item))) = self.inference.shape(output) else {
-            return false;
-        };
-        let item = *item;
-        if !self.inference.is_open_list(item) && self.inference.shape(item).is_none() {
-            return false;
-        }
-        let list = self.inference.list_literal(literal);
-        if !self.inference.nest(list, Some(item), generator) {
-            self.inference.depend(
-                list,
-                item,
-                nodes(generator).next().expect("generator value"),
-            );
-        }
-        self.remember_pending(literal, list);
-        true
-    }
-
     /// Pass an enclosing option, refinement or union's item contracts to a literal.
     pub(super) fn collection_context(
         &self,

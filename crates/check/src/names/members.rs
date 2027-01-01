@@ -624,9 +624,7 @@ impl<'a> Postfix<'a> {
         }
         if link.prelude
             && link.part.kind() == NodeKind::Arguments
-            && values
-                .iter()
-                .any(|&value| body.open_list_shape(value).is_some())
+            && !body.open_inputs(values.iter().copied()).is_empty()
             && body.needs_open_prelude_check(self.chain)
             && !body.prelude_arguments(self.chain)
         {

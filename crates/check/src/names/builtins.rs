@@ -201,6 +201,9 @@ impl<'a> Body<'a, '_> {
                 positional.next()
             };
             if parameter.is_none()
+                || (argument.kind() == NodeKind::Argument
+                    && parameter
+                        .is_some_and(|parameter| parameter.passing == Passing::PositionalOnly))
                 || parameter.is_some_and(|parameter| {
                     super::argument_value(argument)
                         .and_then(|value| self.open_list_shape(value))

@@ -2022,10 +2022,15 @@ impl<'a, 'b> Body<'a, 'b> {
         {
             self.hold_peer_literals(values.iter().copied(), module);
         }
-        if self.list_shape_conflict(node, expected, &values) {
-            return None;
+        // A bracketed comprehension checks the generated items, not the generator as a peer.
+        let comprehension = matches!(node.kind(), NodeKind::List | NodeKind::Set | NodeKind::Dict)
+            && matches!(values.as_slice(), [generator] if generator.kind() == NodeKind::Generator);
+        if !comprehension {
+            if self.list_shape_conflict(node, expected, &values) {
+                return None;
+            }
+            self.constrain_value_items(node, expected, &values);
         }
-        self.constrain_value_items(node, expected, &values);
         let peers = match node.kind() {
             NodeKind::Conditional if values.len() == 3 => {
                 if matches!(
@@ -2042,9 +2047,6 @@ impl<'a, 'b> Body<'a, 'b> {
         };
         if let Some(list) = self.join_open_lists(&peers) {
             self.remember_pending(node, list);
-            return None;
-        }
-        if self.open_generator_list(node, expected, &values) {
             return None;
         }
         if self.open_list_literal(node, expected, &values) {
