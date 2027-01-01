@@ -88,6 +88,14 @@ example = "Unknown name total"
 meaning = "A later declaration conflicts with an earlier declaration of the same name."
 example = "Duplicate declaration of f"
 
+[M2004]
+meaning = "A transparent alias cannot be expanded."
+example = "Alias A expands to itself"
+
+[M2013]
+meaning = "An explicit type conversion is invalid."
+example = "Cannot convert UserID directly to DeviceID"
+
 [M6001]
 meaning = "The native library and compiler disagree on a required version."
 example = "The native library has LLVM 22.1, but Medusa needs LLVM 23.1."

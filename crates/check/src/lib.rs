@@ -2,13 +2,34 @@
 
 use report::{Diagnostic, Severity, Source, Span};
 use std::sync::Arc;
+use std::{collections::BTreeMap, ops::Range};
 use syntax::{Element, Node, NodeKind, Parsed, Token, TokenKind};
 
 mod names;
+mod types;
+
+/// Types of source occurrences, separate from intermediate expression types.
+#[derive(Default)]
+struct Occurrences(BTreeMap<u32, (u32, types::ValueType)>);
+
+impl Occurrences {
+    fn record(&mut self, range: Range<u32>, ty: types::ValueType) {
+        self.0.insert(range.start, (range.end, ty));
+    }
+}
 
 /// The semantic results of checking one parsed source file.
 pub struct Checked {
     pub diagnostics: Vec<Diagnostic>,
+    occurrences: Occurrences,
+}
+
+impl Checked {
+    /// Return the canonical type of the name or literal covering this byte.
+    pub fn type_at(&self, offset: u32) -> Option<&str> {
+        let (_, (end, ty)) = self.occurrences.0.range(..=offset).next_back()?;
+        (offset < *end).then_some(ty.as_ref())
+    }
 }
 
 /// Check the tree using the original source. Parsing diagnostics stay in `parsed`.
@@ -44,8 +65,12 @@ pub fn check(source: &Arc<Source>, parsed: &Parsed) -> Checked {
             }
         }
     }
-    names::check(source, root, &mut diagnostics, &syntax_errors);
-    Checked { diagnostics }
+    let mut checked = Checked {
+        diagnostics,
+        occurrences: Occurrences::default(),
+    };
+    names::check(source, root, &mut checked, &syntax_errors);
+    checked
 }
 
 fn has_syntax_error(node: Node<'_>, syntax_errors: &[u32]) -> bool {

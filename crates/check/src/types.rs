@@ -1,0 +1,318 @@
+//! Expand transparent aliases and preserve the identity of distinct scalar types.
+
+use crate::has_syntax_error;
+use crate::names::{declaration_name, nodes, words};
+use report::{Diagnostic, Source, Span};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use syntax::{Element, Node, NodeKind, Token, TokenKind};
+
+pub(super) type ValueType = Arc<str>;
+
+/// Canonical spellings of resolved aliases and names of types that do not expand.
+pub(super) struct TypeNames<'a> {
+    aliases: HashMap<&'a str, Option<ValueType>>,
+    distinct: HashSet<&'a str>,
+}
+
+/// A transparent declaration and the local aliases referenced in its right side.
+struct Alias<'a> {
+    name: Token<'a>,
+    rhs: Node<'a>,
+    dependencies: Vec<(usize, Node<'a>)>,
+}
+
+/// The state of an alias in the iterative dependency walk.
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum State {
+    Unseen,
+    Active(usize),
+    Done,
+}
+
+impl<'a> TypeNames<'a> {
+    pub(super) fn collect(
+        declarations: &[Node<'a>],
+        source: &Arc<Source>,
+        diagnostics: &mut Vec<Diagnostic>,
+        syntax_errors: &[u32],
+    ) -> Self {
+        let mut types = Self {
+            aliases: HashMap::new(),
+            distinct: HashSet::new(),
+        };
+        let mut aliases = Vec::new();
+        let mut indices = HashMap::new();
+        let mut names_seen = HashSet::new();
+        for &node in declarations {
+            let Some(name) = declaration_name(node) else {
+                continue;
+            };
+            if !names_seen.insert(name.text()) {
+                continue;
+            }
+            match node.kind() {
+                NodeKind::Alias => {
+                    // Generic parameters have their own identities; do not expand an open alias.
+                    let Some(rhs) = nodes(node)
+                        .filter(|n| n.kind() != NodeKind::Attribute)
+                        .next()
+                        .filter(|&rhs| {
+                            rhs.kind() != NodeKind::Generics
+                                && !has_syntax_error(rhs, syntax_errors)
+                        })
+                    else {
+                        continue;
+                    };
+                    indices.insert(name.text(), aliases.len());
+                    types.aliases.insert(name.text(), None);
+                    aliases.push(Alias {
+                        name,
+                        rhs,
+                        dependencies: Vec::new(),
+                    });
+                }
+                NodeKind::Type => {
+                    types.distinct.insert(name.text());
+                }
+                _ => {}
+            }
+        }
+        for alias in &mut aliases {
+            alias.dependencies = type_parts(alias.rhs)
+                .filter_map(|part| match part {
+                    TypePart::Name(node) => indices.get(node.text()).map(|&id| (id, node)),
+                    TypePart::Token(_) => None,
+                })
+                .collect();
+        }
+        types.expand(&aliases, source, diagnostics);
+        types
+    }
+
+    fn expand(
+        &mut self,
+        aliases: &[Alias<'a>],
+        source: &Arc<Source>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let mut states = vec![State::Unseen; aliases.len()];
+        let mut cycle = vec![false; aliases.len()];
+        // Share expanded aliases. Bound the total materialized spelling so a chain such
+        // as A = tuple[B, B] cannot multiply allocations at every step.
+        let mut budget = syntax::MAX_BYTES;
+        for start in 0..aliases.len() {
+            if states[start] != State::Unseen {
+                continue;
+            }
+            states[start] = State::Active(0);
+            let mut stack = vec![(start, 0)];
+            while let Some((id, edge)) = stack.last_mut() {
+                let alias = &aliases[*id];
+                match alias.dependencies.get(*edge) {
+                    Some(&(dependency, use_site)) => {
+                        *edge += 1;
+                        match states[dependency] {
+                            State::Unseen => {
+                                states[dependency] = State::Active(stack.len());
+                                stack.push((dependency, 0));
+                            }
+                            State::Active(first) => {
+                                // One report per alias keeps overlapping cycles linear.
+                                if stack[first..].iter().all(|&(id, _)| !cycle[id]) {
+                                    let mut path = String::new();
+                                    let mut diagnostic = Diagnostic::error(
+                                        "M2004",
+                                        format!(
+                                            "Alias {} expands to itself",
+                                            aliases[dependency].name.text()
+                                        ),
+                                    )
+                                    .at(Span::new(source, use_site.range()));
+                                    for &(id, _) in &stack[first..] {
+                                        cycle[id] = true;
+                                        let name = aliases[id].name;
+                                        diagnostic = diagnostic.with_related(
+                                            format!("Alias {}", name.text()),
+                                            Span::new(source, name.range()),
+                                        );
+                                        path.push_str(name.text());
+                                        path.push_str(" -> ");
+                                    }
+                                    path.push_str(aliases[dependency].name.text());
+                                    diagnostics.push(
+                                        diagnostic.with_cause(format!("The expansion is {path}.")),
+                                    );
+                                }
+                            }
+                            State::Done => {}
+                        }
+                    }
+                    None => {
+                        if !cycle[*id] {
+                            let ty = self.render(alias.rhs, &mut budget);
+                            match ty {
+                                Ok(ty) => {
+                                    self.aliases.insert(alias.name.text(), ty);
+                                }
+                                Err(()) => diagnostics.push(
+                                    Diagnostic::error(
+                                        "M2004",
+                                        format!(
+                                            "Expanded alias {} is too large",
+                                            alias.name.text()
+                                        ),
+                                    )
+                                    .at(Span::new(source, alias.name.range())),
+                                ),
+                            }
+                        }
+                        states[*id] = State::Done;
+                        stack.pop();
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn annotation(&self, node: Node<'_>) -> Option<ValueType> {
+        let mut budget = syntax::MAX_BYTES;
+        self.render(node, &mut budget).ok().flatten()
+    }
+
+    fn render(&self, mut node: Node<'_>, budget: &mut usize) -> Result<Option<ValueType>, ()> {
+        while node.kind() == NodeKind::Paren {
+            let Some(inner) = nodes(node).next() else {
+                return Ok(None);
+            };
+            node = inner;
+        }
+        if node.kind() == NodeKind::Name {
+            return Ok(self.spelling(node.text()));
+        }
+        let mut output = String::new();
+        let mut previous = "";
+        for part in type_parts(node) {
+            let canon;
+            let text = match part {
+                TypePart::Name(node) => {
+                    let Some(ty) = self.spelling(node.text()) else {
+                        return Ok(None);
+                    };
+                    canon = ty;
+                    canon.as_ref()
+                }
+                TypePart::Token(token) => token.text(),
+            };
+            let space = !output.is_empty()
+                && (matches!(text, "->" | "|" | "+" | "=")
+                    || matches!(previous, "," | ":" | "->" | "|" | "+" | "=")
+                    || (previous.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                        && text.starts_with(|c: char| c.is_alphanumeric() || c == '_')));
+            let added = text.len() + usize::from(space);
+            *budget = budget.checked_sub(added).ok_or(())?;
+            if space {
+                output.push(' ');
+            }
+            output.push_str(text);
+            previous = match part {
+                TypePart::Token(token) => token.text(),
+                TypePart::Name(node) => node.text(),
+            };
+        }
+        Ok((!output.is_empty()).then(|| output.into()))
+    }
+
+    fn spelling(&self, name: &str) -> Option<ValueType> {
+        self.aliases
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| Some(scalar_name(name).into()))
+    }
+
+    pub(super) fn cast_target(&self, name: &str) -> Option<ValueType> {
+        if let Some(alias) = self.aliases.get(name) {
+            alias.clone()
+        } else if self.distinct.contains(name) || scalar_type(name) {
+            Some(scalar_name(name).into())
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn crosses_distinct_types(&self, from: &str, to: &str) -> bool {
+        from != to && self.distinct.contains(from) && self.distinct.contains(to)
+    }
+}
+
+/// A simple type name to expand, or a token that remains as written.
+#[derive(Clone, Copy)]
+enum TypePart<'a> {
+    Name(Node<'a>),
+    Token(Token<'a>),
+}
+
+fn type_parts(node: Node<'_>) -> impl Iterator<Item = TypePart<'_>> {
+    let mut root = Some(node);
+    let mut levels = Vec::new();
+    std::iter::from_fn(move || {
+        loop {
+            if let Some(node) = root.take() {
+                if node.kind() == NodeKind::Name {
+                    return Some(TypePart::Name(node));
+                }
+                levels.push(node.children().peekable());
+            }
+            let children = levels.last_mut()?;
+            match children.next() {
+                Some(Element::Node(node))
+                    if node.kind() == NodeKind::Name
+                        && matches!(children.peek(), Some(Element::Node(member)) if member.kind() == NodeKind::Member) =>
+                {
+                    if let Some(word) = words(node).next() {
+                        return Some(TypePart::Token(word));
+                    }
+                }
+                Some(Element::Node(node)) => root = Some(node),
+                Some(Element::Token(token)) if token.kind() != TokenKind::Newline => {
+                    return Some(TypePart::Token(token));
+                }
+                Some(Element::Token(_)) => {}
+                None => {
+                    levels.pop();
+                }
+            }
+        }
+    })
+}
+
+pub(super) fn scalar_name(name: &str) -> &str {
+    match name {
+        "int" | "isize" => "i64",
+        "usize" => "u64",
+        "float" => "f64",
+        _ => name,
+    }
+}
+
+fn scalar_type(name: &str) -> bool {
+    matches!(
+        scalar_name(name),
+        "i8" | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "f8e4m3fn"
+            | "f8e5m2"
+            | "f16"
+            | "bf16"
+            | "f32"
+            | "f64"
+            | "char"
+    )
+}

@@ -258,6 +258,11 @@ impl Tree {
 }
 
 impl<'a> Node<'a> {
+    /// A node's identity within this tree, including when it shares another node's byte range.
+    pub fn id(self) -> usize {
+        self.index
+    }
+
     pub fn kind(self) -> NodeKind {
         self.tree.nodes[self.index].kind
     }
