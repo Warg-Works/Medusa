@@ -71,7 +71,7 @@ that explains it. All errors of a file are reported together.
 | `M2031` | Branches or loop paths leave a variable with different types | Keep one type, or use two variables |
 | `M2034` | The number or shape of assignment values does not match the targets | Supply one value per target, or unpack a value of the right shape |
 | `M2035` | A type or a module stands where a value is needed, as in `h = int` | Make a value, such as `R(...)`, or name a variant, such as `E.A` |
-| `M2036` | A function or a constant stands where a type is needed | Name a type |
+| `M2036` | A function, constant, variable, or module stands where a type is needed | Name a type |
 | `M8005` | A construct of a later release | The cause names the milestone |
 | `M9002` | Medusa could not check a value | Report the marked line and your Medusa version |
 
