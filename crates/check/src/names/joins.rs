@@ -311,6 +311,12 @@ impl<'a> Body<'a, '_> {
             .iter()
             .filter_map(|&jump| nodes(jump).next())
             .collect();
+        if values.len() == breaks.len()
+            && let Some(list) = self.join_open_lists(&values)
+        {
+            self.remember_pending(node, list);
+            return;
+        }
         let inputs = self.open_inputs(values.iter().copied());
         if !inputs.is_empty() {
             for value in values {

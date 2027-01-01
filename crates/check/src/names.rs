@@ -1735,6 +1735,25 @@ impl<'a, 'b> Body<'a, 'b> {
             self.hold_peer_literals(values.iter().copied(), module);
         }
         self.constrain_value_items(node, expected, &values);
+        let peers = match node.kind() {
+            NodeKind::Conditional if values.len() == 3 => {
+                if matches!(self.type_state(values[1]), TypeState::Known(ty) if ty.as_ref() == "bool")
+                {
+                    vec![values[0], values[2]]
+                } else {
+                    Vec::new()
+                }
+            }
+            NodeKind::Match => values.clone(),
+            _ => Vec::new(),
+        };
+        if let Some(list) = self.join_open_lists(&peers) {
+            self.remember_pending(node, list);
+            return None;
+        }
+        if self.open_generator_list(node, expected, &values) {
+            return None;
+        }
         if self.list_shape_conflict(node, expected, &values) {
             self.mark_failed(node);
             return None;
@@ -1742,10 +1761,16 @@ impl<'a, 'b> Body<'a, 'b> {
         if self.open_list_literal(node, expected, &values) {
             return None;
         }
+        let shape = self.open_collection_shape(node, &values);
         let late_expected = expected.cloned();
         if self.defer_value(node, values.iter().copied(), move |body| {
             body.value_type(node, late_expected.as_ref())
         }) {
+            if let Some(shape) = shape
+                && let TypeState::Open(output) = self.states.at(node)
+            {
+                self.inference.remember_shape(output, shape);
+            }
             for value in values {
                 self.literals.hold(value);
             }
@@ -1763,6 +1788,10 @@ impl<'a, 'b> Body<'a, 'b> {
     ) {
         let expected = expected
             .filter(|expected| !matches!(expected.direct, context::Direct::Compound { .. }));
+        if node.kind() == NodeKind::Dict {
+            self.constrain_dictionary_values(values, expected);
+            return;
+        }
         let mut peers = values.iter().copied().filter(|value| {
             node.kind() != NodeKind::Conditional
                 || values.get(1).is_none_or(|test| test.id() != value.id())
@@ -2110,6 +2139,11 @@ impl<'a, 'b> Body<'a, 'b> {
                 TypeState::Known(ty) => Some(ty),
                 _ => None,
             };
+            if let Some(shape) = self.inference.element_shape(receiver)
+                && let Some(ty) = &ty
+            {
+                self.apply_open_context(shape, ty, value.range());
+            }
             self.inference
                 .constrain(receiver, value, ty, failed, self.source, self.checked);
         }

@@ -10,6 +10,7 @@ use super::{
 };
 use crate::states::TypeState;
 use crate::{
+    inference::{Pending, Shape},
     numbers::{Number, integer_type},
     types::{ValueType, scalar_type},
 };
@@ -64,6 +65,103 @@ pub(super) fn dictionary_operands(literal: Node<'_>) -> impl Iterator<Item = Nod
 }
 
 impl<'a> Body<'a, '_> {
+    /// Join the item types of independently evaluated list values.
+    pub(super) fn join_open_lists(&mut self, values: &[Node<'a>]) -> Option<Pending> {
+        let pending = values
+            .iter()
+            .map(|&value| match self.type_state(value) {
+                TypeState::Open(input) if self.inference.is_open_list(input) => Some(input),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let (&first, rest) = pending.split_first()?;
+        rest.iter()
+            .all(|&other| self.inference.unify_lists(first, other))
+            .then_some(first)
+    }
+
+    pub(super) fn constrain_dictionary_values(
+        &mut self,
+        values: &[Node<'a>],
+        expected: Option<&Expected>,
+    ) {
+        let items = || values.iter().copied().skip(1).step_by(2);
+        let context = expected
+            .and_then(|expected| {
+                dictionary(&expected.ty)
+                    .map(|(_, value)| (ValueType::from(value), expected.origin.clone()))
+            })
+            .or_else(|| {
+                items().find_map(|item| match self.type_state(item) {
+                    TypeState::Known(ty) => Some((ty, Some(item.range()))),
+                    _ => None,
+                })
+            });
+        if let Some((ty, origin)) = context {
+            for item in items() {
+                self.apply_list_context(item, &ty, origin.clone());
+            }
+        } else {
+            self.join_open_lists(&items().collect::<Vec<_>>());
+        }
+    }
+
+    pub(super) fn open_collection_shape(
+        &self,
+        literal: Node<'_>,
+        values: &[Node<'a>],
+    ) -> Option<Shape> {
+        if !values
+            .iter()
+            .any(|&value| matches!(self.type_state(value), TypeState::Open(_)))
+        {
+            return None;
+        }
+        match literal.kind() {
+            NodeKind::Tuple => Some(Shape::Tuple(
+                values.iter().map(|&node| self.type_state(node)).collect(),
+            )),
+            NodeKind::Dict if values.len() >= 2 => {
+                let TypeState::Known(key) = self.type_state(values[0]) else {
+                    return None;
+                };
+                Some(Shape::Dict(key, self.type_state(values[1])))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn open_generator_list(
+        &mut self,
+        literal: Node<'a>,
+        expected: Option<&Expected>,
+        values: &[Node<'a>],
+    ) -> bool {
+        if literal.kind() != NodeKind::List
+            || expected.is_some_and(|expected| list_element(&expected.ty).is_none())
+            || !matches!(values, [only] if only.kind() == NodeKind::Generator)
+        {
+            return false;
+        }
+        let generator = values[0];
+        let TypeState::Open(output) = self.type_state(generator) else {
+            return false;
+        };
+        let Some(Shape::Generator(TypeState::Open(item))) = self.inference.shape(output) else {
+            return false;
+        };
+        let item = *item;
+        if !self.inference.is_open_list(item) {
+            return false;
+        }
+        let list = self.inference.list_literal(literal);
+        if !self.inference.nest(list, Some(item), generator) {
+            return false;
+        }
+        self.remember_pending(literal, list);
+        true
+    }
+
     /// Pass an enclosing option, refinement or union's item contracts to a literal.
     pub(super) fn collection_context(
         &self,
@@ -259,6 +357,12 @@ impl<'a> Body<'a, '_> {
             Some(format!("generator[{item}]").into())
         };
         if self.defer_value(node, items, result.clone()) {
+            if key.is_none()
+                && let TypeState::Open(output) = self.states.at(node)
+            {
+                self.inference
+                    .remember_shape(output, Shape::Generator(self.type_state(value)));
+            }
             None
         } else {
             result(self)

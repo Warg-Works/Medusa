@@ -129,6 +129,9 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn write_expression(&mut self, target: Node<'a>, value: Node<'a>) {
+        if let TypeState::Known(ty) = self.type_state(value) {
+            self.apply_list_context(target, &ty, Some(value.range()));
+        }
         if let TypeState::Open(pending) = self.type_state(target)
             && let Some(owner) = self.inference.element_owner(pending)
         {

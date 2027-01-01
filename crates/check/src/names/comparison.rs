@@ -118,6 +118,17 @@ impl<'a> Body<'a, '_> {
         right: Node<'a>,
     ) -> (bool, Option<Pending>) {
         let membership = matches!(operator.first.text(), "in" | "not");
+        if matches!(operator.first.text(), "==" | "!=") {
+            match (self.type_state(left), self.type_state(right)) {
+                (TypeState::Known(ty), TypeState::Open(_)) => {
+                    self.apply_list_context(right, &ty, Some(left.range()));
+                }
+                (TypeState::Open(_), TypeState::Known(ty)) => {
+                    self.apply_list_context(left, &ty, Some(right.range()));
+                }
+                _ => {}
+            }
+        }
         let inputs = self.open_inputs([left, right]);
         if inputs.is_empty() {
             if membership {

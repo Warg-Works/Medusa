@@ -418,14 +418,22 @@ impl<'a> Body<'a, '_> {
                     vec![TypeState::Failed; count]
                 }
             }
-            TypeState::Open(input) => self
-                .defer_parts(input, count, move |body| {
+            TypeState::Open(input) => {
+                if let Some(crate::inference::Shape::Tuple(parts)) = self.inference.shape(input) {
+                    if parts.len() == count {
+                        return parts.clone();
+                    }
+                    self.unpack_error(place, "The number of tuple items must match its targets");
+                    return vec![TypeState::Failed; count];
+                }
+                self.defer_parts(input, count, move |body| {
                     let ty = body.inference.known(input)?;
                     body.destructure_types(&ty, count, place)
                 })
                 .into_iter()
                 .map(TypeState::Open)
-                .collect(),
+                .collect()
+            }
             other => vec![other; count],
         }
     }

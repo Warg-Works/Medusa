@@ -338,7 +338,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 let TypeState::Known(ty) = self.type_state(value) else {
                     return;
                 };
-                if matches!(parameter.kind, super::builtins::Kind::Any) {
+                // The pair is judged together by the same rule as `<`.
+                if matches!(parameter.kind, super::builtins::Kind::OrderingOperand) {
                     return;
                 }
                 match self.type_rule(&ty, parameter.kind.takes_tensor(), |base| {

@@ -123,6 +123,7 @@ pub(super) struct Postfix<'a> {
     member: Option<Token<'a>>,
     ty: Option<ValueType>,
     pending: Option<crate::inference::Pending>,
+    projected: Option<crate::inference::Pending>,
     constant: Option<super::writes::ConstantPlace<'a>>,
     origin: Option<Token<'a>>,
     direct: bool,
@@ -151,6 +152,7 @@ impl<'a> Postfix<'a> {
             member: None,
             ty: None,
             pending: None,
+            projected: None,
             constant: None,
             origin: None,
             direct: true,
@@ -266,7 +268,7 @@ impl<'a> Postfix<'a> {
             };
         } else if part.kind() == NodeKind::Arguments
             && self.member.is_some_and(|member| member.text() == "append")
-            && let Some(receiver) = self.pending
+            && let Some(receiver) = self.projected.or(self.pending)
             && let Some(value) = append_argument(part)
         {
             body.element_evidence(receiver, value);
@@ -368,6 +370,39 @@ impl<'a> Postfix<'a> {
 
     fn complete_link(&mut self, body: &mut Body<'a, '_>, link: Link<'a>, values: Vec<Node<'a>>) {
         let receiver = self.pending.take();
+        self.projected = None;
+        if link.part.kind() == NodeKind::Brackets
+            && let Some(input) = receiver.or_else(|| match body.states.at(self.base) {
+                TypeState::Open(input) if link.direct => Some(input),
+                _ => None,
+            })
+            && let Some((item, guard)) = body.project_open_index(input, link.part)
+        {
+            let place = link.part.range();
+            self.ty = None;
+            match item {
+                TypeState::Open(part) => {
+                    self.pending = Some(part);
+                    self.projected = Some(part);
+                    if guard && link.reachable {
+                        body.defer([part], move |body| {
+                            body.guard_operation(place, body.inference.known(part)?);
+                            None
+                        });
+                    }
+                }
+                TypeState::Known(ty) => {
+                    if guard && link.reachable {
+                        body.guard_operation(place, ty.clone());
+                    }
+                    self.ty = Some(ty);
+                }
+                TypeState::Later(module) => body.leave_to(self.chain, module),
+                TypeState::Failed => body.mark_failed(self.chain),
+                _ => return,
+            }
+            return;
+        }
         if let Some(module) = self.later_call(body, &link) {
             for &value in &values {
                 body.hint_list_input(value, module);

@@ -4,10 +4,14 @@ use crate::types::ValueType;
 use crate::{
     Checked,
     numbers::{Number, integer_type},
-    states::{CheckResult, Stop},
+    states::{CheckResult, Stop, TypeState},
 };
 use report::{Diagnostic, Source, Span};
-use std::{collections::VecDeque, ops::Range, sync::Arc};
+use std::{
+    collections::{HashSet, VecDeque},
+    ops::Range,
+    sync::Arc,
+};
 use syntax::{Node, Token};
 
 /// An unresolved type, either the list itself or one element read from it.
@@ -25,7 +29,26 @@ struct Variable<'a> {
     failed: bool,
     reported: bool,
     later: Option<&'static str>,
+    shape: Option<Shape>,
+    element_shape: Option<Pending>,
     waiting: Vec<Ready<'a>>,
+}
+
+/// A projection that can be read before the whole collection has a type.
+#[derive(Clone)]
+pub(super) enum Shape {
+    Tuple(Vec<TypeState>),
+    Dict(ValueType, TypeState),
+    Generator(TypeState),
+}
+
+impl Shape {
+    fn parts(&self) -> &[TypeState] {
+        match self {
+            Self::Tuple(parts) => parts,
+            Self::Dict(_, value) | Self::Generator(value) => std::slice::from_ref(value),
+        }
+    }
 }
 
 /// List types may get evidence from several appends. An operation is typed once.
@@ -103,6 +126,18 @@ impl<'a> Inference<'a> {
         self.variable(VariableKind::Operation(None))
     }
 
+    pub(super) fn remember_shape(&mut self, pending: Pending, shape: Shape) {
+        self.variables[pending.index].shape = Some(shape);
+    }
+
+    pub(super) fn shape(&self, pending: Pending) -> Option<&Shape> {
+        self.variables[self.root(pending).index].shape.as_ref()
+    }
+
+    pub(super) fn element_shape(&self, pending: Pending) -> Option<Pending> {
+        self.variables[self.list(pending)?.index].element_shape
+    }
+
     fn variable(&mut self, kind: VariableKind<'a>) -> Pending {
         let index = self.variables.len();
         self.variables.push(Variable {
@@ -112,6 +147,8 @@ impl<'a> Inference<'a> {
             failed: false,
             reported: false,
             later: None,
+            shape: None,
+            element_shape: None,
             waiting: Vec::new(),
         });
         Pending {
@@ -128,11 +165,24 @@ impl<'a> Inference<'a> {
     }
 
     pub(super) fn name_list(&mut self, pending: Pending, name: Token<'a>) {
-        if let Some(list) = self.list(pending)
-            && let VariableKind::List { name: label, .. } = &mut self.variables[list.index].kind
-            && label.is_none_or(|earlier| name.range().start < earlier.range().start)
-        {
-            *label = Some(name);
+        let mut work = vec![pending];
+        let mut seen = HashSet::new();
+        while let Some(pending) = work.pop() {
+            if !seen.insert(pending) {
+                continue;
+            }
+            if let Some(list) = self.list(pending) {
+                if let VariableKind::List { name: label, .. } = &mut self.variables[list.index].kind
+                    && label.is_none_or(|earlier| name.range().start < earlier.range().start)
+                {
+                    *label = Some(name);
+                }
+            } else if let Some(shape) = self.shape(pending) {
+                work.extend(shape.parts().iter().filter_map(|state| match state {
+                    TypeState::Open(input) => Some(*input),
+                    _ => None,
+                }));
+            }
         }
     }
 
@@ -285,6 +335,7 @@ impl<'a> Inference<'a> {
             other.parent = a.index;
             let waiting = std::mem::take(&mut other.waiting);
             let (size, reported, later) = (other.size, other.reported, other.later);
+            let element_shape = other.element_shape;
             let VariableKind::List {
                 name: other_name,
                 origin: other_origin,
@@ -300,6 +351,7 @@ impl<'a> Inference<'a> {
             root.size += size;
             root.reported |= reported;
             root.later = root.later.or(later);
+            root.element_shape = root.element_shape.or(element_shape);
             root.waiting.extend(waiting);
             let VariableKind::List {
                 name,
@@ -418,6 +470,13 @@ impl<'a> Inference<'a> {
 
     pub(super) fn depend(&mut self, receiver: Pending, argument: Pending, site: Node<'a>) {
         if self.element(receiver).is_some() {
+            if self.shape(argument).is_some()
+                && let Some(list) = self.list(receiver)
+            {
+                self.variables[list.index]
+                    .element_shape
+                    .get_or_insert(argument);
+            }
             self.wait_for(
                 argument,
                 Ready::Append {
@@ -577,9 +636,22 @@ impl<'a> Inference<'a> {
                     evidence: None,
                     ..
                 } = var.kind
-                && let Some(place) = name
-                    .map(|name| name.range())
-                    .or_else(|| (!body_has_error).then(|| origin.clone()).flatten())
+                && let Some(place) = name.map(|name| name.range()).or_else(|| {
+                    if body_has_error {
+                        return None;
+                    }
+                    let mut leaf = index;
+                    while let Some(next) = children[leaf] {
+                        if self.variables[next].failed {
+                            return None;
+                        }
+                        leaf = next;
+                    }
+                    match &self.variables[leaf].kind {
+                        VariableKind::List { origin, .. } => origin.clone(),
+                        VariableKind::Operation(_) => origin.clone(),
+                    }
+                })
             {
                 checked.diagnostics.push(
                     Diagnostic::error(

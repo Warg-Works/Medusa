@@ -272,15 +272,53 @@ impl<'a> Body<'a, '_> {
         expected: &str,
         origin: Option<Range<u32>>,
     ) {
-        if !self.has_failure(node)
-            && let Some(element) = super::list_element(expected)
+        if !expected.is_empty()
             && let TypeState::Open(pending) = self.type_state(node)
         {
-            self.inference.give_element(
-                pending,
-                element.into(),
-                origin.unwrap_or_else(|| node.range()),
-            );
+            self.apply_open_context(pending, expected, origin.unwrap_or_else(|| node.range()));
+        }
+    }
+
+    pub(super) fn apply_open_context(
+        &mut self,
+        input: crate::inference::Pending,
+        expected: &str,
+        place: Range<u32>,
+    ) {
+        use crate::inference::Shape;
+        let mut work = vec![(input, ValueType::from(expected))];
+        let mut seen = HashSet::new();
+        while let Some((input, ty)) = work.pop() {
+            if !seen.insert((input, ty.clone())) {
+                continue;
+            }
+            if let Some(element) = super::list_element(&ty) {
+                self.inference
+                    .give_element(input, element.into(), place.clone());
+            } else if let Some(shape) = self.inference.shape(input) {
+                match shape {
+                    Shape::Tuple(parts) => {
+                        let types = self.types.tuple_parts(&ty).or_else(|| {
+                            super::collections::tuple_items(&ty)
+                                .map(|types| types.map(ValueType::from).collect())
+                        });
+                        if let Some(types) = types.filter(|types| types.len() == parts.len()) {
+                            work.extend(parts.iter().zip(types).filter_map(
+                                |(part, ty)| match part {
+                                    TypeState::Open(part) => Some((*part, ty)),
+                                    _ => None,
+                                },
+                            ));
+                        }
+                    }
+                    Shape::Dict(_, TypeState::Open(value)) => {
+                        if let Some((_, ty)) = super::indexing::dictionary(&ty) {
+                            work.push((*value, ty.into()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 

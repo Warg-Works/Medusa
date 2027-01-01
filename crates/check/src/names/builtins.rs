@@ -12,6 +12,7 @@ use syntax::{Node, NodeKind};
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
     Any,
+    OrderingOperand,
     Text,
     Bool,
     Integer,
@@ -31,7 +32,7 @@ impl Kind {
 
     pub(super) fn accepts(self, ty: &str) -> bool {
         match self {
-            Self::Any => true,
+            Self::Any | Self::OrderingOperand => true,
             Self::Text => ty == "str",
             Self::Bool => ty == "bool",
             Self::Integer => integer_type(ty).is_some(),
@@ -61,7 +62,7 @@ impl Kind {
 
     pub(super) fn spelling(self) -> &'static str {
         match self {
-            Self::Any => "any type",
+            Self::Any | Self::OrderingOperand => "any type",
             Self::Text => "str",
             Self::Bool => "bool",
             Self::Integer => "an integer",
@@ -111,7 +112,10 @@ const PAIR: &[BuiltinParameter] = &[
     positional("a", Kind::Integer),
     positional("b", Kind::Integer),
 ];
-const TWO_VALUES: &[BuiltinParameter] = &[positional("a", Kind::Any), positional("b", Kind::Any)];
+const TWO_VALUES: &[BuiltinParameter] = &[
+    positional("a", Kind::OrderingOperand),
+    positional("b", Kind::OrderingOperand),
+];
 const STATISTIC: &[BuiltinParameter] = &[
     positional("values", Kind::Collection),
     default("axis", Kind::Any),
@@ -259,9 +263,7 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(&ty).is_so
         let actual = self.type_with_peer(b, &peer, false)?;
         match self.ordering_rule("<", &first, &actual) {
             Rule::Local if first == actual => return Some(first),
-            Rule::Local => {
-                self.argument_type_error(b, Some("b"), &first, &actual, None)
-            }
+            Rule::Local => self.argument_type_error(b, Some("b"), &first, &actual, None),
             Rule::Later(module) => {
                 self.leave_to(chain, module);
                 self.hold_peer_literals([a, b], module);

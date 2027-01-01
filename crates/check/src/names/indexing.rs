@@ -10,7 +10,13 @@ use super::{
     rules::Rule,
 };
 use crate::states::TypeState;
-use crate::{has_syntax_error, numbers::integer_type, scalar::Known, types::ValueType};
+use crate::{
+    has_syntax_error,
+    inference::{Pending, Shape},
+    numbers::integer_type,
+    scalar::Known,
+    types::ValueType,
+};
 use report::{Diagnostic, Span};
 use std::ops::Range;
 use syntax::{Node, NodeKind};
@@ -47,6 +53,42 @@ impl IndexError {
 }
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn project_open_index(
+        &self,
+        receiver: Pending,
+        brackets: Node<'a>,
+    ) -> Option<(TypeState, bool)> {
+        let mut indices = nodes(brackets);
+        let index = indices.next()?;
+        if indices.next().is_some() || self.has_failure(index) {
+            return None;
+        }
+        match self.inference.shape(receiver)? {
+            Shape::Tuple(parts) => {
+                let TypeState::Known(ty) = self.type_state(index) else {
+                    return None;
+                };
+                let Some(Known::Integer(value)) = self.known_value(index) else {
+                    return None;
+                };
+                if integer_type(&ty).is_none() {
+                    return None;
+                }
+                let offset = usize::try_from(value.magnitude).ok()?;
+                let offset = if value.negative {
+                    parts.len().checked_sub(offset)?
+                } else {
+                    offset
+                };
+                Some((parts.get(offset)?.clone(), false))
+            }
+            Shape::Dict(key, value) if matches!(self.type_state(index), TypeState::Known(ty) if ty == *key) => {
+                Some((value.clone(), true))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn check_index(
         &mut self,
         chain: Node<'a>,
