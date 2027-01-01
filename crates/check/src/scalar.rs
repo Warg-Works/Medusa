@@ -186,7 +186,8 @@ impl Known {
     pub(super) fn compare(self, rhs: Self, operator: &str) -> Option<bool> {
         let order = match (self, rhs) {
             (Self::Integer(lhs), Self::Integer(rhs)) => Some(lhs.cmp(&rhs)),
-            (Self::Float(lhs), Self::Float(rhs)) => lhs.partial_cmp(&rhs),
+            (Self::Float(_), Self::Float(_) | Self::Integer(_))
+            | (Self::Integer(_), Self::Float(_)) => self.as_float()?.partial_cmp(&rhs.as_float()?),
             (Self::Bool(lhs), Self::Bool(rhs)) if matches!(operator, "==" | "!=") => {
                 Some(lhs.cmp(&rhs))
             }

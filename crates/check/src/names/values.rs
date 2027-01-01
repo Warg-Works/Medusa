@@ -1,13 +1,13 @@
 //! Track compile-time scalar values and skip reporting failures on excluded paths.
 
-use super::{Body, nodes, tokens};
+use super::{Body, comparison::Comparison, nodes, tokens};
 use crate::{
     numbers::integer_type,
     scalar::{Integer, Known},
     types::ValueType,
 };
 use report::{Diagnostic, Span};
-use syntax::{Element, Node, NodeKind, Token};
+use syntax::{Node, NodeKind, Token};
 
 /// Reachability of a node and whether its preceding children exclude the next one.
 pub(super) struct Path<'a> {
@@ -15,21 +15,34 @@ pub(super) struct Path<'a> {
     previous: Option<Node<'a>>,
     stop: bool,
     logical_stop: Option<bool>,
+    comparison: Option<Comparison<'a>>,
 }
 
 impl<'a> Path<'a> {
-    pub(super) fn new(node: Node<'_>, reachable: bool) -> Self {
+    pub(super) fn new(node: Node<'a>, reachable: bool) -> Self {
         Self {
             reachable,
             previous: None,
             stop: false,
             logical_stop: logical(node),
+            comparison: (node.kind() == NodeKind::Comparison).then(|| Comparison::new(node)),
         }
     }
 
-    pub(super) fn enter(&mut self, body: &Body<'a, '_>, parent: Node<'a>, child: Node<'a>) -> bool {
+    pub(super) fn enter(
+        &mut self,
+        body: &mut Body<'a, '_>,
+        parent: Node<'a>,
+        child: Node<'a>,
+    ) -> bool {
         use NodeKind::{Else, ElseIf, If, Suite, While};
         let previous = self.previous.replace(child);
+        if let Some(comparison) = &mut self.comparison {
+            if let Some(previous) = previous {
+                comparison.operand(body, previous);
+            }
+            return self.reachable && !comparison.stopped();
+        }
         if !self.reachable || self.stop {
             return false;
         }
@@ -65,6 +78,13 @@ impl<'a> Path<'a> {
                 !self.stop
             }
             _ => true,
+        }
+    }
+
+    pub(super) fn finish(&mut self, body: &mut Body<'a, '_>, node: Node<'a>) {
+        if let (Some(comparison), Some(last)) = (&mut self.comparison, self.previous) {
+            comparison.operand(body, last);
+            body.remember_value(node, comparison.result());
         }
     }
 }
@@ -174,9 +194,15 @@ impl<'a> Body<'a, '_> {
                             self.operation_value(value.negate(&ty), operator, reachable)
                         })
                     }
-                    "not" => known
-                        .and_then(Known::boolean)
-                        .map(|value| Known::Bool(!value)),
+                    "not" => {
+                        if ty.as_ref() != "bool" && !self.failed.contains(&inner.id()) {
+                            self.boolean_error(operator, &ty);
+                            return None;
+                        }
+                        known
+                            .and_then(Known::boolean)
+                            .map(|value| Known::Bool(!value))
+                    }
                     "~" => {
                         let Some((signed, width)) = integer_type(&ty) else {
                             self.checked.diagnostics.push(
@@ -204,41 +230,34 @@ impl<'a> Body<'a, '_> {
 
     pub(super) fn check_logic(&mut self, node: Node<'_>) -> Option<ValueType> {
         let stop = logical(node)?;
-        let mut value = None;
+        let first = tokens(node).next()?;
+        let mut operators = std::iter::once(first).chain(tokens(node));
+        let mut value = Some(!stop);
+        let mut last = first;
         for child in nodes(node) {
-            let next = self.known_value(child).and_then(Known::boolean);
-            let Some(next) = next else {
-                return Some("bool".into());
-            };
-            value = Some(Known::Bool(next));
-            if next == stop {
-                break;
+            last = operators.next().unwrap_or(last);
+            if let Some(ty) = self.expression_type(child)
+                && ty.as_ref() != "bool"
+                && !self.failed.contains(&child.id())
+            {
+                self.boolean_error(last, &ty);
+                return None;
+            }
+            if value == Some(!stop) {
+                value = self.known_value(child).and_then(Known::boolean);
             }
         }
-        self.remember_value(node, value);
+        self.remember_value(node, value.map(Known::Bool));
         Some("bool".into())
     }
 
-    pub(super) fn check_comparison(&mut self, node: Node<'_>) -> Option<ValueType> {
-        let mut parts = node.children();
-        let Some(Element::Node(first)) = parts.next() else {
-            return None;
-        };
-        let mut left = self.known_value(first);
-        let mut result = None;
-        while let (Some(Element::Token(operator)), Some(Element::Node(right))) =
-            (parts.next(), parts.next())
-        {
-            let right = self.known_value(right);
-            result = left
-                .zip(right)
-                .and_then(|(a, b)| a.compare(b, operator.text()));
-            if result != Some(true) {
-                break;
-            }
-            left = right;
-        }
-        self.remember_value(node, result.map(Known::Bool));
-        Some("bool".into())
+    fn boolean_error(&mut self, operator: Token<'_>, ty: &str) {
+        self.checked.diagnostics.push(
+            Diagnostic::error(
+                "M2014",
+                format!("{} requires bool, found {ty}", operator.text()),
+            )
+            .at(Span::new(self.source, operator.range())),
+        );
     }
 }

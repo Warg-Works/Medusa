@@ -13,6 +13,7 @@ use syntax::{Element, Node, NodeKind, Token, TokenKind};
 mod arithmetic;
 mod bits;
 mod casts;
+mod comparison;
 mod context;
 mod deferred;
 mod division;
@@ -517,7 +518,8 @@ impl<'a> Body<'a, '_> {
                 }
                 Some(_) => {}
                 None => {
-                    let frame = levels.pop().expect("the current frame exists");
+                    let mut frame = levels.pop().expect("the current frame exists");
+                    frame.path.finish(self, frame.node);
                     self.finish(
                         frame.node,
                         frame.bind_after,
@@ -817,7 +819,7 @@ impl<'a> Body<'a, '_> {
                     self.arithmetic_type(node, expected, reachable)
                 }
             }
-            NodeKind::Comparison => self.check_comparison(node),
+            NodeKind::Comparison => Some("bool".into()),
             NodeKind::Conditional => {
                 let mut branches = nodes(node);
                 if let (Some(first), Some(test), Some(last)) =

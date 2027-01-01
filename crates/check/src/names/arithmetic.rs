@@ -187,28 +187,14 @@ impl<'a> Body<'a, '_> {
             } else {
                 common_type(arithmetic_input(&ty), arithmetic_input(&right_ty))
             }) else {
-                let mut error = Diagnostic::error(
-                    "M2011",
-                    format!("{action} {ty} and {right_ty} could lose precision"),
-                )
-                .at(Span::new(self.source, operator.range()))
-                .with_cause(format!(
-                    "No permitted common type represents all values of {ty} and {right_ty}."
-                ))
-                .with_help("Convert an operand explicitly to the type you intend to use.");
-                if let Some(origin) = first_pair.then(|| self.operand_origin(left)).flatten() {
-                    error = error.with_related(
-                        "Left operand declared here",
-                        Span::new(self.source, origin.range()),
-                    );
-                }
-                if let Some(origin) = self.operand_origin(right) {
-                    error = error.with_related(
-                        "Right operand declared here",
-                        Span::new(self.source, origin.range()),
-                    );
-                }
-                self.checked.diagnostics.push(error);
+                self.promotion_error(
+                    action,
+                    operator,
+                    first_pair.then_some(left),
+                    right,
+                    &ty,
+                    &right_ty,
+                );
                 return None;
             };
             if operator.text() == "/" && float(common).is_none() {
@@ -261,6 +247,35 @@ impl<'a> Body<'a, '_> {
         }
         self.origins.get(&node.id()).copied()
     }
+
+    pub(super) fn promotion_error(
+        &mut self,
+        action: &str,
+        operator: Token<'_>,
+        left: Option<Node<'a>>,
+        right: Node<'a>,
+        a: &str,
+        b: &str,
+    ) {
+        let mut error = Diagnostic::error(
+            "M2011",
+            format!("{action} {a} and {b} could lose precision"),
+        )
+        .at(Span::new(self.source, operator.range()))
+        .with_cause(format!(
+            "No permitted common type represents all values of {a} and {b}."
+        ))
+        .with_help("Convert an operand explicitly to the type you intend to use.");
+        for (node, label) in [
+            (left, "Left operand declared here"),
+            (Some(right), "Right operand declared here"),
+        ] {
+            if let Some(origin) = node.and_then(|node| self.operand_origin(node)) {
+                error = error.with_related(label, Span::new(self.source, origin.range()));
+            }
+        }
+        self.checked.diagnostics.push(error);
+    }
 }
 
 pub(super) fn arithmetic_action(operator: &str) -> Option<&'static str> {
@@ -283,14 +298,14 @@ fn signed_prefix(node: Node<'_>) -> bool {
             .is_some_and(|token| matches!(token.text(), "+" | "-"))
 }
 
-fn arithmetic_input(ty: &str) -> &str {
+pub(super) fn arithmetic_input(ty: &str) -> &str {
     match ty {
         "f8e4m3fn" | "f8e5m2" => "f32",
         _ => ty,
     }
 }
 
-fn numeric(ty: &str) -> bool {
+pub(super) fn numeric(ty: &str) -> bool {
     integer_type(ty).is_some() || float(arithmetic_input(ty)).is_some()
 }
 
