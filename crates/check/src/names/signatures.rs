@@ -26,6 +26,7 @@ pub(super) enum Passing {
 pub(super) struct Parameter<'a> {
     pub(super) name: Token<'a>,
     pub(super) annotation: Node<'a>,
+    access: Option<Token<'a>>,
     pub(super) ty: Option<ValueType>,
     pub(super) generic: bool,
     pub(super) passing: Passing,
@@ -36,6 +37,7 @@ pub(super) struct Parameter<'a> {
 pub(super) struct Signature<'a> {
     pub(super) parameters: Vec<Parameter<'a>>,
     pub(super) result: Option<ValueType>,
+    pub(super) callable_type: Option<ValueType>,
 }
 
 impl<'a> Signature<'a> {
@@ -73,27 +75,61 @@ impl<'a> Signature<'a> {
             }
         }
         let (result, _) = function_values(function);
+        let result = result.map_or_else(|| Some("unit".into()), |node| types.annotation(node));
+        let callable_type = if generics.is_empty() {
+            result
+                .as_deref()
+                .and_then(|result| callable_type(&entries, result))
+        } else {
+            None
+        };
         Some(Self {
             parameters: entries,
-            result: result.map_or_else(|| Some("unit".into()), |node| types.annotation(node)),
+            result,
+            callable_type,
         })
     }
 }
 
 impl<'a> Parameter<'a> {
     fn read(node: Node<'a>, types: &TypeNames<'_>) -> Option<Self> {
-        let name = words(node).last()?;
+        let mut names = words(node);
+        let first = names.next()?;
+        let following = names.next();
+        let name = following.unwrap_or(first);
         let mut values = nodes(node).filter(|node| node.kind() != NodeKind::Attribute);
         let annotation = values.next()?;
         Some(Self {
             name,
             annotation,
+            access: following.map(|_| first),
             ty: types.annotation(annotation),
             generic: false,
             passing: Passing::Either,
             default: values.next(),
         })
     }
+}
+
+// Callable type annotations have positional inputs, with no labels or defaults.
+fn callable_type(parameters: &[Parameter<'_>], result: &str) -> Option<ValueType> {
+    let mut text = String::from("fn(");
+    for (index, parameter) in parameters.iter().enumerate() {
+        if matches!(parameter.passing, Passing::Variadic | Passing::NamedOnly) {
+            return None;
+        }
+        if index != 0 {
+            text.push_str(", ");
+        }
+        if let Some(access) = parameter.access {
+            text.push_str(access.text());
+            text.push(' ');
+        }
+        text.push_str(parameter.ty.as_deref()?);
+    }
+    text.push_str(") -> ");
+    text.push_str(result);
+    Some(text.into())
 }
 
 impl<'a> Body<'a, '_> {

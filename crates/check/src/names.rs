@@ -385,7 +385,11 @@ impl<'a, 'b> Body<'a, 'b> {
                         } else if let Some(header) = self.headers.get(name) {
                             let known = header.known;
                             self.origins.insert(node.id(), header.first);
-                            if let Some(ty) = header.constant_type.clone() {
+                            if let Some(ty) = header
+                                .constant_type
+                                .clone()
+                                .or_else(|| self.named_signature(node)?.callable_type.clone())
+                            {
                                 self.remember(node, ty);
                             }
                             self.remember_value(node, known);

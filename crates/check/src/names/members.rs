@@ -165,38 +165,19 @@ impl Body<'_, '_> {
         arguments: Node<'_>,
         callee_type: Option<ValueType>,
     ) -> Option<ValueType> {
-        if self.failed.contains(&arguments.id()) {
+        if self.failed.contains(&callee.id()) {
             return None;
         }
         if callee.kind() != NodeKind::Name {
-            return callee_type
-                .as_deref()
-                .and_then(callable_result)
-                .map(ValueType::from);
+            return self.call_value(callee, arguments, callee_type.as_deref()?, None, false);
         }
         let name = callee.text();
         if let Some(binding) = self.local(name) {
             let ty = callee_type?;
-            let Some(result) = callable_result(&ty) else {
-                if let Some(origin) = binding.origin {
-                    let mut diagnostic = Diagnostic::error(
-                        "M2021",
-                        format!("Cannot call {name} because its type is {ty}"),
-                    )
-                    .at(Span::new(self.source, callee.range()))
-                    .with_related("Local binding", Span::new(self.source, origin.range()));
-                    if super::builtin(name) {
-                        diagnostic = diagnostic
-                            .with_cause(format!("The local binding hides the prelude name {name}."))
-                            .with_help(format!(
-                                "Rename the local binding to call the prelude {name}."
-                            ));
-                    }
-                    self.checked.diagnostics.push(diagnostic);
-                }
-                return None;
-            };
-            return Some(result.into());
+            return self.call_value(callee, arguments, &ty, binding.origin, true);
+        }
+        if self.failed.contains(&arguments.id()) {
+            return None;
         }
         if self.records.0.contains_key(name) {
             return Some(name.into());
@@ -205,6 +186,15 @@ impl Body<'_, '_> {
             return signature.result.clone();
         }
         if self.headers.contains_key(name) {
+            if let Some(ty) = callee_type {
+                return self.call_value(
+                    callee,
+                    arguments,
+                    &ty,
+                    self.origins.get(&callee.id()).copied(),
+                    false,
+                );
+            }
             return None;
         }
         let mut supplied = nodes(arguments);
@@ -212,6 +202,42 @@ impl Body<'_, '_> {
             .next()
             .and_then(|value| self.expression_type(value));
         builtin_result(name, input.as_deref(), supplied.next().is_none()).map(ValueType::from)
+    }
+
+    fn call_value(
+        &mut self,
+        callee: Node<'_>,
+        arguments: Node<'_>,
+        ty: &str,
+        origin: Option<Token<'_>>,
+        local: bool,
+    ) -> Option<ValueType> {
+        if let Some(result) = callable_result(ty) {
+            return (!self.failed.contains(&arguments.id())).then(|| result.into());
+        }
+        let name = callee.text();
+        let mut diagnostic = Diagnostic::error(
+            "M2021",
+            format!("Cannot call {name} because its type is {ty}"),
+        )
+        .at(Span::new(self.source, callee.range()));
+        if let Some(origin) = origin {
+            let label = if local {
+                "Local binding"
+            } else {
+                "Declared here"
+            };
+            diagnostic = diagnostic.with_related(label, Span::new(self.source, origin.range()));
+        }
+        if local && super::builtin(name) {
+            diagnostic = diagnostic
+                .with_cause(format!("The local binding hides the prelude name {name}."))
+                .with_help(format!(
+                    "Rename the local binding to call the prelude {name}."
+                ));
+        }
+        self.checked.diagnostics.push(diagnostic);
+        None
     }
 
     fn field(&mut self, receiver: &str, member: Token<'_>) -> Option<ValueType> {
