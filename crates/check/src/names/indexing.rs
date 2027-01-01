@@ -406,16 +406,13 @@ impl<'a> Body<'a, '_> {
         let TypeState::Known(ty) = self.type_state(value) else {
             return false;
         };
-        let integer = integer_type(&ty);
-        if integer.is_some_and(|(signed, _)| signed || !step) {
+        if integer_type(&ty).is_some() {
             return true;
         }
-        let kind = if !step {
-            "integer bounds"
-        } else if integer.is_some() {
-            "a signed integer step"
-        } else {
+        let kind = if step {
             "an integer step"
+        } else {
+            "integer bounds"
         };
         let mut error = Diagnostic::error(
             "M2018",
