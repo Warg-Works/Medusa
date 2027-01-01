@@ -86,7 +86,7 @@ impl<'a> Signature<'a> {
         }
         let parameter_names: HashSet<_> = entries.iter().map(|entry| entry.name.text()).collect();
         let known = |annotation| {
-            if type_positions(annotation, false).any(|(node, position)| {
+            if type_positions(annotation, TypePosition::Type).any(|(node, position)| {
                 parameter_names.contains(node.text()) && position != TypePosition::Dimension
             }) {
                 return false;

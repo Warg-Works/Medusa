@@ -301,7 +301,7 @@ impl<'a> TypeNames<'a> {
     }
 
     pub(super) fn annotation(&self, node: Node<'_>) -> Option<ValueType> {
-        if type_positions(node, false)
+        if type_positions(node, TypePosition::Type)
             .any(|(name, position)| self.value_name_in_type(name.text(), position).is_some())
         {
             return None;
@@ -314,6 +314,9 @@ impl<'a> TypeNames<'a> {
         name: &str,
         position: TypePosition,
     ) -> Option<(Option<Token<'a>>, &'static str)> {
+        if position == TypePosition::Placement {
+            return None;
+        }
         let (declared, kind) = if let Some(&(declared, kind)) = self.value_names.get(name) {
             (Some(declared), kind)
         } else if self.file_names.contains(name) || builtin_type_name(name) || !builtin(name) {
@@ -594,9 +597,10 @@ impl<'a> TypeNames<'a> {
     }
 
     pub(super) fn known_annotation(&self, node: Node<'_>, local: impl Fn(&str) -> bool) -> bool {
-        type_positions(node, false).all(|(node, position)| {
+        type_positions(node, TypePosition::Type).all(|(node, position)| {
             let name = node.text();
-            local(name)
+            position == TypePosition::Placement
+                || local(name)
                 || ((builtin(name) || self.file_names.contains(name))
                     && self.value_name_in_type(name, position).is_none())
         })
@@ -969,28 +973,44 @@ fn declaration_type_references(node: Node<'_>) -> impl Iterator<Item = (&str, Ty
         .filter_map(|parameter| crate::names::words(parameter).next().map(Token::text))
         .collect();
     body.into_iter()
-        .flat_map(|node| type_positions(node, false))
+        .flat_map(|node| type_positions(node, TypePosition::Type))
+        .filter(|&(_, position)| position != TypePosition::Placement)
         .map(|(name, position)| (name.text(), position))
         .filter(move |(name, _)| !parameters.contains(name))
 }
 
-/// Shape positions can refer to sizes, and qualified paths can begin with modules.
+/// How a part of a type is read, including the non-type pieces of a shape.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TypePosition {
     Type,
     Dimension,
     Qualifier,
+    Placement,
+}
+
+impl TypePosition {
+    pub(super) fn argument(head: Option<&str>, index: usize, node: Node<'_>) -> Self {
+        if head == Some("tensor") && crate::availability::tensor_option(node) {
+            Self::Placement
+        } else if index > 0
+            && head.is_some_and(|name| matches!(name, "array" | "vec" | "matrix" | "tensor"))
+        {
+            Self::Dimension
+        } else {
+            Self::Type
+        }
+    }
 }
 
 pub(super) fn type_positions(
     node: Node<'_>,
-    dimension: bool,
+    position: TypePosition,
 ) -> impl Iterator<Item = (Node<'_>, TypePosition)> {
-    use TypePosition::{Dimension, Qualifier, Type};
-    let mut work = vec![(node, if dimension { Dimension } else { Type }, None)];
+    use TypePosition::{Dimension, Placement, Qualifier, Type};
+    let mut work = vec![(node, position, None)];
     std::iter::from_fn(move || {
-        while let Some((node, position, dimensions_from)) = work.pop() {
-            if node.kind() == NodeKind::Name {
+        while let Some((node, position, arguments_of)) = work.pop() {
+            if node.kind() == NodeKind::Name || position == Placement {
                 return Some((node, position));
             }
             if let Some(inner) = write_type_argument(node) {
@@ -999,13 +1019,11 @@ pub(super) fn type_positions(
             }
             let mut children = nodes(node).peekable();
             let start = work.len();
-            let shape = (node.kind() == NodeKind::Chain)
+            let head = (node.kind() == NodeKind::Chain)
                 .then(|| children.peek().copied())
                 .flatten()
                 .filter(|base| base.kind() == NodeKind::Name)
-                .and_then(|base| {
-                    dimensions_start(base.text()).map(|first| (first, base.text() == "tensor"))
-                });
+                .map(Node::text);
             let mut index = 0;
             while let Some(child) = children.next() {
                 let qualified_prefix = node.kind() == NodeKind::Chain
@@ -1013,34 +1031,27 @@ pub(super) fn type_positions(
                     && children
                         .peek()
                         .is_some_and(|link| link.kind() == NodeKind::Member);
-                if !dimensions_from
-                    .is_some_and(|(_, tensor)| tensor && crate::availability::tensor_option(child))
-                {
-                    let position = if position == Dimension
-                        || dimensions_from.is_some_and(|(first, _)| index >= first)
-                    {
-                        Dimension
-                    } else if qualified_prefix {
-                        Qualifier
-                    } else {
-                        Type
-                    };
-                    work.push((
-                        child,
-                        position,
-                        shape.filter(|_| child.kind() == NodeKind::Brackets),
-                    ));
-                }
+                let argument = TypePosition::argument(arguments_of, index, child);
+                let position = if argument == Placement {
+                    Placement
+                } else if position == Dimension || argument == Dimension {
+                    Dimension
+                } else if qualified_prefix {
+                    Qualifier
+                } else {
+                    Type
+                };
+                work.push((
+                    child,
+                    position,
+                    head.filter(|_| child.kind() == NodeKind::Brackets),
+                ));
                 index += 1;
             }
             work[start..].reverse();
         }
         None
     })
-}
-
-pub(super) fn dimensions_start(base: &str) -> Option<usize> {
-    matches!(base, "array" | "vec" | "matrix" | "tensor").then_some(1)
 }
 
 fn type_references(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {

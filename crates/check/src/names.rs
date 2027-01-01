@@ -556,9 +556,11 @@ impl<'a, 'b> Body<'a, 'b> {
                 match node.kind() {
                     Name => {
                         let name = node.text();
-                        let non_value =
-                            self.reject_non_value_use(node, levels.last().map(|frame| frame.node));
-                        if non_value {
+                        if self.reject_non_value_use(node, levels.last().map(|frame| frame.node))
+                            || (self.local(name).is_none()
+                                && !self.headers.contains_key(name)
+                                && self.report_later_type(node, false))
+                        {
                             // Its own diagnostic is the answer for this occurrence.
                         } else if let Some(binding) = self.local(name) {
                             let known = binding.known;
@@ -774,12 +776,6 @@ impl<'a, 'b> Body<'a, 'b> {
                         let mut pattern = None;
                         if let Some((cast, _)) = self.visible_cast(node) {
                             self.cast_arguments.insert(cast.arguments.id());
-                            if let Some(diagnostic) =
-                                crate::availability::fp8_cast(self.source, cast.callee)
-                            {
-                                self.checked.diagnostics.push(diagnostic);
-                                self.mark_failed(node);
-                            }
                         }
                         if matches!(kind, For | Arm | Clause) {
                             let mut parts = nodes(node);
@@ -1515,14 +1511,9 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         self.states.set(group, TypeState::NoValue);
         if !self.has_failure(base) {
-            let dimensions = direct
-                .then(|| crate::types::dimensions_start(name))
-                .flatten();
             for (i, item) in nodes(group).enumerate() {
-                if direct && name == "tensor" && crate::availability::tensor_option(item) {
-                    continue;
-                }
-                self.check_type_position(item, dimensions.is_some_and(|first| i >= first));
+                let position = TypePosition::argument(direct.then_some(name), i, item);
+                self.check_type_position(item, position);
                 if self.has_failure(item) {
                     self.mark_failed(group);
                 }
@@ -1532,17 +1523,26 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     fn check_annotation(&mut self, annotation: Node<'a>) {
-        self.check_type_position(annotation, false);
+        self.check_type_position(annotation, TypePosition::Type);
     }
 
-    fn check_type_position(&mut self, annotation: Node<'a>, dimension: bool) {
+    fn check_type_position(&mut self, annotation: Node<'a>, position: TypePosition) {
         let mut failed = false;
         self.states.set(annotation, TypeState::NoValue);
-        for (node, position) in type_positions(annotation, dimension) {
+        for (node, position) in type_positions(annotation, position) {
             if has_syntax_error(node, self.syntax_errors) {
                 continue;
             }
             let name = node.text();
+            if (position == TypePosition::Placement
+                || (position != TypePosition::Dimension
+                    && self.local(name).is_none()
+                    && !self.headers.contains_key(name)))
+                && self.report_later_type(node, position == TypePosition::Placement)
+            {
+                failed = true;
+                continue;
+            }
             let local = self.local(name);
             let invalid = if let Some(binding) = local {
                 (position != TypePosition::Dimension
@@ -1585,6 +1585,17 @@ impl<'a, 'b> Body<'a, 'b> {
         if failed {
             self.mark_failed(annotation);
         }
+    }
+
+    fn report_later_type(&mut self, node: Node<'a>, placement: bool) -> bool {
+        let Some(diagnostic) = crate::availability::later_type(self.source, node, placement) else {
+            return false;
+        };
+        if !has_syntax_error(node, self.syntax_errors) {
+            self.checked.diagnostics.push(diagnostic);
+        }
+        self.mark_failed(node);
+        true
     }
 
     fn complete_states(&mut self, declaration: Node<'a>) {
@@ -2444,7 +2455,9 @@ fn annotation_child(parent: Node<'_>, node: Node<'_>) -> bool {
         Function => context::function_values(parent).0.is_some_and(is_node),
         Field | Parameter | Type | Alias | Enum => first().is_some_and(is_node),
         Generic => tokens(parent).any(|token| token.text() == ":") && first().is_some_and(is_node),
-        Constant => tokens(parent).any(|token| token.text() == ":") && first().is_some_and(is_node),
+        Constant | Binding => {
+            tokens(parent).any(|token| token.text() == ":") && first().is_some_and(is_node)
+        }
         Record | Component | Trait | Impl => !matches!(node.kind(), Attribute | Generics | Suite),
         _ => false,
     }
