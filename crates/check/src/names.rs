@@ -405,7 +405,7 @@ impl<'a, 'b> Body<'a, 'b> {
     fn check_uses(&mut self, declaration: Node<'a>) {
         use NodeKind::*;
         let mut levels: Vec<Frame<'a, 'b, _>> = Vec::new();
-        let mut next = Some((declaration, None, 0));
+        let mut next = Some((declaration, None::<context::Expected>, 0));
         loop {
             if let Some((node, expected, entry)) = next.take() {
                 self.block = entry;
@@ -429,6 +429,16 @@ impl<'a, 'b> Body<'a, 'b> {
                                 self.failed.insert(node.id());
                             } else if let Some(pending) = pending {
                                 self.remember_pending(node, pending);
+                                if let Some(expected) = expected
+                                    .as_ref()
+                                    .filter(|expected| expected.constrains_list())
+                                {
+                                    self.apply_list_context(
+                                        node,
+                                        &expected.ty,
+                                        expected.origin.clone(),
+                                    );
+                                }
                             } else if let Some(ty) = ty {
                                 self.remember(node, ty);
                             }
@@ -1126,6 +1136,9 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         if let Some(expected) = expected {
             self.select_literal(node, expected);
+            if expected.constrains_list() {
+                self.apply_list_context(node, &expected.ty, expected.origin.clone());
+            }
         }
     }
 
@@ -1139,6 +1152,7 @@ impl<'a, 'b> Body<'a, 'b> {
         } else {
             nodes(node).collect()
         };
+        self.constrain_value_items(node, expected, &values);
         let late_expected = expected.cloned();
         if self.defer_value(node, values.iter().copied(), move |body| {
             body.value_type(node, late_expected.as_ref())
@@ -1149,6 +1163,42 @@ impl<'a, 'b> Body<'a, 'b> {
             None
         } else {
             self.value_type(node, expected)
+        }
+    }
+
+    fn constrain_value_items(
+        &mut self,
+        node: Node<'a>,
+        expected: Option<&context::Expected>,
+        values: &[Node<'a>],
+    ) {
+        let expected = expected
+            .filter(|expected| !matches!(expected.direct, context::Direct::Compound { .. }));
+        let mut peers = values.iter().copied().filter(|value| {
+            node.kind() != NodeKind::Conditional
+                || values.get(1).is_none_or(|test| test.id() != value.id())
+        });
+        let inherited = match node.kind() {
+            NodeKind::Conditional | NodeKind::Match => {
+                expected.map(|expected| expected.ty.as_ref())
+            }
+            NodeKind::List | NodeKind::Set => expected
+                .and_then(|expected| collections::bracket_element(node.kind(), &expected.ty)),
+            _ => return,
+        };
+        let context = match inherited {
+            Some(ty) => Some((
+                ValueType::from(ty),
+                expected.and_then(|expected| expected.origin.clone()),
+            )),
+            None => peers
+                .clone()
+                .find_map(|peer| Some((self.expression_type(peer)?, Some(peer.range())))),
+        };
+        if let Some((ty, origin)) = context.filter(|(ty, _)| list_element(ty).is_some()) {
+            for value in &mut peers {
+                self.apply_list_context(value, &ty, origin.clone());
+            }
         }
     }
 

@@ -21,7 +21,7 @@ impl<'a> Body<'a, '_> {
         if self.failed.contains(&value.id()) {
             return None;
         }
-        if let Some(input) = self.open_type(value) {
+        if let Some(input) = self.contract_input(value, expected, Some(name.range())) {
             let expected = ValueType::from(expected);
             self.defer([input], move |body| {
                 body.initializer_value(name, value, &expected);

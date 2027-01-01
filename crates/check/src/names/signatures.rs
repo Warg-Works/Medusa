@@ -10,7 +10,7 @@ use crate::{
     types::{TypeNames, ValueType},
 };
 use report::{Diagnostic, Span};
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::Range};
 use syntax::{Node, NodeKind, Token};
 
 /// How a named declaration can receive a supplied argument.
@@ -231,6 +231,36 @@ impl<'a> Body<'a, '_> {
         }
     }
 
+    pub(super) fn apply_list_context(
+        &mut self,
+        node: Node<'_>,
+        expected: &str,
+        origin: Option<Range<u32>>,
+    ) {
+        if !self.failed.contains(&node.id())
+            && let Some(element) = super::list_element(expected)
+            && let Some(pending) = self.open_type(node)
+        {
+            self.inference.give_element(
+                pending,
+                element.into(),
+                origin.unwrap_or_else(|| node.range()),
+            );
+        }
+    }
+
+    /// A contract can decide a whole open list, but never the result of indexing it.
+    pub(super) fn contract_input(
+        &mut self,
+        node: Node<'_>,
+        expected: &str,
+        origin: Option<Range<u32>>,
+    ) -> Option<crate::inference::Pending> {
+        self.apply_list_context(node, expected, origin);
+        self.open_type(node)
+            .filter(|&pending| expected.is_empty() || !self.inference.is_open_list(pending))
+    }
+
     pub(super) fn type_for_contract(
         &mut self,
         node: Node<'_>,
@@ -241,7 +271,21 @@ impl<'a> Body<'a, '_> {
         {
             self.remember(node, ty);
         }
-        self.expression_type(node)
+        self.apply_list_context(node, expected, None);
+        if let Some(ty) = self.expression_type(node) {
+            return Some(ty);
+        }
+        if !expected.is_empty()
+            && super::list_element(expected).is_none()
+            && let Some(pending) = self
+                .open_type(node)
+                .filter(|&pending| self.inference.is_open_list(pending))
+        {
+            // The incompatible list shape is known, even though its element is not.
+            self.inference.report_type_error(pending);
+            return Some(super::collections::EMPTY_LIST.into());
+        }
+        None
     }
 
     fn default_error(

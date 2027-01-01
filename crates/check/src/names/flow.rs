@@ -278,13 +278,6 @@ impl<'a> Body<'a, '_> {
         {
             return;
         }
-        if let Some(input) = value.and_then(|value| self.open_type(value)) {
-            self.defer([input], move |body| {
-                body.check_return(function, node, value, fell_through);
-                None
-            });
-            return;
-        }
         let name = declaration_name(function);
         let (annotation, _) = function_values(function);
         let expected = match annotation {
@@ -297,6 +290,15 @@ impl<'a> Body<'a, '_> {
             None if name.is_some() => "unit".into(),
             None => return,
         };
+        if let Some(input) = value
+            .and_then(|value| self.contract_input(value, &expected, annotation.map(Node::range)))
+        {
+            self.defer([input], move |body| {
+                body.check_return(function, node, value, fell_through);
+                None
+            });
+            return;
+        }
         let header = name.or_else(|| tokens(function).find(|token| token.text() == "fn"));
         let header = header.map_or_else(|| function.range(), |token| token.range());
         let description = name.map_or_else(

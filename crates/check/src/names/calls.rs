@@ -77,6 +77,13 @@ impl Input<'_, '_> {
             Self::Positional(ty, _) => Some(ty),
         }
     }
+
+    fn origin(&self) -> Option<Token<'_>> {
+        match self {
+            Self::Named(parameter) => parameter.origin(),
+            Self::Positional(_, origin) => *origin,
+        }
+    }
 }
 
 impl BoundCall<'_, '_> {
@@ -87,11 +94,7 @@ impl BoundCall<'_, '_> {
         }
         self.next += 1;
         let mut expected = Expected::literal(matched.input.ty()?.clone());
-        expected.origin = match &matched.input {
-            Input::Named(parameter) => parameter.origin(),
-            Input::Positional(_, origin) => *origin,
-        }
-        .map(|origin| origin.range());
+        expected.origin = matched.input.origin().map(Token::range);
         Some(expected)
     }
 }
@@ -294,7 +297,12 @@ impl<'a, 'b> Body<'a, 'b> {
 
     fn check_matched(&mut self, matches: Vec<Matched<'a, 'b>>) {
         for matched in matches {
-            if let Some(pending) = self.open_type(matched.value) {
+            let pending = if let Some(ty) = matched.input.ty() {
+                self.contract_input(matched.value, ty, matched.input.origin().map(Token::range))
+            } else {
+                self.open_type(matched.value)
+            };
+            if let Some(pending) = pending {
                 self.defer([pending], move |body| {
                     body.check_input(matched);
                     None

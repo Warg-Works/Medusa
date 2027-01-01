@@ -60,6 +60,10 @@ impl Expected {
         self
     }
 
+    pub(super) fn constrains_list(&self) -> bool {
+        matches!(self.direct, Direct::Literal | Direct::Append)
+    }
+
     fn for_type(&self, ty: ValueType) -> Self {
         Self {
             ty,

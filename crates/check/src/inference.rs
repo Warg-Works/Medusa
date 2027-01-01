@@ -20,6 +20,7 @@ pub(super) struct Pending {
 struct Variable<'a> {
     kind: VariableKind<'a>,
     failed: bool,
+    reported: bool,
     occurrences: Vec<(Pending, Range<u32>)>,
     waiting: Vec<Ready<'a>>,
 }
@@ -94,6 +95,7 @@ impl<'a> Inference<'a> {
         self.variables.push(Variable {
             kind,
             failed: false,
+            reported: false,
             occurrences: Vec::new(),
             waiting: Vec::new(),
         });
@@ -136,6 +138,29 @@ impl<'a> Inference<'a> {
             }
             VariableKind::Operation(_) => None,
         }
+    }
+
+    pub(super) fn is_open_list(&self, pending: Pending) -> bool {
+        self.element(pending).is_some() && self.known(pending).is_none() && !self.failed(pending)
+    }
+
+    pub(super) fn give_element(&mut self, pending: Pending, element: ValueType, place: Range<u32>) {
+        if !self.is_open_list(pending) {
+            return;
+        }
+        let VariableKind::List { evidence, .. } = &mut self.variables[pending.index].kind else {
+            unreachable!("an open list has an element");
+        };
+        *evidence = Some(Evidence {
+            list: format!("list[{element}]").into(),
+            element,
+            place,
+        });
+        self.release(pending);
+    }
+
+    pub(super) fn report_type_error(&mut self, pending: Pending) {
+        self.variables[pending.index].reported = true;
     }
 
     pub(super) fn depend(&mut self, receiver: Pending, argument: Pending, site: Node<'a>) {
@@ -229,12 +254,7 @@ impl<'a> Inference<'a> {
                 self.release(pending);
             }
         } else {
-            *first = Some(Evidence {
-                list: format!("list[{ty}]").into(),
-                element: ty,
-                place: evidence.range(),
-            });
-            self.release(pending);
+            self.give_element(pending, ty, evidence.range());
         }
     }
 
@@ -243,10 +263,11 @@ impl<'a> Inference<'a> {
             if var.failed {
                 continue;
             }
-            if let VariableKind::List {
-                name,
-                evidence: None,
-            } = var.kind
+            if !var.reported
+                && let VariableKind::List {
+                    name,
+                    evidence: None,
+                } = var.kind
             {
                 checked.diagnostics.push(
                     Diagnostic::error(
