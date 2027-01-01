@@ -21,6 +21,7 @@ mod context;
 mod deferred;
 mod division;
 mod flow;
+mod joins;
 mod literals;
 mod members;
 mod signatures;
@@ -141,6 +142,8 @@ pub(super) fn check(
                 origins: HashMap::new(),
                 cast_arguments: HashSet::new(),
                 aborts: HashSet::new(),
+                continuations: HashMap::new(),
+                joins: Vec::new(),
             };
             body.check_uses(declaration);
             body.checked
@@ -321,6 +324,7 @@ enum BindingKind {
 }
 
 /// The identity and current type of a local declaration.
+#[derive(Clone)]
 struct Binding<'a> {
     origin: Option<Token<'a>>,
     type_origin: Option<Token<'a>>,
@@ -355,6 +359,8 @@ struct Body<'a, 'b> {
     origins: HashMap<usize, Token<'a>>,
     cast_arguments: HashSet<usize>,
     aborts: HashSet<usize>,
+    continuations: HashMap<usize, bool>,
+    joins: Vec<joins::Join<'a>>,
 }
 
 impl<'a, 'b> Body<'a, 'b> {
@@ -437,6 +443,9 @@ impl<'a, 'b> Body<'a, 'b> {
                         if scope {
                             self.scopes.push(HashMap::new());
                             self.enter_scope(node);
+                        }
+                        if kind == If {
+                            self.begin_join();
                         }
                         let (mut skip, bind_after) = if in_body {
                             local_binding(node)
@@ -573,6 +582,15 @@ impl<'a, 'b> Body<'a, 'b> {
                     }
                     if frame.scope {
                         self.scopes.pop();
+                    }
+                    if frame.node.kind() == Suite
+                        && levels
+                            .last()
+                            .is_some_and(|parent| matches!(parent.node.kind(), If | ElseIf | Else))
+                    {
+                        self.finish_arm(frame.node, frame.path.reachable);
+                    } else if frame.node.kind() == If {
+                        self.finish_if(frame.node, frame.path.reachable);
                     }
                     self.settle_open_types();
                 }
@@ -968,18 +986,22 @@ impl<'a, 'b> Body<'a, 'b> {
             );
             return;
         }
-        if let Some(binding) = self
+        if let Some(scope) = self
             .scopes
-            .iter_mut()
-            .rev()
-            .find_map(|scope| scope.get_mut(spelling))
+            .iter()
+            .rposition(|scope| scope.contains_key(spelling))
         {
+            let binding = &self.scopes[scope][spelling];
             if reachable
                 && !failed
                 && binding.kind == BindingKind::Variable
                 && ty.is_some()
                 && (binding.ty.is_none() || converted)
             {
+                self.before_change(scope, spelling);
+                let binding = self.scopes[scope]
+                    .get_mut(spelling)
+                    .expect("existing binding");
                 if binding.ty != ty && converted {
                     binding.type_origin = Some(name);
                 }
@@ -989,6 +1011,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     binding.failed = false;
                 }
             }
+            let binding = &self.scopes[scope][spelling];
             if let Some(pending) = binding.pending {
                 self.inference.observe(pending, name.range());
             } else if let Some(ty) = &binding.ty {

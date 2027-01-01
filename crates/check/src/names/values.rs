@@ -49,6 +49,10 @@ impl<'a> Path<'a> {
         let Some(previous) = previous else {
             return true;
         };
+        if parent.kind() == Suite && !body.flows_through(previous) {
+            self.stop = true;
+            return false;
+        }
         let truth = |node| body.known_value(node).and_then(Known::boolean);
         if parent.kind() == NodeKind::Conditional {
             let mut parts = nodes(parent);

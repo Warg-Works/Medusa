@@ -106,8 +106,8 @@ impl<'a> Graph<'a> {
                         Exit::Return
                     }
                 }
-                Break => Exit::Jump(targets.map_or(next, |targets| targets.exit)),
-                Continue => Exit::Jump(targets.map_or(next, |targets| targets.repeat)),
+                Break => targets.map_or(Exit::Stop, |targets| Exit::Jump(targets.exit)),
+                Continue => targets.map_or(Exit::Stop, |targets| Exit::Jump(targets.repeat)),
                 _ if body.aborts.contains(&node.id()) => Exit::Stop,
                 _ => Exit::Jump(next),
             };
@@ -172,6 +172,32 @@ fn test<'a>(condition: Option<Node<'a>>, yes: BlockId, no: BlockId, body: &Body<
 }
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn flows_through(&mut self, node: Node<'a>) -> bool {
+        if self.aborts.contains(&node.id()) {
+            return false;
+        }
+        match node.kind() {
+            NodeKind::Return | NodeKind::Break | NodeKind::Continue => false,
+            NodeKind::Suite
+            | NodeKind::If
+            | NodeKind::While
+            | NodeKind::For
+            | NodeKind::Loop
+            | NodeKind::Scope => {
+                if let Some(&result) = self.continuations.get(&node.id()) {
+                    return result;
+                }
+                let (graph, entry) = Graph::new(node, self);
+                let result = graph
+                    .reachable_exits(entry)
+                    .any(|block| matches!(block.exit, Exit::Fallthrough));
+                self.continuations.insert(node.id(), result);
+                result
+            }
+            _ => true,
+        }
+    }
+
     pub(super) fn check_returns(&mut self, function: Node<'a>) {
         let Some(name) = declaration_name(function) else {
             return;

@@ -176,6 +176,10 @@ example = "Function enabled can reach its end without returning bool"
 meaning = "The assignment does not fit its destination type and cannot change it."
 example = "Cannot assign bool to count of type i64"
 
+[M2031]
+meaning = "Control-flow paths do not agree about the type of a binding or result."
+example = "num has different types after this if"
+
 [M2032]
 meaning = "A condition is not Boolean."
 example = "Condition requires bool, found i64"
