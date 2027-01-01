@@ -75,6 +75,9 @@ impl<'a> Records<'a> {
 
 impl Body<'_, '_> {
     pub(super) fn append_context(&self, chain: Node<'_>, arguments: Node<'_>) -> Option<Expected> {
+        if self.constant_append(chain).is_some() {
+            return None;
+        }
         let mut supplied = nodes(arguments);
         if supplied.next()?.kind() == NodeKind::Argument || supplied.next().is_some() {
             return None;
@@ -104,12 +107,16 @@ impl Body<'_, '_> {
                             None
                         };
                     }
-                    self.records.0.get(ty.as_ref())?.get(name.text())?.clone()?
+                    self.place_field_type(&ty, name.text())?
                 }
                 _ => return None,
             };
         }
         None
+    }
+
+    pub(super) fn place_field_type(&self, receiver: &str, field: &str) -> Option<ValueType> {
+        self.records.0.get(receiver)?.get(field)?.clone()
     }
 
     pub(super) fn list_literal(&self, node: Node<'_>) -> Option<ValueType> {
@@ -317,7 +324,7 @@ pub(super) fn sequence_element(ty: &str) -> Option<&str> {
     }
 }
 
-fn index_result(receiver: &str, brackets: Node<'_>) -> Option<ValueType> {
+pub(super) fn index_result(receiver: &str, brackets: Node<'_>) -> Option<ValueType> {
     let mut indices = nodes(brackets);
     let index = indices.next()?;
     if indices.next().is_some() {

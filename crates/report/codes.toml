@@ -80,6 +80,10 @@ example = "Source is not formatted"
 meaning = "An interpolated string contains an unpaired closing brace."
 example = "Unpaired brace '}'"
 
+[M2001]
+meaning = "An assignment or mutating operation writes through a constant binding."
+example = "Cannot reassign NUM"
+
 [M2002]
 meaning = "No visible declaration defines the name."
 example = "Unknown name total"

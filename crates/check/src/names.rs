@@ -24,6 +24,7 @@ mod literals;
 mod members;
 mod signatures;
 mod values;
+mod writes;
 pub(crate) use casts::cast_site;
 
 /// The declarations for one visible file name, indexed by overload signature.
@@ -777,6 +778,12 @@ impl<'a, 'b> Body<'a, 'b> {
         expected: Option<&context::Expected>,
         reachable: bool,
     ) {
+        if node.kind() == NodeKind::Assignment
+            && !has_syntax_error(node, self.syntax_errors)
+            && self.constant_assignment(node)
+        {
+            return;
+        }
         if let Some(name) = bind_after
             && !has_syntax_error(node, self.syntax_errors)
         {
@@ -837,6 +844,10 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         let ty = match node.kind() {
             NodeKind::Chain => {
+                if let Some((base, origin)) = self.constant_append(node) {
+                    self.constant_write(base, origin, false, None);
+                    return;
+                }
                 self.collect_list_evidence(node);
                 if self.always_traps(node)
                     || nodes(node).any(|child| self.aborts.contains(&child.id()))
