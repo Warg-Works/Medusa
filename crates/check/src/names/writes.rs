@@ -1,10 +1,82 @@
 //! Find writes to a constant through a binding, field or index.
 
-use super::{Body, members::index_result, nodes, words};
+use super::{
+    Body,
+    context::{Direct, Expected, assignment},
+    members::index_result,
+    nodes, words,
+};
 use report::{Diagnostic, Span};
+use std::ops::Range;
 use syntax::{Element, Node, NodeKind, Token};
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn fixed_assignment_context(
+        &self,
+        parent: Node<'_>,
+        child: Node<'_>,
+    ) -> Option<Expected> {
+        if parent.kind() != NodeKind::Assignment {
+            return None;
+        }
+        let (target, operator, rhs) = assignment(parent)?;
+        if rhs.id() != child.id() || target.kind() == NodeKind::Name {
+            return None;
+        }
+        let ty = self.expression_type(target)?;
+        Some(Expected {
+            ty,
+            direct: if operator.text() == "=" {
+                Direct::Literal
+            } else {
+                Direct::Compound
+            },
+        })
+    }
+
+    pub(super) fn fixed_assignment(&mut self, node: Node<'a>) {
+        let Some((target, _, value)) = assignment(node) else {
+            return;
+        };
+        if self.failed.contains(&target.id()) || self.failed.contains(&value.id()) {
+            return;
+        }
+        if let Some(expected) = self.expression_type(target)
+            && let Some(actual) = self.type_for_contract(value, &expected)
+            && actual != expected
+        {
+            let origin = self.origins.get(&target.id()).copied().or_else(|| {
+                let root = place_root(target)?;
+                self.local(root.text())
+                    .and_then(|binding| binding.origin)
+                    .or_else(|| self.headers.get(root.text()).map(|header| header.first))
+            });
+            self.assignment_error(target.text(), target.range(), &expected, &actual, origin);
+        }
+    }
+
+    pub(super) fn assignment_error(
+        &mut self,
+        name: &str,
+        place: Range<u32>,
+        expected: &str,
+        actual: &str,
+        origin: Option<Token<'_>>,
+    ) {
+        let mut error = Diagnostic::error(
+            "M2030",
+            format!("Cannot assign {actual} to {name} of type {expected}"),
+        )
+        .at(Span::new(self.source, place));
+        if let Some(origin) = origin {
+            error = error.with_related(
+                format!("{expected} declared here"),
+                Span::new(self.source, origin.range()),
+            );
+        }
+        self.checked.diagnostics.push(error);
+    }
+
     pub(super) fn constant_assignment(&mut self, assignment: Node<'a>) -> bool {
         use NodeKind::{List, Tuple};
         let mut syntax = assignment.children();

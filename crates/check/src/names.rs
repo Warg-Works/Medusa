@@ -323,6 +323,7 @@ enum BindingKind {
 /// The identity and current type of a local declaration.
 struct Binding<'a> {
     origin: Option<Token<'a>>,
+    type_origin: Option<Token<'a>>,
     kind: BindingKind,
     ty: Option<ValueType>,
     pending: Option<Pending>,
@@ -369,7 +370,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         if let Some(binding) = self.local(name) {
                             let known = binding.known;
                             let (origin, failed, pending, ty) = (
-                                binding.origin,
+                                binding.type_origin.or(binding.origin),
                                 binding.failed,
                                 binding.pending,
                                 binding.ty.clone(),
@@ -543,6 +544,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             route.includes(node).then(|| expected.clone())
                         })
                         .or_else(|| frame.call.as_mut().and_then(|call| call.context(node)))
+                        .or_else(|| self.fixed_assignment_context(frame.node, node))
                         .or_else(|| {
                             first_arguments
                                 .then(|| self.append_context(frame.node, node))
@@ -617,6 +619,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         let scope = self.scopes.last_mut().expect("function scope");
                         scope.entry(name.text()).or_insert(Binding {
                             origin: Some(name),
+                            type_origin: None,
                             kind: BindingKind::Fixed,
                             ty,
                             pending: None,
@@ -635,6 +638,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 "value",
                 Binding {
                     origin: None,
+                    type_origin: None,
                     kind: BindingKind::Fixed,
                     ty: None,
                     pending: None,
@@ -723,6 +727,7 @@ impl<'a, 'b> Body<'a, 'b> {
             spelling,
             Binding {
                 origin: Some(name),
+                type_origin: None,
                 kind,
                 ty,
                 pending: None,
@@ -779,11 +784,13 @@ impl<'a, 'b> Body<'a, 'b> {
         expected: Option<&context::Expected>,
         reachable: bool,
     ) {
-        if node.kind() == NodeKind::Assignment
-            && !has_syntax_error(node, self.syntax_errors)
-            && self.constant_assignment(node)
-        {
-            return;
+        if node.kind() == NodeKind::Assignment && !has_syntax_error(node, self.syntax_errors) {
+            if self.constant_assignment(node) {
+                return;
+            }
+            if bind_after.is_none() {
+                self.fixed_assignment(node);
+            }
         }
         if let Some(name) = bind_after
             && !has_syntax_error(node, self.syntax_errors)
@@ -932,12 +939,35 @@ impl<'a, 'b> Body<'a, 'b> {
             return;
         }
         self.literal_context(rhs, None);
-        let ty = self.expression_type(rhs);
+        let current = self.local(spelling).and_then(|binding| {
+            binding
+                .ty
+                .clone()
+                .or_else(|| self.inference.known(binding.pending?))
+        });
+        let ty = self.type_for_contract(rhs, current.as_deref().unwrap_or(""));
         let known = (kind == BindingKind::Constant)
             .then(|| self.known_value(rhs))
             .flatten();
         let mut pending = self.pending.get(&rhs.id()).copied();
         let failed = self.failed.contains(&rhs.id());
+        let converted = self.conversions.contains(&rhs.id());
+        if let Some(binding) = self.local(spelling)
+            && let Some(expected) = current
+            && let Some(actual) = &ty
+            && actual != &expected
+            && !failed
+            && !(binding.kind == BindingKind::Variable && converted)
+        {
+            self.assignment_error(
+                spelling,
+                name.range(),
+                &expected,
+                actual,
+                binding.type_origin.or(binding.origin),
+            );
+            return;
+        }
         if let Some(binding) = self
             .scopes
             .iter_mut()
@@ -945,12 +975,16 @@ impl<'a, 'b> Body<'a, 'b> {
             .find_map(|scope| scope.get_mut(spelling))
         {
             if reachable
+                && !failed
                 && binding.kind == BindingKind::Variable
                 && ty.is_some()
-                && (binding.ty.is_none() || self.conversions.contains(&rhs.id()))
+                && (binding.ty.is_none() || converted)
             {
+                if binding.ty != ty && converted {
+                    binding.type_origin = Some(name);
+                }
                 binding.ty = ty;
-                if self.conversions.contains(&rhs.id()) {
+                if converted {
                     binding.pending = None;
                     binding.failed = false;
                 }

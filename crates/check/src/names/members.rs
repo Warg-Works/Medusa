@@ -11,7 +11,13 @@ use std::collections::{HashMap, hash_map::Entry};
 use syntax::{Node, NodeKind, Token, TokenKind};
 
 /// Declared record members, indexed separately from values in local scope.
-pub(super) struct Records<'a>(HashMap<&'a str, HashMap<&'a str, Option<ValueType>>>);
+pub(super) struct Records<'a>(HashMap<&'a str, HashMap<&'a str, Member<'a>>>);
+
+/// The type and declaration location of a record member.
+struct Member<'a> {
+    ty: Option<ValueType>,
+    name: Token<'a>,
+}
 
 impl<'a> Records<'a> {
     pub(super) fn collect(
@@ -49,16 +55,19 @@ impl<'a> Records<'a> {
                         if let Some(name) = words(member).last()
                             && let Entry::Vacant(entry) = fields.entry(name.text())
                         {
-                            entry.insert(
-                                nodes(member)
+                            entry.insert(Member {
+                                ty: nodes(member)
                                     .find(|node| node.kind() != NodeKind::Attribute)
                                     .and_then(|annotation| types.annotation(annotation)),
-                            );
+                                name,
+                            });
                         }
                     }
                     Some(member) if member.kind() == NodeKind::Function => {
                         if let Some(name) = declaration_name(member) {
-                            fields.entry(name.text()).or_insert(None);
+                            fields
+                                .entry(name.text())
+                                .or_insert(Member { ty: None, name });
                         }
                     }
                     Some(_) => {}
@@ -116,7 +125,7 @@ impl Body<'_, '_> {
     }
 
     pub(super) fn place_field_type(&self, receiver: &str, field: &str) -> Option<ValueType> {
-        self.records.0.get(receiver)?.get(field)?.clone()
+        self.records.0.get(receiver)?.get(field)?.ty.clone()
     }
 
     pub(super) fn list_literal(&self, node: Node<'_>) -> Option<ValueType> {
@@ -152,6 +161,15 @@ impl Body<'_, '_> {
                         parts.next();
                         self.member_call(&receiver, member)
                     } else {
+                        if parts.peek().is_none()
+                            && let Some(field) = self
+                                .records
+                                .0
+                                .get(receiver.as_ref())
+                                .and_then(|fields| fields.get(member.text()))
+                        {
+                            self.origins.insert(node.id(), field.name);
+                        }
                         self.field(&receiver, member)
                     }
                 }
@@ -250,7 +268,7 @@ impl Body<'_, '_> {
     fn field(&mut self, receiver: &str, member: Token<'_>) -> Option<ValueType> {
         let fields = self.records.0.get(receiver)?;
         if let Some(ty) = fields.get(member.text()) {
-            return ty.clone();
+            return ty.ty.clone();
         }
         self.checked.diagnostics.push(
             Diagnostic::error(

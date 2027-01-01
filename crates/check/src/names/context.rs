@@ -75,6 +75,9 @@ impl<'a> Body<'a, '_> {
             ),
             Assignment => {
                 let (target, operator, rhs) = assignment(parent)?;
+                if target.kind() != Name {
+                    return None;
+                }
                 let local = self.local(target.text())?;
                 let ty = local
                     .ty
@@ -136,11 +139,7 @@ fn propagated(inherited: Option<&Expected>) -> Option<&ValueType> {
 pub(super) fn assignment(node: Node<'_>) -> Option<(Node<'_>, Token<'_>, Node<'_>)> {
     let mut parts = node.children();
     match (parts.next()?, parts.next()?, parts.next()?) {
-        (Element::Node(target), Element::Token(op), Element::Node(rhs))
-            if target.kind() == NodeKind::Name =>
-        {
-            Some((target, op, rhs))
-        }
+        (Element::Node(target), Element::Token(op), Element::Node(rhs)) => Some((target, op, rhs)),
         _ => None,
     }
 }
