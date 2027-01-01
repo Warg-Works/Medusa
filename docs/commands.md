@@ -1,7 +1,7 @@
 # Commands
 
 ```text
-medusa check FILE.dusa [--json]
+medusa check FILE.dusa [--release] [--json]
 medusa fmt [--check] FILE.dusa [--json]
 medusa build --thin INDEX [--release] [--json]
 medusa run --thin INDEX [--release] [--json]
@@ -12,9 +12,11 @@ medusa --version
 
 One file for each call, at most 16 MiB. The extension is `.dusa` in lower case.
 
-- `check` reports grammar mistakes, not wrong names or types.
+- `check` reports grammar, name and type errors, and later-release constructs.
+  It does not change the source or build a program. The default dev profile
+  and `--release` apply the same source checks.
 - `fmt` rewrites the file in the [standard layout](specification/syntax.md#1n3-layout-of-medusa-fmt),
-  which has no settings. A file with errors stays as it was. A symbolic link
+  which has no settings. A file with syntax errors stays as it was. A symbolic link
   stays a link, and the file keeps its permissions.
 - `fmt` replaces the file, so it also rewrites a read-only file in a folder you
   can write to, and other hard links to the file keep the old text.
