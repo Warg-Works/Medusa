@@ -94,19 +94,31 @@ fn dependencies<'a>(
     is_conversion: &impl Fn(&str) -> bool,
     indices: &HashMap<&str, usize>,
 ) -> Option<Vec<(usize, Node<'a>)>> {
-    use NodeKind::*;
     let mut edges = Vec::new();
+    compile_time(initializer, is_conversion, false, |node| {
+        if let Some(&dependency) = indices.get(node.text()) {
+            edges.push((dependency, node));
+        }
+        true
+    })
+    .then_some(edges)
+}
+
+/// Check the expression forms admitted in a constant or freshly built default.
+pub(super) fn compile_time<'a>(
+    initializer: Node<'a>,
+    is_conversion: impl Fn(&str) -> bool,
+    allow_collections: bool,
+    mut name_is_constant: impl FnMut(Node<'a>) -> bool,
+) -> bool {
+    use NodeKind::*;
     // Most expressions are shallow, but left-associated chains need an explicit stack.
     let mut pending = vec![initializer];
     while let Some(node) = pending.pop() {
         let start = pending.len();
         match node.kind() {
             Literal => {}
-            Name => {
-                if let Some(&dependency) = indices.get(node.text()) {
-                    edges.push((dependency, node));
-                }
-            }
+            Name if name_is_constant(node) => {}
             Paren | Tuple | Binary | Comparison | Conditional | Range | Step => {
                 pending.extend(nodes(node));
             }
@@ -114,19 +126,22 @@ fn dependencies<'a>(
                 pending.extend(nodes(node));
             }
             Chain => {
-                let cast = cast_site(node)?;
-                if !is_conversion(cast.callee.text()) {
-                    return None;
-                }
+                let Some(cast) = cast_site(node).filter(|cast| is_conversion(cast.callee.text()))
+                else {
+                    return false;
+                };
                 pending
                     .extend(nodes(cast.arguments).filter(|argument| argument.kind() != Argument));
             }
+            List | Set | Dict | Pair if allow_collections => {
+                pending.extend(nodes(node));
+            }
             Argument => pending.extend(nodes(node)),
-            _ => return None,
+            _ => return false,
         }
         pending[start..].reverse();
     }
-    Some(edges)
+    true
 }
 
 fn constant_order<'a>(

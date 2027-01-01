@@ -148,6 +148,14 @@ example = "Integer exponent -1 must not be negative"
 meaning = "The visible value is not callable."
 example = "Cannot call sum because its type is f64"
 
+[M2022]
+meaning = "A required positional parameter follows one with a default."
+example = "Required positional parameter size follows an optional parameter"
+
+[M2023]
+meaning = "A parameter default is not a pure compile-time expression of its declared type."
+example = "Default for enabled has type i64, expected bool"
+
 [M6001]
 meaning = "The native library and compiler disagree on a required version."
 example = "The native library has LLVM 22.1, but Medusa needs LLVM 23.1."

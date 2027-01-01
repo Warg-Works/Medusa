@@ -4,8 +4,9 @@ use crate::declarations::{ValueName, check_constants, value_name};
 use crate::inference::{Inference, Pending, fits_integer_literal};
 use crate::scalar::Known;
 use crate::types::{TypeNames, ValueType, scalar_name};
-use crate::{Checked, has_syntax_error, intact_parameters};
+use crate::{Checked, has_syntax_error};
 use report::{Diagnostic, Source, Span};
+use signatures::Signature;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::Arc;
 use syntax::{Element, Node, NodeKind, Token, TokenKind};
@@ -19,6 +20,7 @@ mod deferred;
 mod division;
 mod literals;
 mod members;
+mod signatures;
 mod values;
 pub(crate) use casts::cast_site;
 
@@ -63,6 +65,7 @@ pub(super) fn check(
         syntax_errors,
     );
     let mut headers = Headers::new();
+    let mut signatures = HashMap::new();
     for &declaration in &declarations {
         let names = if declaration.kind() == NodeKind::Import {
             import_names(declaration)
@@ -74,9 +77,10 @@ pub(super) fn check(
                 let Some(parameters) = child(declaration, NodeKind::Parameters) else {
                     continue;
                 };
-                if !intact_parameters(parameters, syntax_errors) {
+                let Some(contract) = Signature::read(declaration, &types, syntax_errors) else {
                     continue;
-                }
+                };
+                signatures.insert(declaration.id(), contract);
                 Some(signature(declaration, parameters, &types))
             } else {
                 None
@@ -115,6 +119,7 @@ pub(super) fn check(
             let mut body = Body {
                 source,
                 headers: &headers,
+                signatures: &signatures,
                 types: &types,
                 records: &records,
                 checked,
@@ -325,6 +330,7 @@ type Scope<'a> = HashMap<&'a str, Binding<'a>>;
 struct Body<'a, 'b> {
     source: &'b Arc<Source>,
     headers: &'b Headers<'a>,
+    signatures: &'b HashMap<usize, Signature<'a>>,
     types: &'b TypeNames<'a>,
     records: &'b members::Records<'a>,
     checked: &'b mut Checked,
@@ -425,6 +431,9 @@ impl<'a> Body<'a, '_> {
                         } else {
                             (None, None)
                         };
+                        if kind == Parameter {
+                            skip = self.impure_default(node);
+                        }
                         let mut pattern = None;
                         if let Some((cast, _)) = self.visible_cast(node) {
                             self.cast_arguments.insert(cast.arguments.id());
@@ -447,7 +456,15 @@ impl<'a> Body<'a, '_> {
                         let (result_type, expression_body) = match kind {
                             Function => {
                                 let (result, body) = context::function_values(node);
-                                (result.and_then(|ty| self.types.annotation(ty)), body)
+                                let ty = if let Some(signature) = self.signatures.get(&node.id()) {
+                                    signature.result.clone()
+                                } else {
+                                    result.map_or_else(
+                                        || Some("unit".into()),
+                                        |ty| self.types.annotation(ty),
+                                    )
+                                };
+                                (ty, body)
                             }
                             Closure => (None, None),
                             _ => (
@@ -552,6 +569,16 @@ impl<'a> Body<'a, '_> {
             }
         }
         if matches!(node.kind(), Function | Closure) {
+            if node.kind() == Function {
+                if let Some(signature) = self.signatures.get(&node.id()) {
+                    self.declare_parameters(signature);
+                    return;
+                }
+                if let Some(signature) = Signature::read(node, self.types, self.syntax_errors) {
+                    self.declare_parameters(&signature);
+                    return;
+                }
+            }
             if let Some(parameters) = child(node, Parameters) {
                 for parameter in nodes(parameters).filter(|item| item.kind() == Parameter) {
                     if let Some(name) = words(parameter).last() {
@@ -565,7 +592,7 @@ impl<'a> Body<'a, '_> {
                         let ty = nodes(parameter)
                             .find(|node| node.kind() != Attribute)
                             .and_then(|annotation| self.types.annotation(annotation));
-                        // Signature validation checks parameter-list duplicates.
+                        // For closures and recovered headers, keep the first binding.
                         let scope = self.scopes.last_mut().expect("function scope");
                         scope.entry(name.text()).or_insert(Binding {
                             origin: Some(name),
@@ -838,6 +865,10 @@ impl<'a> Body<'a, '_> {
             }
             NodeKind::List => self.list_literal(node),
             NodeKind::Interpolated => Some("str".into()),
+            NodeKind::Parameter => {
+                self.check_default(node);
+                None
+            }
             _ => None,
         };
         if let Some(ty) = ty {
