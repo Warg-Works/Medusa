@@ -733,8 +733,8 @@ impl<'a, 'b> Body<'a, 'b> {
                             && !has_syntax_error(node, self.syntax_errors))
                         .then(|| multiple::Multiple::read(node))
                         .flatten();
-                        if kind == Parameter {
-                            skip = self.impure_default(node);
+                        if kind == Parameter && has_syntax_error(node, self.syntax_errors) {
+                            skip = annotated_value(node).map(|(_, value)| value.id());
                         }
                         let mut pattern = None;
                         if let Some((cast, _)) = self.visible_cast(node) {

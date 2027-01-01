@@ -332,7 +332,10 @@ impl<'a> Postfix<'a> {
             return false;
         };
         // Reject a malformed append call before reporting a write to the constant.
-        if member.text() != "append" || body.check_builtin_arguments(member, args, APPEND) {
+        if member.text() != "append"
+            || body.has_failure(args)
+            || body.check_builtin_arguments(member, args, APPEND)
+        {
             body.constant_write(place, false, None);
         } else if let Some(pending) = place.pending {
             body.inference.report_type_error(pending);

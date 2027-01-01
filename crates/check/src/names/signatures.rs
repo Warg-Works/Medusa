@@ -242,11 +242,15 @@ impl<'a> Body<'a, '_> {
         }
     }
 
-    pub(super) fn impure_default(&mut self, node: Node<'a>) -> Option<usize> {
-        let (annotation, value) = annotated_value(node)?;
-        let name = words(node).last()?;
-        if has_syntax_error(node, self.syntax_errors) {
-            return Some(value.id());
+    pub(super) fn check_default(&mut self, node: Node<'a>) {
+        let Some((annotation, value)) = annotated_value(node) else {
+            return;
+        };
+        let Some(name) = words(node).last() else {
+            return;
+        };
+        if self.has_failure(value) || has_syntax_error(node, self.syntax_errors) {
+            return;
         }
         let pure = compile_time(
             value,
@@ -264,31 +268,20 @@ impl<'a> Body<'a, '_> {
                         .is_some_and(|header| header.constant)
             },
         );
-        if pure {
-            return None;
-        }
-        self.mark_failed(value);
-        self.default_error(
-            name,
-            annotation,
-            value,
-            format!(
-                "Default for {} must be a pure compile-time expression",
-                name.text()
-            ),
-        );
-        Some(value.id())
-    }
-
-    pub(super) fn check_default(&mut self, node: Node<'a>) {
-        let Some((annotation, value)) = annotated_value(node) else {
-            return;
-        };
-        if self.has_failure(value) {
+        if !pure {
+            self.mark_failed(value);
+            self.default_error(
+                name,
+                annotation,
+                value,
+                format!(
+                    "Default for {} must be a pure compile-time expression",
+                    name.text()
+                ),
+            );
             return;
         }
-        if let (Some(name), Some(expected)) =
-            (words(node).last(), self.types.annotation(annotation))
+        if let Some(expected) = self.types.annotation(annotation)
             && let Some(actual) = self.type_for_contract(value, &expected)
             && actual != expected
         {

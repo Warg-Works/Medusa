@@ -24,6 +24,27 @@ pub(super) struct ConstantPlace<'a> {
     pub(super) pending: Option<Pending>,
 }
 
+/// The spelling of a replacement value, used only when the help is short.
+pub(super) struct ConstantUpdate<'a> {
+    operator: Token<'a>,
+    value: Node<'a>,
+}
+
+impl ConstantUpdate<'_> {
+    fn advice(self, name: &str) -> Option<String> {
+        let value = self.value.text();
+        if value.chars().take(61).count() > 60 || value.contains(['\r', '\n']) {
+            return None;
+        }
+        let op = self.operator.text().trim_end_matches('=');
+        Some(if op.is_empty() {
+            format!("Use a new variable for {value}.")
+        } else {
+            format!("Use a new variable for {name} {op} {value}.")
+        })
+    }
+}
+
 impl<'a> Body<'a, '_> {
     pub(super) fn initializer_value(
         &mut self,
@@ -230,10 +251,14 @@ impl<'a> Body<'a, '_> {
         use NodeKind::{List, Tuple};
         let mut syntax = assignment.children();
         let mut targets = Vec::new();
+        let mut operator = None;
         for part in syntax.by_ref() {
             match part {
                 Element::Node(target) => targets.push(target),
-                Element::Token(op) if op.text().ends_with('=') => break,
+                Element::Token(op) if op.text().ends_with('=') => {
+                    operator = Some(op);
+                    break;
+                }
                 _ => {}
             }
         }
@@ -241,6 +266,7 @@ impl<'a> Body<'a, '_> {
             Element::Node(rhs) => Some(rhs),
             _ => None,
         });
+        let update = operator.zip(rhs);
         let mut rejected = false;
         targets.reverse();
         while let Some(target) = targets.pop() {
@@ -251,7 +277,11 @@ impl<'a> Body<'a, '_> {
                 continue;
             }
             if let Some(place) = self.constant_place(target) {
-                self.constant_write(place, target.kind() == NodeKind::Name, rhs);
+                self.constant_write(
+                    place,
+                    target.kind() == NodeKind::Name,
+                    update.map(|(operator, value)| ConstantUpdate { operator, value }),
+                );
                 rejected = true;
             }
         }
@@ -280,7 +310,7 @@ impl<'a> Body<'a, '_> {
             pending,
         }: ConstantPlace<'a>,
         reassign: bool,
-        rhs: Option<Node<'a>>,
+        update: Option<ConstantUpdate<'a>>,
     ) {
         if let Some(pending) = pending {
             self.inference.report_type_error(pending);
@@ -295,8 +325,8 @@ impl<'a> Body<'a, '_> {
             .at(Span::new(self.source, base.range()))
             .with_related("declared", Span::new(self.source, origin.range()))
             .with_cause(format!("{name} is a constant."));
-        if reassign && let Some(value) = rhs {
-            error = error.with_help(format!("Use a new variable for {}.", value.text()));
+        if reassign && let Some(help) = update.and_then(|update| update.advice(name)) {
+            error = error.with_help(help);
         }
         self.checked.diagnostics.push(error);
     }
