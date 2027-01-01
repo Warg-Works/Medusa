@@ -145,6 +145,22 @@ impl Graph {
 }
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn check_loop_jump(&mut self, node: Node<'a>) {
+        if self.loop_index(self.first_join).is_some() || has_syntax_error(node, self.syntax_errors)
+        {
+            return;
+        }
+        if let Some(keyword) = tokens(node).next() {
+            self.checked.diagnostics.push(
+                Diagnostic::error(
+                    "M2027",
+                    format!("{} requires a loop in this body", keyword.text()),
+                )
+                .at(Span::new(self.source, keyword.range())),
+            );
+        }
+    }
+
     pub(super) fn finish_edge(
         &mut self,
         node: Node<'a>,

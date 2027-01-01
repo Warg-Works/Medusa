@@ -992,6 +992,10 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
                 None
             }
+            NodeKind::Break | NodeKind::Continue => {
+                self.check_loop_jump(node);
+                None
+            }
             NodeKind::List => self.list_literal(node),
             NodeKind::Tuple if nodes(node).next().is_none() => Some("unit".into()),
             NodeKind::Interpolated => Some("str".into()),

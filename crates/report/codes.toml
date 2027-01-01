@@ -172,6 +172,10 @@ example = "Argument x has type bool, expected int"
 meaning = "A reachable exit does not return the declared result type."
 example = "Function f returns bool, expected int"
 
+[M2027]
+meaning = "A break or continue has no enclosing loop in the same function or closure."
+example = "break requires a loop in this body"
+
 [M2030]
 meaning = "The assignment does not fit its destination type and cannot change it."
 example = "Cannot assign bool to n of type i64"
