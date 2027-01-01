@@ -3,6 +3,7 @@
 use super::{
     Body,
     context::{Direct, Expected, assignment},
+    flow::OperationKind,
     members::index_result,
     nodes, words,
 };
@@ -38,21 +39,37 @@ impl<'a> Body<'a, '_> {
         let Some((target, _, value)) = assignment(node) else {
             return;
         };
-        if self.failed.contains(&target.id()) || self.failed.contains(&value.id()) {
+        if self.failed.contains(&target.id())
+            || self.failed.contains(&value.id())
+            || self.never(value)
+        {
             return;
         }
-        if let Some(expected) = self.expression_type(target)
-            && let Some(actual) = self.type_for_contract(value, &expected)
-            && actual != expected
+        let expected = self.expression_type(target);
+        let origin = place_root(target).and_then(|root| {
+            self.local(root.text())
+                .and_then(|binding| binding.origin)
+                .or_else(|| self.headers.get(root.text()).map(|header| header.first))
+        });
+        if let Some(expected) = &expected
+            && let Some(actual) = self.type_for_contract(value, expected)
+            && &actual != expected
         {
-            let origin = self.origins.get(&target.id()).copied().or_else(|| {
-                let root = place_root(target)?;
-                self.local(root.text())
-                    .and_then(|binding| binding.origin)
-                    .or_else(|| self.headers.get(root.text()).map(|header| header.first))
-            });
-            self.assignment_error(target.text(), target.range(), &expected, &actual, origin);
+            self.assignment_error(
+                target.text(),
+                target.range(),
+                expected,
+                &actual,
+                self.origins.get(&target.id()).copied().or(origin),
+            );
+            return;
         }
+        self.operation(
+            OperationKind::Write,
+            target.range(),
+            origin.map(|origin| origin.range().start),
+            expected,
+        );
     }
 
     pub(super) fn assignment_error(

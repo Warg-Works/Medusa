@@ -1,6 +1,6 @@
 //! Track compile-time scalar values and skip reporting failures on excluded paths.
 
-use super::{Body, comparison::Comparison, nodes, tokens};
+use super::{Body, comparison::Comparison, flow::BlockId, nodes, tokens};
 use crate::{
     numbers::integer_type,
     scalar::{Integer, Known},
@@ -9,23 +9,37 @@ use crate::{
 use report::{Diagnostic, Span};
 use syntax::{Node, NodeKind, Token};
 
-/// Reachability of a node and whether its preceding children exclude the next one.
+/// The open ends of a structured region while its children are being visited.
 pub(super) struct Path<'a> {
-    pub(super) reachable: bool,
+    pub(super) end: Option<BlockId>,
     previous: Option<Node<'a>>,
-    stop: bool,
+    attached: bool,
+    alternate: Option<BlockId>,
+    merge: Option<BlockId>,
     logical_stop: Option<bool>,
     comparison: Option<Comparison<'a>>,
 }
 
 impl<'a> Path<'a> {
-    pub(super) fn new(node: Node<'a>, reachable: bool) -> Self {
+    pub(super) fn new(node: Node<'a>, entry: BlockId, body: &mut Body<'a, '_>) -> Self {
+        let logical_stop = logical(node);
+        let comparison = (node.kind() == NodeKind::Comparison).then(|| Comparison::new(node));
+        let merge = (logical_stop.is_some()
+            || comparison.is_some()
+            || node.kind() == NodeKind::Conditional)
+            .then(|| body.graph.target(entry));
+        let end = match node.kind() {
+            NodeKind::While | NodeKind::Loop => body.loop_header(entry),
+            _ => entry,
+        };
         Self {
-            reachable,
+            end: Some(end),
             previous: None,
-            stop: false,
-            logical_stop: logical(node),
-            comparison: (node.kind() == NodeKind::Comparison).then(|| Comparison::new(node)),
+            attached: false,
+            alternate: None,
+            merge,
+            logical_stop,
+            comparison,
         }
     }
 
@@ -34,67 +48,111 @@ impl<'a> Path<'a> {
         body: &mut Body<'a, '_>,
         parent: Node<'a>,
         child: Node<'a>,
-    ) -> bool {
-        use NodeKind::{Else, ElseIf, If, Suite, While};
-        let previous = self.previous.replace(child);
-        if let Some(comparison) = &mut self.comparison {
-            if let Some(previous) = previous {
-                comparison.operand(body, previous);
-            }
-            return self.reachable && !comparison.stopped();
-        }
-        if !self.reachable || self.stop {
-            return false;
-        }
-        let Some(previous) = previous else {
-            return true;
-        };
-        if parent.kind() == Suite && !body.flows_through(previous) {
-            self.stop = true;
-            return false;
-        }
+    ) -> BlockId {
+        use NodeKind::*;
         let truth = |node| body.known_value(node).and_then(Known::boolean);
-        if parent.kind() == NodeKind::Conditional {
-            let mut parts = nodes(parent);
-            let Some(first) = parts.next() else {
-                return true;
-            };
-            return match parts.next().and_then(truth) {
-                Some(yes) => yes == (child.id() == first.id()),
-                None => true,
-            };
-        }
-        if let Some(stop) = self.logical_stop
-            && truth(previous) == Some(stop)
-        {
-            self.stop = true;
-            return false;
-        }
-        match (parent.kind(), child.kind()) {
-            (If | ElseIf | While, Suite) if body.aborts.contains(&previous.id()) => {
-                self.stop = true;
-                false
+        let from = match (parent.kind(), child.kind(), self.previous.replace(child)) {
+            (If | ElseIf, Suite, previous) => {
+                let truth = previous.and_then(truth);
+                let (yes, no) = body.graph.branch(self.end, truth);
+                self.end = no;
+                yes
             }
-            (If | ElseIf | While, Suite) => truth(previous) != Some(false),
-            (If, ElseIf | Else) => {
-                let condition = if previous.kind() == ElseIf {
-                    nodes(previous).next()
+            (While | For, Suite, previous) => {
+                let truth = (parent.kind() == While)
+                    .then(|| previous.and_then(truth))
+                    .flatten();
+                if parent.kind() == For {
+                    self.end = self.end.map(|end| body.loop_header(end));
+                }
+                let (yes, no) = body.graph.branch(self.end.take(), truth);
+                body.join_implicit_edge(no);
+                yes
+            }
+            (Else | Loop, Suite, _) => self.end.take(),
+            (Conditional, _, Some(previous)) => {
+                if nodes(parent)
+                    .nth(1)
+                    .is_some_and(|test| test.id() == previous.id())
+                {
+                    let truth = truth(previous);
+                    let (yes, no) = body.graph.branch(self.end.take(), truth);
+                    self.alternate = no;
+                    yes
                 } else {
-                    nodes(parent).next()
-                };
-                self.stop = condition.is_some_and(|condition| {
-                    body.aborts.contains(&condition.id()) || truth(condition) == Some(true)
-                });
-                !self.stop
+                    self.alternate.take()
+                }
             }
-            _ => true,
+            (_, _, Some(previous)) if self.logical_stop.is_some() => {
+                let truth = truth(previous).map(|value| Some(value) == self.logical_stop);
+                self.bypass(body, truth);
+                self.end
+            }
+            (_, _, Some(_))
+                if self
+                    .comparison
+                    .as_ref()
+                    .is_some_and(|comparison| comparison.has_pair()) =>
+            {
+                let truth = self
+                    .comparison
+                    .as_ref()
+                    .and_then(|comparison| comparison.result())
+                    .and_then(Known::boolean);
+                self.bypass(body, truth.map(|value| !value));
+                self.end
+            }
+            _ => self.end,
+        };
+        self.attached = from.is_some();
+        from.unwrap_or_else(|| body.graph.detached())
+    }
+
+    fn bypass(&mut self, body: &mut Body<'a, '_>, truth: Option<bool>) {
+        let (stop, go) = body.graph.branch(self.end, truth);
+        if let Some(stop) = stop {
+            body.graph
+                .jump(stop, self.merge.expect("short-circuit merge"));
+        }
+        self.end = go;
+    }
+
+    pub(super) fn completed(
+        &mut self,
+        body: &mut Body<'a, '_>,
+        parent: Node<'a>,
+        child: Node<'a>,
+        end: Option<BlockId>,
+    ) {
+        use NodeKind::*;
+        if let Some(comparison) = &mut self.comparison {
+            comparison.operand(body, child);
+        }
+        let end = if self.attached { end } else { None };
+        match (parent.kind(), child.kind()) {
+            (If | ElseIf | Else | Loop | For | While, Suite) => body.finish_arm(child, end),
+            (Conditional, _)
+                if nodes(parent)
+                    .nth(1)
+                    .is_none_or(|test| test.id() != child.id()) =>
+            {
+                if let Some(end) = end {
+                    body.graph.jump(end, self.merge.expect("conditional merge"));
+                }
+            }
+            _ => self.end = end,
         }
     }
 
     pub(super) fn finish(&mut self, body: &mut Body<'a, '_>, node: Node<'a>) {
-        if let (Some(comparison), Some(last)) = (&mut self.comparison, self.previous) {
-            comparison.operand(body, last);
+        if let Some(comparison) = &self.comparison {
             body.remember_value(node, comparison.result());
+        }
+        if let Some(merge) = self.merge {
+            if let Some(end) = self.end {
+                body.graph.jump(end, merge);
+            }
+            self.end = body.graph.after(merge);
         }
     }
 }
@@ -143,7 +201,7 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn known_value(&self, node: Node<'_>) -> Option<Known> {
-        if self.failed.contains(&node.id()) {
+        if self.failed.contains(&node.id()) || self.never(node) {
             return None;
         }
         if let Some(value) = self.known.get(&node.id()) {
@@ -178,9 +236,7 @@ impl<'a> Body<'a, '_> {
             return self.integer_division(left, right, ty, operator, reachable);
         }
         if reachable && (left.is_none() || right.is_none()) && integer_type(ty).is_some() {
-            self.checked
-                .guarded_operations
-                .record(operator.range(), ty.into());
+            self.guard_operation(operator.range(), ty.into());
         }
         let value = left?.arithmetic(right?, operator.text(), ty);
         self.operation_value(value, operator, reachable)
@@ -227,9 +283,7 @@ impl<'a> Body<'a, '_> {
                     "+" => known,
                     "-" => {
                         if reachable && known.is_none() && integer_type(&ty).is_some() {
-                            self.checked
-                                .guarded_operations
-                                .record(operator.range(), ty.clone());
+                            self.guard_operation(operator.range(), ty.clone());
                         }
                         known.and_then(|value| {
                             self.operation_value(value.negate(&ty), operator, reachable)

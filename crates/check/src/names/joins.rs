@@ -1,7 +1,7 @@
 //! Carry only changed bindings across reachable control-flow edges.
 
-use super::{Binding, Body, nodes, tokens};
-use crate::{scalar::Known, types::ValueType};
+use super::{Binding, Body, flow::BlockId, nodes, tokens};
+use crate::{inference::Inference, types::ValueType};
 use report::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::ops::Range;
@@ -11,20 +11,24 @@ use syntax::{Node, NodeKind};
 type Slot<'a> = (usize, &'a str);
 type Changes<'a> = HashMap<Slot<'a>, Binding<'a>>;
 
-/// Undo log of the current arm and its completed, continuing predecessors.
+/// Entry state and the type evidence collected at a graph target.
 pub(super) struct Join<'a> {
+    node: Node<'a>,
     scope_count: usize,
+    pub(super) target: BlockId,
     undo: Changes<'a>,
-    exits: Vec<Changes<'a>>,
+    paths: usize,
+    exits: HashMap<Slot<'a>, Agreement<'a>>,
     loop_edges: Option<LoopEdges<'a>>,
 }
 
-/// State on loop back edges and at breaks before their local bindings expire.
+/// One header disagreement per binding and the first two differing break types.
 #[derive(Default)]
 struct LoopEdges<'a> {
-    back: Vec<(Node<'a>, Changes<'a>)>,
-    breaks: Vec<Changes<'a>>,
-    values: Vec<(Range<u32>, ValueType)>,
+    header: Option<BlockId>,
+    rejected: HashMap<Slot<'a>, (Node<'a>, Binding<'a>)>,
+    first: Option<(Range<u32>, ValueType)>,
+    conflict: Option<(Range<u32>, ValueType)>,
 }
 
 /// At most two different types are needed to explain a conflict.
@@ -35,17 +39,33 @@ struct Agreement<'a> {
 }
 
 impl<'a> Body<'a, '_> {
-    pub(super) fn begin_join(&mut self, node: Node<'a>) {
+    pub(super) fn begin_join(&mut self, node: Node<'a>, entry: BlockId) {
         self.joins.push(Join {
+            node,
             scope_count: self.scopes.len() - usize::from(node.kind() == NodeKind::For),
+            target: self.graph.target(entry),
             undo: HashMap::new(),
-            exits: Vec::new(),
+            paths: 0,
+            exits: HashMap::new(),
             loop_edges: is_loop(node.kind()).then(LoopEdges::default),
         });
     }
 
+    pub(super) fn loop_header(&mut self, from: BlockId) -> BlockId {
+        let header = self.graph.target(from);
+        self.graph.jump(from, header);
+        if let Some(edges) = self
+            .joins
+            .last_mut()
+            .and_then(|join| join.loop_edges.as_mut())
+        {
+            edges.header = Some(header);
+        }
+        header
+    }
+
     pub(super) fn before_change(&mut self, scope: usize, name: &'a str) {
-        if let Some(join) = self.joins.last_mut()
+        if let Some(join) = self.joins[self.first_join..].last_mut()
             && scope < join.scope_count
         {
             join.undo
@@ -54,18 +74,19 @@ impl<'a> Body<'a, '_> {
         }
     }
 
-    pub(super) fn finish_arm(&mut self, suite: Node<'a>, reachable: bool) {
-        let continues = reachable && self.flows_through(suite);
-        let changes = self.restore_region();
-        let Some(join) = self.joins.last_mut() else {
+    pub(super) fn finish_arm(&mut self, suite: Node<'a>, end: Option<BlockId>) {
+        if self.joins.len() == self.first_join {
             return;
-        };
-        if continues {
-            if let Some(edges) = &mut join.loop_edges {
-                edges.back.push((suite, changes));
-            } else {
-                join.exits.push(changes);
+        }
+        let index = self.joins.len() - 1;
+        if self.joins[index].loop_edges.is_some() {
+            if let Some(end) = end {
+                self.save_loop_edge(index, suite, end);
             }
+            self.restore_region();
+        } else {
+            let changes = self.restore_region();
+            self.arrive(index, end, changes);
         }
     }
 
@@ -83,97 +104,132 @@ impl<'a> Body<'a, '_> {
             .collect()
     }
 
-    pub(super) fn finish_if(&mut self, node: Node<'a>, reachable: bool) {
-        let Some(mut join) = self.joins.pop() else {
-            return;
-        };
-        if !reachable {
-            return;
+    fn arrive(&mut self, index: usize, end: Option<BlockId>, changes: Changes<'a>) -> bool {
+        let join = &mut self.joins[index];
+        if end.is_none_or(|end| !self.graph.jump(end, join.target)) {
+            return false;
         }
-        if self.has_implicit_arm(node) {
-            join.exits.push(Changes::new());
-        }
-        self.join_exits(node, join.exits, &HashSet::new());
-    }
-
-    pub(super) fn save_loop_edge(&mut self, node: Node<'a>) {
-        let Some(index) = self
-            .joins
-            .iter()
-            .rposition(|join| join.loop_edges.is_some())
-        else {
-            return;
-        };
-        let depth = self.joins[index].scope_count;
-        let mut changes = Changes::new();
-        for join in &self.joins[index..] {
-            for &(scope, name) in join.undo.keys() {
-                if scope < depth {
-                    changes
-                        .entry((scope, name))
-                        .or_insert_with(|| self.scopes[scope][name].clone());
+        join.paths += 1;
+        for (slot, binding) in changes {
+            match join.exits.entry(slot) {
+                Entry::Vacant(entry) => {
+                    entry.insert(Agreement {
+                        first: binding,
+                        conflict: None,
+                        paths: 1,
+                    });
+                }
+                Entry::Occupied(mut entry) => {
+                    compare_path(&self.inference, entry.get_mut(), binding);
                 }
             }
         }
-        let value = if node.kind() == NodeKind::Break {
-            match nodes(node).next() {
-                Some(value) if self.aborts.contains(&value.id()) => return,
+        true
+    }
+
+    pub(super) fn join_implicit_edge(&mut self, end: Option<BlockId>) {
+        self.arrive(self.joins.len() - 1, end, Changes::new());
+    }
+
+    pub(super) fn loop_index(&self, first_join: usize) -> Option<usize> {
+        (first_join..self.joins.len())
+            .rev()
+            .find(|&index| self.joins[index].loop_edges.is_some())
+    }
+
+    pub(super) fn save_loop_edge(&mut self, index: usize, node: Node<'a>, end: BlockId) {
+        let depth = self.joins[index].scope_count;
+        if node.kind() == NodeKind::Break {
+            let mut changes = Changes::new();
+            for join in &self.joins[index..] {
+                for &(scope, name) in join.undo.keys() {
+                    if scope < depth {
+                        changes
+                            .entry((scope, name))
+                            .or_insert_with(|| self.scopes[scope][name].clone());
+                    }
+                }
+            }
+            if !self.arrive(index, Some(end), changes) {
+                return;
+            }
+            let value = match nodes(node).next() {
                 Some(value) if !self.failed.contains(&value.id()) => {
                     self.expression_type(value).map(|ty| (value.range(), ty))
                 }
                 Some(_) => None,
                 None => Some((join_place(node), "unit".into())),
+            };
+            if let Some(value) = value {
+                let edges = self.joins[index].loop_edges.as_mut().expect("break target");
+                if let Some(first) = &edges.first {
+                    if first.1 != value.1 {
+                        edges.conflict.get_or_insert(value);
+                    }
+                } else {
+                    edges.first = Some(value);
+                }
             }
-        } else {
-            None
-        };
-        let edges = self.joins[index]
-            .loop_edges
-            .as_mut()
-            .expect("loop edge has a loop");
-        if node.kind() == NodeKind::Break {
-            edges.breaks.push(changes);
-            edges.values.extend(value);
-        } else {
-            edges.back.push((node, changes));
+            return;
         }
-    }
 
-    pub(super) fn finish_loop(&mut self, node: Node<'a>, reachable: bool) {
-        // The suite restored the entry state; all other loop exits use the same entry slots.
-        let Some(mut edges) = self.joins.pop().and_then(|join| join.loop_edges) else {
+        let (loop_join, inner) = self.joins[index..].split_first_mut().expect("loop join");
+        let edges = loop_join.loop_edges.as_mut().expect("back edge target");
+        let Some(header) = edges.header else {
+            self.graph.stop(end, node);
             return;
         };
-        if !reachable {
+        if !self.graph.jump(end, header) {
             return;
         }
-        // A valid back edge leaves the header types unchanged, so the entry
-        // types are the fixed point. A wider header would hide a rejected edge.
-        let mut rejected = HashSet::new();
-        for (site, back) in edges.back {
-            let mut back: Vec<_> = back.into_iter().collect();
-            back.sort_unstable_by_key(|((scope, name), _)| (*scope, *name));
-            for ((scope, name), state) in back {
-                let entry = self.scopes[scope][name].clone();
-                if self
-                    .binding_type(&entry)
-                    .zip(self.binding_type(&state))
+        // The first undo entry is the type at the header. Unchanged slots
+        // cannot disagree, so a back edge needs no snapshot of its bindings.
+        for changes in std::iter::once(&loop_join.undo).chain(inner.iter().map(|join| &join.undo)) {
+            for (&(scope, name), entry) in changes {
+                let slot = (scope, name);
+                if scope >= depth || edges.rejected.contains_key(&slot) {
+                    continue;
+                }
+                let first = loop_join
+                    .undo
+                    .get(&slot)
+                    .or_else(|| inner.iter().find_map(|join| join.undo.get(&slot)))
+                    .unwrap_or(entry);
+                let state = &self.scopes[scope][name];
+                if binding_type(&self.inference, first)
+                    .zip(binding_type(&self.inference, state))
                     .is_some_and(|(a, b)| a != b)
-                    && rejected.insert((scope, name))
                 {
-                    let edge = if site.kind() == NodeKind::Continue {
-                        "continue back edge"
-                    } else {
-                        "fallthrough back edge"
-                    };
-                    self.join_error(node, name, &entry, &state, edge);
+                    edges.rejected.insert(slot, (node, state.clone()));
                 }
             }
         }
-        if self.loop_can_skip(node) {
-            edges.breaks.push(Changes::new());
+    }
+
+    pub(super) fn finish_join(&mut self) -> Option<BlockId> {
+        let join = self.joins.pop().expect("active type join");
+        let node = join.node;
+        let mut rejected = HashSet::new();
+        if let Some(edges) = join.loop_edges {
+            let mut disagreements: Vec<_> = edges.rejected.into_iter().collect();
+            disagreements.sort_unstable_by_key(|((scope, name), _)| (*scope, *name));
+            for ((scope, name), (site, state)) in disagreements {
+                let entry = &self.scopes[scope][name].clone();
+                let edge = if site.kind() == NodeKind::Continue {
+                    "continue back edge"
+                } else {
+                    "fallthrough back edge"
+                };
+                self.join_error(node, name, entry, &state, edge);
+                rejected.insert((scope, name));
+            }
+            if node.kind() == NodeKind::Loop
+                && let Some((place, ty)) = edges.first
+            {
+                self.loop_result(node, place, ty, edges.conflict);
+            }
         }
-        self.join_exits(node, edges.breaks, &rejected);
+        self.join_exits(node, join.exits, join.paths, &rejected);
         for (scope, name) in rejected {
             self.before_change(scope, name);
             self.scopes[scope]
@@ -181,77 +237,42 @@ impl<'a> Body<'a, '_> {
                 .expect("loop entry binding")
                 .failed = true;
         }
-        if node.kind() == NodeKind::Loop {
-            self.loop_result(node, edges.values);
-        }
+        self.graph.after(join.target)
     }
 
-    fn loop_result(&mut self, node: Node<'a>, mut values: Vec<(Range<u32>, ValueType)>) {
-        values.sort_by_key(|(place, _)| place.start);
-        let Some((place, ty)) = values.first() else {
-            return;
-        };
-        if let Some((other, other_ty)) = values.iter().find(|(_, actual)| actual != ty) {
+    fn loop_result(
+        &mut self,
+        node: Node<'a>,
+        place: Range<u32>,
+        ty: ValueType,
+        conflict: Option<(Range<u32>, ValueType)>,
+    ) {
+        if let Some((other, other_ty)) = conflict {
             self.checked.diagnostics.push(
                 Diagnostic::error(
                     "M2031",
                     format!("Loop breaks have different result types: {ty} and {other_ty}"),
                 )
                 .at(Span::new(self.source, join_place(node)))
-                .with_related(
-                    format!("Break returns {ty}"),
-                    Span::new(self.source, place.clone()),
-                )
+                .with_related(format!("Break returns {ty}"), Span::new(self.source, place))
                 .with_related(
                     format!("Break returns {other_ty}"),
-                    Span::new(self.source, other.clone()),
+                    Span::new(self.source, other),
                 ),
             );
         } else {
-            self.remember(node, ty.clone());
+            self.remember(node, ty);
         }
-    }
-
-    fn has_implicit_arm(&self, node: Node<'_>) -> bool {
-        let mut parts = nodes(node);
-        let initial = parts.next();
-        let cuts_off = |condition: Node<'_>| {
-            self.aborts.contains(&condition.id())
-                || self.known_value(condition).and_then(Known::boolean) == Some(true)
-        };
-        !initial.is_some_and(cuts_off)
-            && !parts.any(|part| match part.kind() {
-                NodeKind::Else => true,
-                NodeKind::ElseIf => nodes(part).next().is_some_and(cuts_off),
-                _ => false,
-            })
     }
 
     fn join_exits(
         &mut self,
         node: Node<'a>,
-        exits: Vec<Changes<'a>>,
+        exits: HashMap<Slot<'a>, Agreement<'a>>,
+        count: usize,
         rejected: &HashSet<Slot<'a>>,
     ) {
-        let count = exits.len();
-        let mut agreement: HashMap<_, Agreement<'a>> = HashMap::new();
-        for path in exits {
-            for (slot, binding) in path {
-                match agreement.entry(slot) {
-                    Entry::Vacant(entry) => {
-                        entry.insert(Agreement {
-                            first: binding,
-                            conflict: None,
-                            paths: 1,
-                        });
-                    }
-                    Entry::Occupied(mut entry) => {
-                        self.compare_path(entry.get_mut(), binding);
-                    }
-                }
-            }
-        }
-        let mut agreement: Vec<_> = agreement.into_iter().collect();
+        let mut agreement: Vec<_> = exits.into_iter().collect();
         agreement.sort_unstable_by_key(|((_, name), result)| {
             (
                 result.first.origin.map(|origin| origin.range().start),
@@ -263,7 +284,11 @@ impl<'a> Body<'a, '_> {
                 continue;
             }
             if result.paths < count {
-                self.compare_path(&mut result, self.scopes[scope][name].clone());
+                compare_path(
+                    &self.inference,
+                    &mut result,
+                    self.scopes[scope][name].clone(),
+                );
             }
             if let Some(other) = result.conflict {
                 self.join_error(node, name, &result.first, &other, "exit");
@@ -271,30 +296,6 @@ impl<'a> Body<'a, '_> {
             }
             self.before_change(scope, name);
             self.scopes[scope].insert(name, result.first);
-        }
-    }
-
-    fn compare_path(&self, agreement: &mut Agreement<'a>, incoming: Binding<'a>) {
-        agreement.paths += 1;
-        let current = self.binding_type(&agreement.first);
-        let next = self.binding_type(&incoming);
-        if let (Some(current), Some(next)) = (&current, &next)
-            && current != next
-        {
-            agreement.conflict.get_or_insert(incoming);
-        } else if current.is_none() && next.is_some() {
-            agreement.first = incoming;
-        }
-    }
-
-    fn binding_type(&self, binding: &Binding<'_>) -> Option<ValueType> {
-        if binding.failed {
-            None
-        } else {
-            binding
-                .ty
-                .clone()
-                .or_else(|| self.inference.known(binding.pending?))
         }
     }
 
@@ -317,7 +318,7 @@ impl<'a> Body<'a, '_> {
         let mut origins = [a, b]
             .into_iter()
             .filter_map(|binding| {
-                let ty = self.binding_type(binding)?;
+                let ty = binding_type(&self.inference, binding)?;
                 let origin = binding.type_origin.or(binding.origin)?;
                 Some((origin.range(), ty))
             })
@@ -331,6 +332,32 @@ impl<'a> Body<'a, '_> {
             );
         }
         self.checked.diagnostics.push(error);
+    }
+}
+
+fn compare_path<'a>(
+    inference: &Inference<'a>,
+    agreement: &mut Agreement<'a>,
+    incoming: Binding<'a>,
+) {
+    agreement.paths += 1;
+    let current = binding_type(inference, &agreement.first);
+    let next = binding_type(inference, &incoming);
+    if current.is_some() && next.is_some() && current != next {
+        agreement.conflict.get_or_insert(incoming);
+    } else if current.is_none() && next.is_some() {
+        agreement.first = incoming;
+    }
+}
+
+fn binding_type(inference: &Inference<'_>, binding: &Binding<'_>) -> Option<ValueType> {
+    if binding.failed {
+        None
+    } else {
+        binding
+            .ty
+            .clone()
+            .or_else(|| inference.known(binding.pending?))
     }
 }
 

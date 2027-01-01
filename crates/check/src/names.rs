@@ -5,6 +5,7 @@ use crate::inference::{Inference, Pending, fits_integer_literal};
 use crate::scalar::Known;
 use crate::types::{TypeNames, ValueType, scalar_name};
 use crate::{Checked, has_syntax_error};
+use flow::{BlockId, OperationKind};
 use report::{Diagnostic, Source, Span};
 use signatures::Signature;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -28,6 +29,7 @@ mod signatures;
 mod values;
 mod writes;
 pub(crate) use casts::cast_site;
+pub(crate) use flow::Graph;
 
 /// The declarations for one visible file name, indexed by overload signature.
 struct Header<'a> {
@@ -141,9 +143,10 @@ pub(super) fn check(
                 deferred_diagnostics: Vec::new(),
                 origins: HashMap::new(),
                 cast_arguments: HashSet::new(),
-                aborts: HashSet::new(),
-                continuations: HashMap::new(),
+                graph: Graph::new(),
+                block: 0,
                 joins: Vec::new(),
+                first_join: 0,
             };
             body.check_uses(declaration);
             body.checked
@@ -305,6 +308,8 @@ struct Frame<'a, 'b, I> {
     child_context: Option<(context::Route, context::Expected)>,
     call: Option<calls::BoundCall<'a, 'b>>,
     saw_arguments: bool,
+    outer_graph: Option<(Graph, BlockId, usize)>,
+    function: Option<Node<'a>>,
     path: values::Path<'a>,
 }
 
@@ -337,6 +342,9 @@ struct Binding<'a> {
 
 type Scope<'a> = HashMap<&'a str, Binding<'a>>;
 
+// No source annotation has an empty spelling. This marker stays in the walk.
+const NO_VALUE: &str = "";
+
 /// The visible local bindings and intermediate expression types of one declaration.
 struct Body<'a, 'b> {
     source: &'b Arc<Source>,
@@ -358,18 +366,20 @@ struct Body<'a, 'b> {
     deferred_diagnostics: Vec<Diagnostic>,
     origins: HashMap<usize, Token<'a>>,
     cast_arguments: HashSet<usize>,
-    aborts: HashSet<usize>,
-    continuations: HashMap<usize, bool>,
+    graph: Graph,
+    block: BlockId,
     joins: Vec<joins::Join<'a>>,
+    first_join: usize,
 }
 
 impl<'a, 'b> Body<'a, 'b> {
     fn check_uses(&mut self, declaration: Node<'a>) {
         use NodeKind::*;
-        let mut levels = Vec::new();
-        let mut next = Some((declaration, None, true));
+        let mut levels: Vec<Frame<'a, 'b, _>> = Vec::new();
+        let mut next = Some((declaration, None, 0));
         loop {
-            if let Some((node, expected, reachable)) = next.take() {
+            if let Some((node, expected, entry)) = next.take() {
+                self.block = entry;
                 match node.kind() {
                     Name => {
                         let name = node.text();
@@ -412,9 +422,31 @@ impl<'a, 'b> Body<'a, 'b> {
                             );
                             self.failed.insert(node.id());
                         }
+                        let binding = self.origins.get(&node.id()).map(|name| name.range().start);
+                        self.operation(
+                            OperationKind::Evaluate,
+                            node.range(),
+                            binding,
+                            self.expression_type(node),
+                        );
+                        if let Some(parent) = levels.last_mut() {
+                            parent.path.completed(self, parent.node, node, Some(entry));
+                        }
                     }
-                    Error | Attribute | Import | Generics => {}
+                    Error | Attribute | Import | Generics => {
+                        if let Some(parent) = levels.last_mut() {
+                            parent.path.completed(self, parent.node, node, Some(entry));
+                        }
+                    }
                     kind => {
+                        let outer_graph = matches!(kind, Function | Closure).then(|| {
+                            (
+                                std::mem::replace(&mut self.graph, Graph::new()),
+                                std::mem::replace(&mut self.block, 0),
+                                std::mem::replace(&mut self.first_join, self.joins.len()),
+                            )
+                        });
+                        let entry = self.block;
                         let in_body = matches!(kind, Function | Closure)
                             || levels
                                 .last()
@@ -445,7 +477,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             self.enter_scope(node);
                         }
                         if kind == If || joins::is_loop(kind) {
-                            self.begin_join(node);
+                            self.begin_join(node, entry);
                         }
                         let (mut skip, bind_after) = if in_body {
                             local_binding(node)
@@ -505,6 +537,11 @@ impl<'a, 'b> Body<'a, 'b> {
                             .last()
                             .filter(|frame| kind == Arguments && frame.node.kind() == Chain)
                             .and_then(|frame| self.direct_call(frame.node, node));
+                        let function = match kind {
+                            Function => Some(node),
+                            Closure => None,
+                            _ => levels.last().and_then(|frame| frame.function),
+                        };
                         levels.push(Frame {
                             node,
                             children: evaluation_children(node),
@@ -519,7 +556,9 @@ impl<'a, 'b> Body<'a, 'b> {
                             child_context,
                             call,
                             saw_arguments: false,
-                            path: values::Path::new(node, reachable),
+                            outer_graph,
+                            function,
+                            path: values::Path::new(node, entry, self),
                         });
                     }
                 }
@@ -559,26 +598,37 @@ impl<'a, 'b> Body<'a, 'b> {
                                 .then(|| self.append_context(frame.node, node))
                                 .flatten()
                         });
-                    let reachable = frame.path.enter(self, frame.node, node);
-                    next = Some((node, expected, reachable));
+                    let entry = frame.path.enter(self, frame.node, node);
+                    next = Some((node, expected, entry));
                 }
                 Some(_) => {}
                 None => {
                     let mut frame = levels.pop().expect("the current frame exists");
                     let kind = frame.node.kind();
+                    frame.path.finish(self, frame.node);
+                    let mut end = frame.path.end;
+                    if joins::is_loop(kind) || kind == If {
+                        if kind == If {
+                            self.join_implicit_edge(end);
+                        }
+                        end = self.finish_join();
+                    }
+                    self.block = end.unwrap_or_else(|| self.graph.detached());
                     if let Some(call) = frame.call {
                         self.check_arguments(call);
                     }
-                    frame.path.finish(self, frame.node);
-                    if joins::is_loop(kind) {
-                        self.finish_loop(frame.node, frame.path.reachable);
-                    }
+                    let reachable = end.is_some_and(|block| self.graph.reachable(block));
                     self.finish(
                         frame.node,
                         frame.bind_after,
                         frame.expected.as_ref(),
-                        frame.path.reachable,
+                        reachable,
                     );
+                    end = end.and_then(|block| self.finish_edge(frame.node, frame.function, block));
+                    if end.is_none() && frame.outer_graph.is_none() {
+                        self.expressions.insert(frame.node.id(), NO_VALUE.into());
+                        self.pending.remove(&frame.node.id());
+                    }
                     if self.checked.diagnostics.len() != frame.errors_before
                         || nodes(frame.node).any(|child| self.failed.contains(&child.id()))
                     {
@@ -587,26 +637,17 @@ impl<'a, 'b> Body<'a, 'b> {
                     if frame.scope {
                         self.scopes.pop();
                     }
-                    if kind == Suite
-                        && levels.last().is_some_and(|parent| {
-                            matches!(parent.node.kind(), If | ElseIf | Else)
-                                || joins::is_loop(parent.node.kind())
-                        })
-                    {
-                        self.finish_arm(frame.node, frame.path.reachable);
-                    } else if kind == If {
-                        self.finish_if(frame.node, frame.path.reachable);
-                    } else if matches!(kind, Break | Continue)
-                        && frame.path.reachable
-                        && levels
-                            .iter()
-                            .rev()
-                            .take_while(|parent| !matches!(parent.node.kind(), Function | Closure))
-                            .any(|parent| joins::is_loop(parent.node.kind()))
-                    {
-                        self.save_loop_edge(frame.node);
-                    }
                     self.settle_open_types();
+                    if let Some((outer, block, first_join)) = frame.outer_graph {
+                        let graph = std::mem::replace(&mut self.graph, outer);
+                        self.checked.bodies.push((frame.node.range(), graph));
+                        self.block = block;
+                        self.first_join = first_join;
+                        end = Some(block);
+                    }
+                    if let Some(parent) = levels.last_mut() {
+                        parent.path.completed(self, parent.node, frame.node, end);
+                    }
                 }
             }
         }
@@ -755,6 +796,12 @@ impl<'a, 'b> Body<'a, 'b> {
         if let Some(ty) = &ty {
             self.checked.occurrences.record(name.range(), ty.clone());
         }
+        self.operation(
+            OperationKind::Declare,
+            name.range(),
+            Some(name.range().start),
+            ty.clone(),
+        );
         self.scopes.last_mut().expect("declaration scope").insert(
             spelling,
             Binding {
@@ -802,11 +849,21 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     fn expression_type(&self, node: Node<'_>) -> Option<ValueType> {
-        self.expressions.get(&node.id()).cloned().or_else(|| {
-            self.pending
-                .get(&node.id())
-                .and_then(|&pending| self.inference.known(pending))
-        })
+        self.expressions
+            .get(&node.id())
+            .filter(|ty| ty.as_ref() != NO_VALUE)
+            .cloned()
+            .or_else(|| {
+                self.pending
+                    .get(&node.id())
+                    .and_then(|&pending| self.inference.known(pending))
+            })
+    }
+
+    fn never(&self, node: Node<'_>) -> bool {
+        self.expressions
+            .get(&node.id())
+            .is_some_and(|ty| ty.as_ref() == NO_VALUE)
     }
 
     fn finish(
@@ -879,7 +936,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     binding.known = known;
                 }
             } else if let Some(rhs) = children.nth(1) {
-                self.assign(name, kind, rhs, reachable);
+                self.assign(name, kind, rhs);
             }
         }
         let ty = match node.kind() {
@@ -889,13 +946,13 @@ impl<'a, 'b> Body<'a, 'b> {
                     return;
                 }
                 self.collect_list_evidence(node);
-                if self.always_traps(node)
-                    || nodes(node).any(|child| self.aborts.contains(&child.id()))
-                {
-                    self.aborts.insert(node.id());
-                }
                 if let Some((site, to)) = self.visible_cast(node) {
-                    self.check_conversion(node, site, to, reachable)
+                    let recovering = !site.exact;
+                    let ty = self.check_conversion(node, site, to.clone(), reachable);
+                    if recovering {
+                        self.conversions.insert(node.id());
+                    }
+                    ty.or_else(|| recovering.then_some(to))
                 } else {
                     self.arithmetic_policy(node)
                         .or_else(|| self.named_division(node, reachable))
@@ -903,9 +960,6 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
             }
             NodeKind::Paren | NodeKind::Prefix => nodes(node).next().and_then(|value| {
-                if self.aborts.contains(&value.id()) {
-                    self.aborts.insert(node.id());
-                }
                 self.wrapped_literal(node, value);
                 if let Some(&pending) = self.pending.get(&value.id()) {
                     self.remember_pending(node, pending);
@@ -941,16 +995,6 @@ impl<'a, 'b> Body<'a, 'b> {
             NodeKind::List => self.list_literal(node),
             NodeKind::Tuple if nodes(node).next().is_none() => Some("unit".into()),
             NodeKind::Interpolated => Some("str".into()),
-            NodeKind::Function => {
-                self.check_returns(node);
-                None
-            }
-            NodeKind::Expression | NodeKind::Arguments | NodeKind::Argument => {
-                if nodes(node).any(|child| self.aborts.contains(&child.id())) {
-                    self.aborts.insert(node.id());
-                }
-                None
-            }
             NodeKind::Parameter => {
                 self.check_default(node);
                 None
@@ -958,6 +1002,12 @@ impl<'a, 'b> Body<'a, 'b> {
             _ => None,
         };
         if let Some(ty) = ty {
+            self.operation(
+                OperationKind::Evaluate,
+                node.range(),
+                None,
+                Some(ty.clone()),
+            );
             self.remember(node, ty);
         }
         if let Some(expected) = expected {
@@ -965,7 +1015,7 @@ impl<'a, 'b> Body<'a, 'b> {
         }
     }
 
-    fn assign(&mut self, name: Token<'a>, kind: BindingKind, rhs: Node<'_>, reachable: bool) {
+    fn assign(&mut self, name: Token<'a>, kind: BindingKind, rhs: Node<'_>) {
         let spelling = name.text();
         if spelling == "_" {
             return;
@@ -985,16 +1035,16 @@ impl<'a, 'b> Body<'a, 'b> {
         let failed = self.failed.contains(&rhs.id());
         let converted = self.conversions.contains(&rhs.id());
         if let Some(binding) = self.local(spelling)
-            && let Some(expected) = current
+            && let Some(expected) = &current
             && let Some(actual) = &ty
-            && actual != &expected
+            && actual != expected
             && !failed
             && !(binding.kind == BindingKind::Variable && converted)
         {
             self.assignment_error(
                 spelling,
                 name.range(),
-                &expected,
+                expected,
                 actual,
                 binding.type_origin.or(binding.origin),
             );
@@ -1006,8 +1056,7 @@ impl<'a, 'b> Body<'a, 'b> {
             .rposition(|scope| scope.contains_key(spelling))
         {
             let binding = &self.scopes[scope][spelling];
-            if reachable
-                && !failed
+            if (!failed || converted)
                 && binding.kind == BindingKind::Variable
                 && ty.is_some()
                 && (binding.ty.is_none() || converted)
@@ -1031,6 +1080,18 @@ impl<'a, 'b> Body<'a, 'b> {
             } else if let Some(ty) = &binding.ty {
                 self.checked.occurrences.record(name.range(), ty.clone());
             }
+            let operation =
+                if converted && binding.ty != current && binding.kind == BindingKind::Variable {
+                    OperationKind::Retype
+                } else {
+                    OperationKind::Assign
+                };
+            self.operation(
+                operation,
+                name.range(),
+                binding.origin.map(|origin| origin.range().start),
+                binding.ty.clone(),
+            );
         } else if !self
             .headers
             .get(spelling)

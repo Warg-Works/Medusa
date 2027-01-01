@@ -55,8 +55,8 @@ impl<'a> Comparison<'a> {
         }
     }
 
-    pub(super) fn stopped(&self) -> bool {
-        self.any_false
+    pub(super) fn has_pair(&self) -> bool {
+        self.next > 0
     }
 
     pub(super) fn result(&self) -> Option<Known> {

@@ -13,7 +13,7 @@ use syntax::{Node, NodeKind};
 pub(crate) struct CastSite<'a> {
     pub(crate) callee: Node<'a>,
     pub(crate) arguments: Node<'a>,
-    exact: bool,
+    pub(super) exact: bool,
 }
 
 pub(crate) fn cast_site(node: Node<'_>) -> Option<CastSite<'_>> {
@@ -126,11 +126,8 @@ impl<'a> Body<'a, '_> {
             }
             self.remember_value(node, converted);
         } else if reachable && (to_integer || to_float) && from != to {
-            self.checked
-                .guarded_operations
-                .record(site.callee.range(), to.clone());
+            self.guard_operation(site.callee.range(), to.clone());
         }
-        self.conversions.insert(node.id());
         Some(to)
     }
 

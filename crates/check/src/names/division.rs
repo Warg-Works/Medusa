@@ -99,9 +99,7 @@ impl<'a> Body<'a, '_> {
         }
         let (Some(Known::Integer(a)), Some(Known::Integer(b))) = (a, b) else {
             if reachable {
-                self.checked
-                    .guarded_operations
-                    .record(operator.range(), ty.into());
+                self.guard_operation(operator.range(), ty.into());
             }
             return None;
         };

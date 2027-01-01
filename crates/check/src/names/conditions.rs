@@ -49,6 +49,12 @@ impl Body<'_, '_> {
             return None;
         }
         let expected = expected.map_or("", |expected| expected.ty.as_ref());
+        if self.never(first) {
+            return self.type_for_contract(last, expected);
+        }
+        if self.never(last) {
+            return self.type_for_contract(first, expected);
+        }
         let a = self.type_for_contract(first, expected)?;
         let b = self.type_for_contract(last, expected)?;
         if a != b {

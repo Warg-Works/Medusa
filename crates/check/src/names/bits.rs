@@ -51,9 +51,7 @@ impl Body<'_, '_> {
         }
         let (Some(Known::Integer(a)), Some(Known::Integer(b))) = (left, right) else {
             if reachable && (shift || op == "**") {
-                self.checked
-                    .guarded_operations
-                    .record(operator.range(), ty.into());
+                self.guard_operation(operator.range(), ty.into());
             }
             return None;
         };

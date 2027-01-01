@@ -32,8 +32,8 @@ impl Occurrences {
 pub struct Checked {
     pub diagnostics: Vec<Diagnostic>,
     occurrences: Occurrences,
-    /// Types and spans of operations whose failure must be checked at run time.
-    guarded_operations: Occurrences,
+    /// Source-located control flow and operations for each checked body.
+    bodies: Vec<(Range<u32>, names::Graph)>,
 }
 
 impl Checked {
@@ -80,7 +80,7 @@ pub fn check(source: &Arc<Source>, parsed: &Parsed) -> Checked {
     let mut checked = Checked {
         diagnostics,
         occurrences: Occurrences::default(),
-        guarded_operations: Occurrences::default(),
+        bodies: Vec::new(),
     };
     availability::check(source, root, &syntax_errors, &mut checked.diagnostics);
     names::check(source, root, &mut checked, &syntax_errors);
