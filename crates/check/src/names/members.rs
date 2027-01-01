@@ -12,6 +12,7 @@ use super::{
 use crate::types::{TypeNames, ValueType};
 use report::{Diagnostic, Span};
 use std::collections::{HashMap, hash_map::Entry};
+use std::ops::Range;
 use syntax::{Node, NodeKind, Token, TokenKind};
 
 /// Declared record members, indexed separately from values in local scope.
@@ -90,95 +91,220 @@ impl<'a> Records<'a> {
     }
 }
 
-impl<'a> Body<'a, '_> {
-    pub(super) fn append_context(&self, chain: Node<'_>, arguments: Node<'_>) -> Option<Expected> {
-        append_argument(arguments)?;
-        let mut parts = nodes(chain).peekable();
-        let base = parts.next()?;
-        let mut ty = self.expression_type(base)?;
-        let mut origin = self
-            .local(base.text())
-            .and_then(|binding| binding.origin)
-            .map(|token| token.range());
-        if let Some(&pending) = self.pending.get(&base.id()) {
-            origin = self.inference.evidence_place(pending).or(origin);
-        }
-        while let Some(part) = parts.next() {
-            ty = match part.kind() {
-                NodeKind::Brackets => self.index_result(&ty, part).ok()??,
-                NodeKind::Member => {
-                    let name = words(part).next()?;
-                    if parts.peek().is_some_and(|node| node.id() == arguments.id()) {
-                        return if name.text() == "append" {
-                            Some(Expected {
-                                ty: list_element(&ty)?.into(),
-                                direct: Direct::Append,
-                                origin,
-                            })
-                        } else {
-                            None
-                        };
-                    }
-                    self.place_field_type(&ty, name.text())?
-                }
-                _ => return None,
-            };
-        }
-        None
+/// The checked prefix of a chain, ready to supply context to its next link.
+pub(super) struct Postfix<'a> {
+    chain: Node<'a>,
+    base: Node<'a>,
+    previous: Option<Node<'a>>,
+    member: Option<Token<'a>>,
+    ty: Option<ValueType>,
+    origin: Option<Token<'a>>,
+    direct: bool,
+    failed: bool,
+    end: u32,
+    propagation: Option<u32>,
+}
+
+impl<'a> Postfix<'a> {
+    pub(super) fn new(chain: Node<'a>) -> Option<Self> {
+        let base = nodes(chain).next()?;
+        Some(Self {
+            chain,
+            base,
+            previous: None,
+            member: None,
+            ty: None,
+            origin: None,
+            direct: true,
+            failed: false,
+            end: base.range().end,
+            propagation: tokens(chain)
+                .find(|token| matches!(token.text(), "?" | "??"))
+                .map(|token| token.range().start),
+        })
     }
 
+    pub(super) fn next(
+        &mut self,
+        body: &mut Body<'a, '_>,
+        child: Option<Node<'a>>,
+        reachable: bool,
+    ) {
+        let Some(part) = std::mem::replace(&mut self.previous, child) else {
+            return;
+        };
+        if part.id() == self.base.id() {
+            self.ty = body.expression_type(part);
+            self.origin = body.origins.get(&part.id()).copied();
+            self.failed = body.failed.contains(&part.id());
+            return;
+        }
+        if self.failed
+            || self
+                .propagation
+                .is_some_and(|stop| stop <= part.range().start)
+        {
+            self.failed = true;
+            self.ty = None;
+            return;
+        }
+        if part.kind() == NodeKind::Member
+            && child.is_some_and(|child| child.kind() == NodeKind::Arguments)
+        {
+            self.member = words(part).next();
+            return;
+        }
+        let errors = body.checked.diagnostics.len();
+        let direct = std::mem::replace(&mut self.direct, false);
+        let place = self.base.range().start..self.end;
+        self.end = part.range().end;
+        if direct && matches!(part.kind(), NodeKind::Arguments | NodeKind::Brackets) {
+            body.collect_list_evidence(self.chain);
+            self.ty = body.expression_type(self.base);
+        }
+        self.ty = self.link(body, part, place, direct, child.is_none(), reachable);
+        self.failed = body.checked.diagnostics.len() != errors || body.failed.contains(&part.id());
+    }
+
+    fn link(
+        &mut self,
+        body: &mut Body<'a, '_>,
+        part: Node<'a>,
+        place: Range<u32>,
+        direct: bool,
+        last: bool,
+        reachable: bool,
+    ) -> Option<ValueType> {
+        let member = self.member.take();
+        if direct && part.kind() == NodeKind::Arguments {
+            if !body.prelude_arguments(self.chain) {
+                return None;
+            }
+            if let Some((site, ty)) = body.visible_cast(self.chain)
+                && site.arguments.id() == part.id()
+            {
+                let recovering = last && !site.exact && self.propagation.is_none();
+                let checked =
+                    body.check_conversion(last.then_some(self.chain), site, ty.clone(), reachable);
+                if recovering {
+                    body.conversions.insert(self.chain.id());
+                }
+                return checked.or_else(|| recovering.then_some(ty));
+            }
+            if let Some(ty) = body
+                .arithmetic_policy(self.chain)
+                .or_else(|| body.named_division(self.chain, reachable))
+            {
+                return Some(ty);
+            }
+            if member.is_none() {
+                return body.call(self.base, part, self.ty.take());
+            }
+        }
+        if let Some(member) = member.or_else(|| {
+            (part.kind() == NodeKind::Member)
+                .then(|| words(part).next())
+                .flatten()
+        }) {
+            if direct && self.base.kind() == NodeKind::Name && body.visible_policy(self.base.text())
+            {
+                if policy(self.base.text(), member.text()).is_none() {
+                    body.member_error("Arithmetic policy", self.base.text(), member);
+                }
+                return None;
+            }
+            let receiver = self.ty.as_ref()?;
+            let args = (part.kind() == NodeKind::Arguments).then_some(part);
+            if let Some(field) = body
+                .records
+                .0
+                .get(receiver.as_ref())
+                .and_then(|fields| fields.get(member.text()))
+            {
+                self.origin = Some(field.name);
+            }
+            return body.member_result(self.chain, receiver, member, args);
+        }
+        let receiver = self.ty.as_ref()?;
+        match part.kind() {
+            NodeKind::Brackets => body.check_index(receiver, place, part),
+            NodeKind::Arguments => {
+                if let Some(result) = callable_result(receiver) {
+                    (!body.failed.contains(&part.id())).then(|| result.into())
+                } else {
+                    body.not_callable("the result", part.range(), receiver, self.origin, false);
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn bind<'b>(
+        &self,
+        body: &mut Body<'a, 'b>,
+        arguments: Node<'a>,
+    ) -> Option<super::calls::BoundCall<'a, 'b>> {
+        if self.failed
+            || self
+                .propagation
+                .is_some_and(|stop| stop <= arguments.range().start)
+        {
+            return None;
+        }
+        if let Some(member) = self.member {
+            let field = body
+                .records
+                .0
+                .get(self.ty.as_deref()?)?
+                .get(member.text())?;
+            let ty = field.ty.clone()?;
+            return body.postfix_arguments(arguments, &ty, Some(field.name));
+        }
+        if self.direct {
+            return body.direct_call(self.chain, arguments);
+        }
+        body.postfix_arguments(arguments, self.ty.as_deref()?, self.origin)
+    }
+
+    pub(super) fn context(&self, body: &Body<'a, '_>, arguments: Node<'a>) -> Option<Expected> {
+        if self.failed
+            || arguments.kind() != NodeKind::Arguments
+            || self.member?.text() != "append"
+            || self
+                .propagation
+                .is_some_and(|stop| stop <= arguments.range().start)
+        {
+            return None;
+        }
+        append_argument(arguments)?;
+        let origin = body
+            .pending
+            .get(&self.base.id())
+            .and_then(|&pending| body.inference.evidence_place(pending))
+            .or_else(|| self.origin.map(Token::range));
+        Some(Expected {
+            ty: list_element(self.ty.as_deref()?)?.into(),
+            direct: Direct::Append,
+            origin,
+        })
+    }
+
+    pub(super) fn result(self, body: &mut Body<'a, '_>) -> Option<ValueType> {
+        if self.propagation.is_some() {
+            return None;
+        }
+        let ty = self.ty?;
+        if let Some(origin) = self.origin {
+            body.origins.insert(self.chain.id(), origin);
+        }
+        Some(ty)
+    }
+}
+
+impl<'a> Body<'a, '_> {
     pub(super) fn place_field_type(&self, receiver: &str, field: &str) -> Option<ValueType> {
         self.records.0.get(receiver)?.get(field)?.ty.clone()
-    }
-
-    pub(super) fn check_postfix(&mut self, node: Node<'a>) -> Option<ValueType> {
-        let mut parts = nodes(node).peekable();
-        let base = parts.next()?;
-        if self.failed.contains(&base.id()) {
-            return None;
-        }
-        if base.kind() == NodeKind::Name && self.visible_policy(base.text()) {
-            let member = parts
-                .next()
-                .filter(|part| part.kind() == NodeKind::Member)?;
-            let member = words(member).next()?;
-            if policy(base.text(), member.text()).is_none() {
-                self.member_error("Arithmetic policy", base.text(), member);
-            }
-            return None;
-        }
-        let mut end = base.range().end;
-        let mut ty = self.expression_type(base);
-        if parts
-            .peek()
-            .is_some_and(|part| part.kind() == NodeKind::Arguments)
-        {
-            let args = parts.next()?;
-            ty = self.call(base, args, ty);
-            end = args.range().end;
-        }
-        while let Some(part) = parts.next() {
-            let receiver = ty?;
-            let place = base.range().start..end;
-            end = part.range().end;
-            ty = match part.kind() {
-                NodeKind::Brackets => self.check_index(&receiver, place, part),
-                NodeKind::Arguments => callable_result(&receiver).map(ValueType::from),
-                NodeKind::Member => {
-                    let member = words(part).next()?;
-                    let args = parts.next_if(|part| part.kind() == NodeKind::Arguments);
-                    end = args.map_or(end, |args| args.range().end);
-                    self.member_result(node, &receiver, member, args, parts.peek().is_none())
-                }
-                _ => None,
-            };
-        }
-        // A postfix operator such as propagation is not a member or call.
-        if tokens(node).any(|token| matches!(token.text(), "?" | "??")) {
-            None
-        } else {
-            ty
-        }
     }
 
     fn call(
@@ -191,7 +317,13 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         if callee.kind() != NodeKind::Name {
-            return self.call_value(callee, arguments, callee_type.as_deref()?, None, false);
+            return self.call_value(
+                callee,
+                arguments,
+                callee_type.as_deref()?,
+                self.origins.get(&callee.id()).copied(),
+                false,
+            );
         }
         let name = callee.text();
         if let Some(binding) = self.local(name) {
@@ -243,12 +375,23 @@ impl<'a> Body<'a, '_> {
         if let Some(result) = callable_result(ty) {
             return (!self.failed.contains(&arguments.id())).then(|| result.into());
         }
-        let name = callee.text();
+        self.not_callable(callee.text(), callee.range(), ty, origin, local);
+        None
+    }
+
+    fn not_callable(
+        &mut self,
+        name: &str,
+        place: Range<u32>,
+        ty: &str,
+        origin: Option<Token<'_>>,
+        local: bool,
+    ) {
         let mut diagnostic = Diagnostic::error(
             "M2021",
             format!("Cannot call {name} because its type is {ty}"),
         )
-        .at(Span::new(self.source, callee.range()));
+        .at(Span::new(self.source, place));
         if let Some(origin) = origin {
             let label = if local {
                 "Local binding"
@@ -265,7 +408,6 @@ impl<'a> Body<'a, '_> {
                 ));
         }
         self.checked.diagnostics.push(diagnostic);
-        None
     }
 
     fn member_result(
@@ -274,21 +416,17 @@ impl<'a> Body<'a, '_> {
         receiver: &str,
         member: Token<'a>,
         args: Option<Node<'a>>,
-        last: bool,
     ) -> Option<ValueType> {
         let name = member.text();
         if let Some(fields) = self.records.0.get(receiver) {
             if let Some(field) = fields.get(name) {
-                if last && args.is_none() {
-                    self.origins.insert(chain.id(), field.name);
+                let ty = field.ty.clone()?;
+                let Some(args) = args else { return Some(ty) };
+                if let Some(result) = callable_result(&ty) {
+                    return (!self.failed.contains(&args.id())).then(|| result.into());
                 }
-                return field.ty.clone().and_then(|ty| {
-                    if args.is_some() {
-                        callable_result(&ty).map(ValueType::from)
-                    } else {
-                        Some(ty)
-                    }
-                });
+                self.not_callable(member.text(), args.range(), &ty, Some(field.name), false);
+                return None;
             }
             self.member_error("Type", receiver, member);
             return None;

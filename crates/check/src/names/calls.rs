@@ -347,12 +347,39 @@ impl<'a, 'b> Body<'a, 'b> {
         arguments: Node<'a>,
     ) -> Option<Vec<Matched<'a, 'b>>> {
         let callee_type = self.expression_type(callee)?;
-        let (inputs, _) = callable_parts(&callee_type)?;
+        self.bind_positional(
+            callee.range(),
+            arguments,
+            &callee_type,
+            self.origins.get(&callee.id()).copied(),
+        )
+    }
+
+    pub(super) fn postfix_arguments(
+        &mut self,
+        arguments: Node<'a>,
+        receiver: &str,
+        origin: Option<Token<'a>>,
+    ) -> Option<BoundCall<'a, 'b>> {
+        if has_syntax_error(arguments, self.syntax_errors) {
+            return None;
+        }
+        let matches = self.bind_positional(arguments.range(), arguments, receiver, origin)?;
+        Some(BoundCall { matches, next: 0 })
+    }
+
+    fn bind_positional(
+        &mut self,
+        place: Range<u32>,
+        arguments: Node<'a>,
+        receiver: &str,
+        origin: Option<Token<'a>>,
+    ) -> Option<Vec<Matched<'a, 'b>>> {
+        let (inputs, _) = callable_parts(receiver)?;
         let inputs: Vec<_> = top_level(inputs, ',').map(input_type).collect();
         if inputs.iter().any(|input| input.starts_with('*')) {
             return None;
         }
-        let origin = self.origins.get(&callee.id()).copied();
         let mut remaining = inputs.into_iter();
         let mut matches = Vec::new();
         let mut malformed = false;
@@ -386,7 +413,7 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         if !malformed && remaining.next().is_some() {
             self.argument_error(
-                callee.range(),
+                place,
                 "Missing required arguments for this callable type".into(),
                 origin,
                 None,

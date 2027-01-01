@@ -318,7 +318,7 @@ struct Frame<'a, 'b, I> {
     result_type: Option<context::Expected>,
     child_context: Option<(context::Route, context::Expected)>,
     call: Option<calls::BoundCall<'a, 'b>>,
-    saw_arguments: bool,
+    postfix: Option<members::Postfix<'a>>,
     outer_graph: Option<OuterBody>,
     function: Option<Node<'a>>,
     match_subject: Option<Node<'a>>,
@@ -586,8 +586,9 @@ impl<'a, 'b> Body<'a, 'b> {
                         let errors_before = self.checked.diagnostics.len();
                         let call = levels
                             .last()
-                            .filter(|frame| kind == Arguments && frame.node.kind() == Chain)
-                            .and_then(|frame| self.direct_call(frame.node, node));
+                            .filter(|_| kind == Arguments)
+                            .and_then(|frame| frame.postfix.as_ref())
+                            .and_then(|postfix| postfix.bind(self, node));
                         let function = match kind {
                             Function => Some(node),
                             Closure => None,
@@ -610,7 +611,9 @@ impl<'a, 'b> Body<'a, 'b> {
                             result_type,
                             child_context,
                             call,
-                            saw_arguments: false,
+                            postfix: (kind == Chain)
+                                .then(|| members::Postfix::new(node))
+                                .flatten(),
                             outer_graph,
                             function,
                             match_subject,
@@ -632,6 +635,16 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.bind_pattern(pattern.target, element.ok().flatten(), failed);
             }
             let child = frame.children.next();
+            if let Some(postfix) = &mut frame.postfix {
+                if let Some(block) = frame.path.end {
+                    self.block = block;
+                }
+                let reachable = frame
+                    .path
+                    .end
+                    .is_some_and(|block| self.graph.reachable(block));
+                postfix.next(self, child, reachable);
+            }
             if child.is_none()
                 && let Some(multiple) = &mut frame.multiple
                 && let Some(place) = multiple.next_place(self, frame.path.end)
@@ -649,9 +662,6 @@ impl<'a, 'b> Body<'a, 'b> {
                     if let Some(pattern) = &mut frame.pattern {
                         pattern.ready = node.id() == pattern.iterable.id();
                     }
-                    let first_arguments = frame.node.kind() == Chain
-                        && node.kind() == Arguments
-                        && !std::mem::replace(&mut frame.saw_arguments, true);
                     let expected = frame
                         .multiple
                         .as_ref()
@@ -665,9 +675,10 @@ impl<'a, 'b> Body<'a, 'b> {
                         .or_else(|| frame.call.as_mut().and_then(|call| call.context(node)))
                         .or_else(|| self.fixed_assignment_context(frame.node, node))
                         .or_else(|| {
-                            first_arguments
-                                .then(|| self.append_context(frame.node, node))
-                                .flatten()
+                            frame
+                                .postfix
+                                .as_ref()
+                                .and_then(|postfix| postfix.context(self, node))
                         });
                     let entry = frame.path.enter(self, frame.node, node);
                     next = Some((node, expected, entry));
@@ -690,10 +701,12 @@ impl<'a, 'b> Body<'a, 'b> {
                     }
                     let reachable = end.is_some_and(|block| self.graph.reachable(block));
                     if frame.multiple.is_none() {
+                        let postfix = frame.postfix.and_then(|postfix| postfix.result(self));
                         self.finish(
                             frame.node,
                             frame.bind_after,
                             frame.expected.as_ref(),
+                            postfix,
                             reachable,
                         );
                     }
@@ -944,6 +957,7 @@ impl<'a, 'b> Body<'a, 'b> {
         node: Node<'a>,
         bind_after: Option<Token<'a>>,
         expected: Option<&context::Expected>,
+        postfix: Option<ValueType>,
         reachable: bool,
     ) {
         if node.kind() == NodeKind::Assignment && !has_syntax_error(node, self.syntax_errors) {
@@ -993,26 +1007,14 @@ impl<'a, 'b> Body<'a, 'b> {
             }
         }
         let ty = match node.kind() {
-            NodeKind::Chain => {
-                if !self.prelude_arguments(node) {
-                    return;
-                }
-                self.collect_list_evidence(node);
-                if let Some((site, to)) = self.visible_cast(node) {
-                    let recovering = !site.exact;
-                    let ty = self.check_conversion(node, site, to.clone(), reachable);
-                    if recovering {
-                        self.conversions.insert(node.id());
-                    }
-                    ty.or_else(|| recovering.then_some(to))
-                } else {
-                    self.arithmetic_policy(node)
-                        .or_else(|| self.named_division(node, reachable))
-                        .or_else(|| self.check_postfix(node))
-                }
-            }
+            NodeKind::Chain => postfix,
             NodeKind::Paren | NodeKind::Prefix => nodes(node).next().and_then(|value| {
                 self.wrapped_literal(node, value);
+                if node.kind() == NodeKind::Paren
+                    && let Some(origin) = self.origins.get(&value.id()).copied()
+                {
+                    self.origins.insert(node.id(), origin);
+                }
                 if let Some(&pending) = self.pending.get(&value.id()) {
                     self.remember_pending(node, pending);
                 }

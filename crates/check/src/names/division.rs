@@ -40,7 +40,7 @@ impl<'a> Body<'a, '_> {
         let args = parts
             .next()
             .filter(|part| part.kind() == NodeKind::Arguments)?;
-        if parts.next().is_some() || self.failed.contains(&args.id()) {
+        if self.failed.contains(&args.id()) {
             return None;
         }
         let mut args = nodes(args);
@@ -70,7 +70,9 @@ impl<'a> Body<'a, '_> {
             operator,
             reachable,
         );
-        self.remember_value(node, known);
+        if parts.next().is_none() {
+            self.remember_value(node, known);
+        }
         Some(ty.into())
     }
 

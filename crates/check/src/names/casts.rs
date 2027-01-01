@@ -31,6 +31,11 @@ enum Rule {
 }
 
 pub(crate) fn cast_site(node: Node<'_>) -> Option<CastSite<'_>> {
+    let site = cast_prefix(node)?;
+    (nodes(node).last()?.id() == site.arguments.id()).then_some(site)
+}
+
+fn cast_prefix(node: Node<'_>) -> Option<CastSite<'_>> {
     let mut parts = nodes(node);
     let callee = parts.next().filter(|node| node.kind() == NodeKind::Name)?;
     let next = parts.next()?;
@@ -39,7 +44,7 @@ pub(crate) fn cast_site(node: Node<'_>) -> Option<CastSite<'_>> {
             .next()
             .is_some_and(|word| word.text() == "try_from");
     let arguments = if exact { parts.next()? } else { next };
-    (arguments.kind() == NodeKind::Arguments && parts.next().is_none()).then_some(CastSite {
+    (arguments.kind() == NodeKind::Arguments).then_some(CastSite {
         callee,
         arguments,
         exact,
@@ -51,7 +56,7 @@ impl<'a> Body<'a, '_> {
         if node.kind() != NodeKind::Chain {
             return None;
         }
-        let site = cast_site(node)?;
+        let site = cast_prefix(node)?;
         let name = site.callee.text();
         if self.local(name).is_some() || file_function(self.headers, name) {
             return None;
@@ -62,7 +67,7 @@ impl<'a> Body<'a, '_> {
 
     pub(super) fn check_conversion(
         &mut self,
-        node: Node<'a>,
+        result: Option<Node<'a>>,
         site: CastSite<'a>,
         to: ValueType,
         reachable: bool,
@@ -161,7 +166,9 @@ impl<'a> Body<'a, '_> {
         }
         let checked = match rule {
             Rule::Identity => {
-                self.remember_value(node, value);
+                if let Some(node) = result {
+                    self.remember_value(node, value);
+                }
                 return Some(to);
             }
             Rule::Number if let Some(literal) = literal => Some(literal_cast(literal, mode, &base)),
@@ -184,7 +191,9 @@ impl<'a> Body<'a, '_> {
                     format!("Value is not representable in {to} under this conversion from {from}"),
                 );
             }
-            self.remember_value(node, converted);
+            if let Some(node) = result {
+                self.remember_value(node, converted);
+            }
         } else if reachable && from != base {
             self.guard_operation(site.callee.range(), to.clone());
         }

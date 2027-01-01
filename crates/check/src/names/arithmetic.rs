@@ -37,7 +37,7 @@ impl<'a> Body<'a, '_> {
         let args = parts
             .next()
             .filter(|part| part.kind() == NodeKind::Arguments)?;
-        if parts.next().is_some() || self.failed.contains(&args.id()) {
+        if self.failed.contains(&args.id()) {
             return None;
         }
         let mut supplied = nodes(args);
@@ -64,8 +64,9 @@ impl<'a> Body<'a, '_> {
             return Some(format!("result[{common}, ArithmeticError]").into());
         }
         let (signed, width) = integer_type(common)?;
-        if let (Some(Known::Integer(a)), Some(Known::Integer(b))) =
-            (self.known_value(a), self.known_value(b))
+        if parts.next().is_none()
+            && let (Some(Known::Integer(a)), Some(Known::Integer(b))) =
+                (self.known_value(a), self.known_value(b))
         {
             let value = if name == "wrapping" {
                 Integer::from_bits(modular(a.bits(), b.bits()), signed, width)
