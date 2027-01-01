@@ -168,8 +168,7 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                     }
                     let ty = self.inference.known(argument);
                     let failed = self.inference.failed(argument);
-                    self.inference
-                        .constrain(receiver, site, ty, failed, self.source, self.checked);
+                    self.constrain_element(receiver, site, ty, failed);
                 }
                 Ready::Operation { input, output } => {
                     let Some(work) = self.deferred.get_mut(&output) else {

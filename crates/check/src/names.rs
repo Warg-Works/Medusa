@@ -1814,7 +1814,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 _ => None,
             }),
         };
-        if let Some((ty, origin)) = context.filter(|(ty, _)| list_element(ty).is_some()) {
+        if let Some((ty, origin)) = context {
             for value in &mut peers {
                 self.apply_list_context(value, &ty, origin.clone());
             }
@@ -1933,6 +1933,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 binding.type_origin.or(binding.origin)
             };
             let retyping = can_retype && converted;
+            let mut write_later = None;
             if !failed && !retyping {
                 let prior_open = prior.filter(|&pending| self.inference.known(pending).is_none());
                 let value_open = pending
@@ -1941,16 +1942,35 @@ impl<'a, 'b> Body<'a, 'b> {
                     prior_open.filter(|&pending| self.inference.is_open_list(pending))
                 {
                     if let Some(actual) = ty.as_deref().filter(|_| !empty_list) {
-                        if let Some(shape) = self.inference.incompatible_list(list, actual) {
+                        if let Some(shape) = self.open_list_clash(list, actual) {
                             self.inference.report_type_error(list);
                             self.assignment_error(spelling, name.range(), &shape, actual, origin);
                             return;
                         }
-                        if let Some(element) = list_element(actual) {
-                            self.inference.give_element(
-                                list,
-                                element.into(),
-                                site.unwrap_or_else(|| name.range()),
+                        self.apply_open_context(list, actual, site.unwrap_or_else(|| name.range()));
+                        if let Some(expected) = self.inference.known(list) {
+                            match self.place_rule(actual, &expected, false) {
+                                rules::Rule::Local => {}
+                                rules::Rule::Later(module) => write_later = Some(module),
+                                rules::Rule::Refused => {
+                                    self.assignment_error(
+                                        spelling,
+                                        name.range(),
+                                        &expected,
+                                        actual,
+                                        origin,
+                                    );
+                                    return;
+                                }
+                            }
+                        } else {
+                            self.defer_binding_write(
+                                name,
+                                origin,
+                                None,
+                                Some(list),
+                                ty.clone(),
+                                None,
                             );
                         }
                     } else if let Some(other) = value_open
@@ -2005,7 +2025,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 _ => None,
             };
             let origin = binding.origin.map(|origin| origin.range().start);
-            let site = self.save_binding_use(name, binding.state.clone());
+            let state = write_later.map_or_else(|| binding.state.clone(), TypeState::Later);
+            let site = self.save_binding_use(name, state);
             let operation = if !failed && retyping && ty != current {
                 OperationKind::Retype
             } else {
@@ -2074,8 +2095,14 @@ impl<'a, 'b> Body<'a, 'b> {
         self.defer(prior.into_iter().chain(rhs), move |body| {
             let expected = expected.or_else(|| body.inference.known(prior?))?;
             let actual = supplied.or_else(|| body.inference.known(rhs?))?;
-            if actual != expected {
-                body.assignment_error(name.text(), name.range(), &expected, &actual, origin);
+            match body.place_rule(&actual, &expected, false) {
+                rules::Rule::Local => {}
+                rules::Rule::Later(module) => {
+                    body.save_binding_use(name, TypeState::Later(module));
+                }
+                rules::Rule::Refused => {
+                    body.assignment_error(name.text(), name.range(), &expected, &actual, origin);
+                }
             }
             None
         });
@@ -2139,14 +2166,34 @@ impl<'a, 'b> Body<'a, 'b> {
                 TypeState::Known(ty) => Some(ty),
                 _ => None,
             };
-            if let Some(shape) = self.inference.element_shape(receiver)
-                && let Some(ty) = &ty
-            {
+            self.constrain_element(receiver, value, ty, failed);
+        }
+    }
+
+    fn constrain_element(
+        &mut self,
+        receiver: Pending,
+        value: Node<'a>,
+        ty: Option<ValueType>,
+        failed: bool,
+    ) {
+        if !failed && let Some(ty) = &ty {
+            if let Some(shape) = self.inference.element_shape(receiver) {
                 self.apply_open_context(shape, ty, value.range());
             }
-            self.inference
-                .constrain(receiver, value, ty, failed, self.source, self.checked);
+            if (self.types.is_option(ty) || self.types.is_union(ty))
+                && let Some(element) = self.inference.element(receiver)
+            {
+                self.apply_open_context(element, ty, value.range());
+                if let Some(expected) = self.inference.known(element)
+                    && matches!(self.place_rule(ty, &expected, false), rules::Rule::Later(_))
+                {
+                    return;
+                }
+            }
         }
+        self.inference
+            .constrain(receiver, value, ty, failed, self.source, self.checked);
     }
 
     fn hint_list_input(&mut self, value: Node<'_>, module: &'static str) {

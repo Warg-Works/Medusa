@@ -269,10 +269,10 @@ impl<'a> Body<'a, '_> {
         let conflict = rest.iter().find_map(|&item| {
             let (wanted, found) = match (&first_type, self.type_state(item)) {
                 (TypeState::Open(open), TypeState::Known(ty)) => {
-                    (self.inference.incompatible_list(*open, &ty)?, ty)
+                    (self.open_list_clash(*open, &ty)?, ty)
                 }
                 (TypeState::Known(ty), TypeState::Open(open)) => {
-                    (ty.clone(), self.inference.incompatible_list(open, ty)?)
+                    (ty.clone(), self.open_list_clash(open, ty)?)
                 }
                 _ => return None,
             };
@@ -502,6 +502,12 @@ impl<'a> Body<'a, '_> {
                 self.item_error(item, &element, &actual, origin);
                 return None;
             }
+        }
+        if supplied.is_none()
+            && let TypeState::Later(module) = self.first_later(nodes(literal))
+        {
+            self.leave_to(literal, module);
+            return None;
         }
         if let Some(expected) = expected
             && literal.kind() == NodeKind::List

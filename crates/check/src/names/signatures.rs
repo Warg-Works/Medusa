@@ -292,7 +292,8 @@ impl<'a> Body<'a, '_> {
             if !seen.insert((input, ty.clone())) {
                 continue;
             }
-            if let Some(element) = super::list_element(&ty) {
+            let wrapped = self.wrapped_list_contract(input, &ty);
+            if let Some(element) = super::list_element(wrapped.as_deref().unwrap_or(&ty)) {
                 self.inference
                     .give_element(input, element.into(), place.clone());
             } else if let Some(shape) = self.inference.shape(input) {
@@ -322,6 +323,47 @@ impl<'a> Body<'a, '_> {
         }
     }
 
+    fn wrapped_list_contracts(
+        &self,
+        input: crate::inference::Pending,
+        ty: &str,
+    ) -> impl Iterator<Item = ValueType> {
+        let targets = if self.inference.is_open_list(input)
+            && (self.types.is_option(ty) || self.types.is_union(ty))
+        {
+            self.types.literal_targets(ty)
+        } else {
+            Vec::new()
+        };
+        targets.into_iter().filter(move |target| {
+            super::list_element(target).is_some()
+                && self.inference.incompatible_list(input, target).is_none()
+        })
+    }
+
+    /// Infer from a wrapper only when it supplies one possible list type.
+    fn wrapped_list_contract(
+        &self,
+        input: crate::inference::Pending,
+        ty: &str,
+    ) -> Option<ValueType> {
+        let mut contracts = self.wrapped_list_contracts(input, ty);
+        let first = contracts.next()?;
+        contracts.next().is_none().then_some(first)
+    }
+
+    pub(super) fn open_list_clash(
+        &self,
+        input: crate::inference::Pending,
+        ty: &str,
+    ) -> Option<ValueType> {
+        let shape = self.inference.incompatible_list(input, ty)?;
+        self.wrapped_list_contracts(input, ty)
+            .next()
+            .is_none()
+            .then_some(shape)
+    }
+
     /// A contract can decide a whole open list, but never the result of indexing it.
     pub(super) fn contract_input(
         &mut self,
@@ -333,11 +375,7 @@ impl<'a> Body<'a, '_> {
         let TypeState::Open(pending) = self.type_state(node) else {
             return None;
         };
-        Some(pending).filter(|&pending| {
-            self.inference
-                .incompatible_list(pending, expected)
-                .is_none()
-        })
+        Some(pending).filter(|&pending| self.open_list_clash(pending, expected).is_none())
     }
 
     pub(super) fn type_for_contract(
@@ -370,7 +408,7 @@ impl<'a> Body<'a, '_> {
             return Some(self.fit_type(node, "None".into(), expected, true));
         }
         if let TypeState::Open(pending) = self.type_state(node)
-            && let Some(shape) = self.inference.incompatible_list(pending, expected)
+            && let Some(shape) = self.open_list_clash(pending, expected)
         {
             // The incompatible list shape is known, even though its element is not.
             self.inference.report_type_error(pending);
