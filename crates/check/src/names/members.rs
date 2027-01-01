@@ -932,7 +932,7 @@ impl<'a> Body<'a, '_> {
         args: Option<Node<'a>>,
     ) -> Option<ValueType> {
         let name = member.text();
-        if super::rules::option_inner(receiver).is_some() && library_has_member(receiver, name) {
+        if self.types.is_option(receiver) && library_has_member(receiver, name) {
             self.leave_to(chain, "M6");
             return None;
         }

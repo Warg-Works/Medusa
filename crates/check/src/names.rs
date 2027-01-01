@@ -226,6 +226,7 @@ pub(super) fn check(
             }
         }
     }
+    checked.display_types(&types);
 }
 
 fn register<'a>(

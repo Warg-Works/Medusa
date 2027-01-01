@@ -1,17 +1,31 @@
 //! Expand transparent aliases and preserve the identity of distinct scalar types.
 
 use crate::has_syntax_error;
-use crate::names::{builtin, declaration_name, import_names, nodes, words};
+use crate::names::{builtin, declaration_name, import_names, nodes, tokens};
 use report::{Diagnostic, Source, Span};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
+mod table;
+use table::{Delimiter, Form, OptionSpelling, Piece, Table, TypeId};
+
 pub(super) type ValueType = Arc<str>;
 
-/// Canonical spellings of resolved aliases and names of types that do not expand.
+/// The type forms a placement or operator rule needs to take apart.
+pub(super) enum RuleParts {
+    Option(ValueType),
+    Union(Vec<ValueType>),
+    Dyn(ValueType),
+    Plain,
+}
+
+/// The file's type table and the declarations that give its entries meaning.
 pub(super) struct TypeNames<'a> {
-    aliases: HashMap<&'a str, Option<ValueType>>,
+    table: RefCell<Table>,
+    aliases: HashMap<&'a str, Option<TypeId>>,
+    generic_aliases: HashSet<&'a str>,
     distinct: HashMap<&'a str, Option<ValueType>>,
     refinements: HashSet<&'a str>,
     nominals: HashSet<&'a str>,
@@ -44,7 +58,9 @@ impl<'a> TypeNames<'a> {
         syntax_errors: &[u32],
     ) -> Self {
         let mut types = Self {
+            table: RefCell::new(Table::default()),
             aliases: HashMap::new(),
+            generic_aliases: HashSet::new(),
             distinct: HashMap::new(),
             refinements: HashSet::new(),
             nominals: HashSet::new(),
@@ -77,12 +93,13 @@ impl<'a> TypeNames<'a> {
             match node.kind() {
                 NodeKind::Alias => {
                     // Generic parameters have their own identities; do not expand an open alias.
+                    if nodes(node).any(|part| part.kind() == NodeKind::Generics) {
+                        types.generic_aliases.insert(name.text());
+                        continue;
+                    }
                     let Some(rhs) = nodes(node)
                         .find(|n| n.kind() != NodeKind::Attribute)
-                        .filter(|&rhs| {
-                            rhs.kind() != NodeKind::Generics
-                                && !has_syntax_error(rhs, syntax_errors)
-                        })
+                        .filter(|&rhs| !has_syntax_error(rhs, syntax_errors))
                     else {
                         continue;
                     };
@@ -123,11 +140,8 @@ impl<'a> TypeNames<'a> {
             }
         }
         for alias in &mut aliases {
-            alias.dependencies = type_parts(alias.rhs)
-                .filter_map(|part| match part {
-                    TypePart::Name(node) => indices.get(node.text()).map(|&id| (id, node)),
-                    TypePart::Token(_) => None,
-                })
+            alias.dependencies = type_references(alias.rhs)
+                .filter_map(|node| indices.get(node.text()).map(|&id| (id, node)))
                 .collect();
         }
         types.expand(&aliases, source, diagnostics);
@@ -163,9 +177,7 @@ impl<'a> TypeNames<'a> {
     ) {
         let mut states = vec![State::Unseen; aliases.len()];
         let mut cycle = vec![false; aliases.len()];
-        // Share expanded aliases. Bound the total materialized spelling so a chain such
-        // as A = tuple[B, B] cannot multiply allocations at every step.
-        let mut budget = syntax::MAX_BYTES;
+        let limit = syntax::MAX_BYTES;
         for start in 0..aliases.len() {
             if states[start] != State::Unseen {
                 continue;
@@ -215,12 +227,11 @@ impl<'a> TypeNames<'a> {
                     }
                     None => {
                         if !cycle[*id] {
-                            let ty = self.render(alias.rhs, &mut budget);
-                            match ty {
-                                Ok(ty) => {
-                                    self.aliases.insert(alias.name.text(), ty);
-                                }
-                                Err(()) => diagnostics.push(
+                            let ty = self.lower(alias.rhs);
+                            if self.table.get_mut().len() <= limit {
+                                self.aliases.insert(alias.name.text(), ty);
+                            } else {
+                                diagnostics.push(
                                     Diagnostic::error(
                                         "M2004",
                                         format!(
@@ -229,7 +240,7 @@ impl<'a> TypeNames<'a> {
                                         ),
                                     )
                                     .at(Span::new(source, alias.name.range())),
-                                ),
+                                );
                             }
                         }
                         states[*id] = State::Done;
@@ -241,76 +252,90 @@ impl<'a> TypeNames<'a> {
     }
 
     pub(super) fn annotation(&self, node: Node<'_>) -> Option<ValueType> {
-        let mut budget = syntax::MAX_BYTES;
-        self.render(node, &mut budget).ok().flatten()
+        let id = self.lower(node)?;
+        Some(self.table.borrow().text(id).clone())
     }
 
-    pub(super) fn mentions(&self, node: Node<'_>, names: &HashSet<&str>) -> bool {
-        !names.is_empty()
-            && type_parts(node)
-                .any(|part| matches!(part, TypePart::Name(name) if names.contains(name.text())))
+    pub(super) fn applied_generic_alias(&self, ty: &str) -> bool {
+        let table = self.table.borrow();
+        table.id(ty).is_some_and(|id| table.has_generic_alias(id))
     }
 
-    pub(super) fn known_annotation(&self, node: Node<'_>, local: impl Fn(&str) -> bool) -> bool {
-        type_parts(node).all(|part| match part {
-            TypePart::Name(node) => {
-                let name = node.text();
-                builtin(name) || self.file_names.contains(name) || local(name)
+    pub(super) fn rule_parts(&self, ty: &str) -> Option<RuleParts> {
+        let table = self.table.borrow();
+        let id = table.id(ty)?;
+        Some(match table.form(id) {
+            Form::Option(inner, _) => RuleParts::Option(table.text(*inner).clone()),
+            Form::Union(members) => {
+                RuleParts::Union(members.iter().map(|&id| table.text(id).clone()).collect())
             }
-            TypePart::Token(_) => true,
+            Form::Dyn(interface) => RuleParts::Dyn(table.text(*interface).clone()),
+            _ => RuleParts::Plain,
         })
     }
 
-    fn render(&self, node: Node<'_>, budget: &mut usize) -> Result<Option<ValueType>, ()> {
-        let node = ungroup(node);
-        if node.kind() == NodeKind::Name {
-            return Ok(self.spelling(node.text()));
-        }
-        let mut output = String::new();
-        let mut previous = "";
-        for part in type_parts(node) {
-            let canon;
-            let text = match part {
-                TypePart::Name(node) => {
-                    let Some(ty) = self.spelling(node.text()) else {
-                        return Ok(None);
-                    };
-                    canon = ty;
-                    canon.as_ref()
-                }
-                TypePart::Token(token) => token.text(),
-            };
-            let space = !output.is_empty()
-                && (matches!(text, "->" | "|" | "+" | "=")
-                    || matches!(previous, "," | ":" | "->" | "|" | "+" | "=")
-                    || (previous == "extern" && text.starts_with('"'))
-                    || (previous.ends_with('"') && text == "fn")
-                    || (previous.ends_with(|c: char| c.is_alphanumeric() || c == '_')
-                        && text.starts_with(|c: char| c.is_alphanumeric() || c == '_')));
-            let added = text.len() + usize::from(space);
-            *budget = budget.checked_sub(added).ok_or(())?;
-            if space {
-                output.push(' ');
-            }
-            output.push_str(text);
-            previous = match part {
-                TypePart::Token(token) => token.text(),
-                TypePart::Name(node) => node.text(),
-            };
-        }
-        Ok((!output.is_empty()).then(|| output.into()))
+    pub(super) fn display(&self, ty: &str) -> Option<ValueType> {
+        self.table.borrow().display(ty)
     }
 
-    fn spelling(&self, name: &str) -> Option<ValueType> {
-        self.aliases
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| Some(scalar_name(name).into()))
+    pub(super) fn mentions(&self, node: Node<'_>, names: &HashSet<&str>) -> bool {
+        !names.is_empty() && type_references(node).any(|name| names.contains(name.text()))
+    }
+
+    pub(super) fn known_annotation(&self, node: Node<'_>, local: impl Fn(&str) -> bool) -> bool {
+        type_references(node).all(|node| {
+            let name = node.text();
+            builtin(name) || self.file_names.contains(name) || local(name)
+        })
+    }
+
+    fn lower(&self, node: Node<'_>) -> Option<TypeId> {
+        let mut table = self.table.borrow_mut();
+        let mut work = vec![Lower::Visit(node, false)];
+        let mut parts = Vec::new();
+        while let Some(next) = work.pop() {
+            match next {
+                Lower::Visit(node, path) => {
+                    let node = ungroup(node);
+                    if node.kind() == NodeKind::Name {
+                        let name = node.text();
+                        let id = if !path && let Some(alias) = self.aliases.get(name) {
+                            (*alias)?
+                        } else {
+                            let name = if path { name } else { scalar_name(name) };
+                            table.intern(Form::Name(name.into()))
+                        };
+                        parts.push(id);
+                        continue;
+                    }
+                    let start = parts.len();
+                    work.push(Lower::Build(node, start));
+                    let children: Vec<_> = nodes(node).collect();
+                    let qualified = node.kind() == NodeKind::Chain
+                        && children
+                            .get(1)
+                            .is_some_and(|part| part.kind() == NodeKind::Member);
+                    work.extend(
+                        children
+                            .into_iter()
+                            .enumerate()
+                            .rev()
+                            .map(|(index, child)| Lower::Visit(child, index == 0 && qualified)),
+                    );
+                }
+                Lower::Build(node, start) => {
+                    let id = lower_form(&mut table, node, &parts[start..], &self.generic_aliases)?;
+                    parts.truncate(start);
+                    parts.push(id);
+                }
+            }
+        }
+        parts.pop()
     }
 
     pub(super) fn cast_target(&self, name: &str) -> Option<ValueType> {
         if let Some(alias) = self.aliases.get(name) {
-            alias.clone()
+            Some(self.table.borrow().text((*alias)?).clone())
         } else if self.distinct.contains_key(name) || scalar_type(name) {
             Some(scalar_name(name).into())
         } else {
@@ -357,60 +382,169 @@ impl<'a> TypeNames<'a> {
     }
 }
 
-/// A simple type name to expand, or a token that remains as written.
-#[derive(Clone, Copy)]
-enum TypePart<'a> {
-    Name(Node<'a>),
-    Token(Token<'a>),
+/// A stack entry for the postorder walk of an annotation.
+enum Lower<'a> {
+    Visit(Node<'a>, bool),
+    Build(Node<'a>, usize),
 }
 
-fn type_parts(node: Node<'_>) -> impl Iterator<Item = TypePart<'_>> {
-    let mut root = Some((node, false));
+fn lower_form(
+    table: &mut Table,
+    node: Node<'_>,
+    parts: &[TypeId],
+    generic_aliases: &HashSet<&str>,
+) -> Option<TypeId> {
+    let form = match node.kind() {
+        NodeKind::Binary if is_union(node) && parts.len() > 1 => Form::Union(parts.into()),
+        NodeKind::Brackets => Form::Delimited(Delimiter::Brackets, parts.into()),
+        NodeKind::Parameters => Form::Delimited(Delimiter::Parentheses, parts.into()),
+        NodeKind::DynType => Form::Dyn(*parts.first()?),
+        NodeKind::FunctionType => {
+            let [parameters, result] = parts else {
+                return None;
+            };
+            let Form::Delimited(Delimiter::Parentheses, parameters) = table.form(*parameters)
+            else {
+                return None;
+            };
+            let head = tokens(node)
+                .filter(|token| token.kind() != TokenKind::Newline)
+                .take_while(|token| token.text() != "->")
+                .map(Token::text)
+                .collect::<Vec<_>>()
+                .join(" ");
+            Form::Callable(head.into(), parameters.clone(), *result)
+        }
+        NodeKind::Chain => return lower_chain(table, node, parts, generic_aliases),
+        _ => syntax_form(table, node, parts)?,
+    };
+    Some(table.intern(form))
+}
+
+fn lower_chain(
+    table: &mut Table,
+    node: Node<'_>,
+    parts: &[TypeId],
+    generic_aliases: &HashSet<&str>,
+) -> Option<TypeId> {
+    if tokens(node)
+        .any(|token| !matches!(token.text(), "?" | "??") && token.kind() != TokenKind::Newline)
+    {
+        let form = syntax_form(table, node, parts)?;
+        return Some(table.intern(form));
+    }
+    let (&first, parts) = parts.split_first()?;
+    let mut base = first;
+    let mut parts = parts.iter();
+    for element in node.children().skip(1) {
+        match element {
+            Element::Node(node) => {
+                let &part = parts.next()?;
+                let form = match table.form(part) {
+                    Form::Delimited(Delimiter::Brackets, args)
+                        if node.kind() == NodeKind::Brackets =>
+                    {
+                        match (table.form(base), args.as_ref()) {
+                            (Form::Name(name), [inner]) if name.as_ref() == "option" => {
+                                Form::Option(*inner, OptionSpelling::Brackets)
+                            }
+                            (Form::Name(name), _) if generic_aliases.contains(name.as_ref()) => {
+                                Form::GenericAlias(base, args.clone())
+                            }
+                            _ => Form::Apply(base, args.clone()),
+                        }
+                    }
+                    _ => Form::Syntax([Piece::Part(base), Piece::Part(part)].into()),
+                };
+                base = table.intern(form);
+            }
+            Element::Token(token) if matches!(token.text(), "?" | "??") => {
+                for _ in token.text().bytes() {
+                    base = table.intern(Form::Option(base, OptionSpelling::Suffix));
+                }
+            }
+            Element::Token(_) => {}
+        }
+    }
+    Some(base)
+}
+
+fn syntax_form(table: &Table, node: Node<'_>, parts: &[TypeId]) -> Option<Form> {
+    let mut out = Vec::new();
+    let mut parts = parts.iter();
+    let mut previous = "";
+    for element in node.children() {
+        let (text, piece, group) = match element {
+            Element::Node(child) => {
+                let &id = parts.next()?;
+                let text = table.text(id).as_ref();
+                let group = child.kind() == NodeKind::Paren
+                    && matches!(
+                        node.kind(),
+                        NodeKind::Binary
+                            | NodeKind::Prefix
+                            | NodeKind::Range
+                            | NodeKind::Comparison
+                    )
+                    && !matches!(ungroup(child).kind(), NodeKind::Name | NodeKind::Literal);
+                (text, Piece::Part(id), group)
+            }
+            Element::Token(token) if token.kind() != TokenKind::Newline => {
+                (token.text(), Piece::Text(token.text().into()), false)
+            }
+            Element::Token(_) => continue,
+        };
+        if !out.is_empty()
+            && (matches!(text, "->" | "|" | "+" | "=")
+                || matches!(previous, "," | ":" | "->" | "|" | "+" | "=")
+                || (previous == "extern" && text.starts_with('"'))
+                || (previous.ends_with('"') && text == "fn")
+                || (!group && previous.ends_with(word_char) && text.starts_with(word_char)))
+        {
+            out.push(Piece::Text(" ".into()));
+        }
+        if group {
+            out.extend([Piece::Text("(".into()), piece, Piece::Text(")".into())]);
+        } else {
+            out.push(piece);
+        }
+        previous = match element {
+            Element::Node(child) => child.text(),
+            Element::Token(token) => token.text(),
+        };
+    }
+    (!out.is_empty()).then(|| Form::Syntax(out.into()))
+}
+
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn is_union(node: Node<'_>) -> bool {
+    tokens(node)
+        .filter(|token| token.kind() != TokenKind::Newline)
+        .all(|token| token.text() == "|")
+}
+
+fn type_references(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    let mut root = Some(node);
     let mut levels = Vec::new();
     std::iter::from_fn(move || {
         loop {
-            if let Some((mut node, binds)) = root.take() {
-                if node.kind() == NodeKind::Paren {
-                    let inner = ungroup(node);
-                    if !binds || matches!(inner.kind(), NodeKind::Name | NodeKind::Literal) {
-                        node = inner;
-                    }
-                }
+            if let Some(node) = root.take() {
                 if node.kind() == NodeKind::Name {
-                    return Some(TypePart::Name(node));
+                    return Some(node);
                 }
-                levels.push((node.kind(), node.children().peekable()));
+                levels.push(nodes(node).peekable());
             }
-            let (kind, children) = levels.last_mut()?;
+            let children = levels.last_mut()?;
             match children.next() {
-                Some(Element::Node(node))
+                Some(node)
                     if node.kind() == NodeKind::Name
-                        && matches!(children.peek(), Some(Element::Node(member)) if member.kind() == NodeKind::Member) =>
-                {
-                    if let Some(word) = words(node).next() {
-                        return Some(TypePart::Token(word));
-                    }
-                }
-                Some(Element::Node(node)) => {
-                    let binds = matches!(
-                        kind,
-                        NodeKind::Chain
-                            | NodeKind::Binary
-                            | NodeKind::Prefix
-                            | NodeKind::Comparison
-                            | NodeKind::Range
-                    );
-                    root = Some((node, binds));
-                }
-                Some(Element::Token(token))
-                    if token.text() == ","
-                        && matches!(kind, NodeKind::Brackets | NodeKind::Parameters)
-                        && matches!(children.peek(), Some(Element::Token(end)) if matches!(end.text(), "]" | ")")) =>
-                    {}
-                Some(Element::Token(token)) if token.kind() != TokenKind::Newline => {
-                    return Some(TypePart::Token(token));
-                }
-                Some(Element::Token(_)) => {}
+                        && children
+                            .peek()
+                            .is_some_and(|member| member.kind() == NodeKind::Member) => {}
+                Some(node) => root = Some(node),
                 None => {
                     levels.pop();
                 }

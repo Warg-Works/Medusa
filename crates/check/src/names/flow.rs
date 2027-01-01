@@ -71,6 +71,17 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
+    pub(crate) fn display_types(&mut self, types: &crate::types::TypeNames<'_>) {
+        for entry in &mut self.operations {
+            if let GraphEntry::Recorded(operation) = entry
+                && let OperationType::Resolved(Some(ty)) = &mut operation.ty
+                && let Some(text) = types.display(ty)
+            {
+                *ty = text;
+            }
+        }
+    }
+
     pub(super) fn has_operations(&self) -> bool {
         !self.operations.is_empty()
     }

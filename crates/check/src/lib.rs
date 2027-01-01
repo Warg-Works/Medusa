@@ -50,6 +50,33 @@ pub struct Checked {
 }
 
 impl Checked {
+    fn display_types(&mut self, types: &types::TypeNames<'_>) {
+        for (_, ty) in self.occurrences.0.values_mut() {
+            if let Some(text) = types.display(ty) {
+                *ty = text;
+            }
+        }
+        for (_, graph) in &mut self.bodies {
+            graph.display_types(types);
+        }
+        for diagnostic in &mut self.diagnostics {
+            let texts = std::iter::once(&mut diagnostic.message)
+                .chain(diagnostic.cause.iter_mut())
+                .chain(&mut diagnostic.help)
+                .chain(
+                    diagnostic
+                        .related
+                        .iter_mut()
+                        .map(|related| &mut related.label),
+                );
+            for text in texts {
+                if let Some(display) = types.display(text) {
+                    *text = display.to_string();
+                }
+            }
+        }
+    }
+
     /// Return operations in graph order across the checked bodies.
     pub fn operations(&self) -> Vec<Recorded> {
         self.bodies

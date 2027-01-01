@@ -243,7 +243,7 @@ impl<'a> Body<'a, '_> {
         }
         let number = site.number();
         let default = number.default_type();
-        let ty = expected.unwrap_or(default);
+        let ty = expected.as_deref().unwrap_or(default);
         let Some(fits) = number.fits(ty) else {
             return true;
         };

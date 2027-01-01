@@ -310,7 +310,7 @@ impl<'a> Body<'a, '_> {
         if self.has_failure(node) {
             return None;
         }
-        if super::rules::literal_base(self.types, expected) == "char"
+        if super::rules::literal_base(self.types, expected).as_ref() == "char"
             && let Some(ty) = self.character_literal(node)
         {
             self.remember(node, ty);

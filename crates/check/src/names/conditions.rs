@@ -63,6 +63,12 @@ impl<'a> Body<'a, '_> {
             let ty = self.type_for_contract(value, expected.unwrap_or(""))?;
             if let Some((earlier, earlier_ty)) = &first {
                 if ty != *earlier_ty {
+                    if self.types.applied_generic_alias(earlier_ty)
+                        || self.types.applied_generic_alias(&ty)
+                    {
+                        self.leave_to(node, "M7");
+                        return None;
+                    }
                     self.checked.diagnostics.push(
                         Diagnostic::error(
                             "M2033",
@@ -141,6 +147,10 @@ impl<'a> Body<'a, '_> {
             return Some(super::collections::EMPTY_LIST.into());
         }
         if a != b {
+            if self.types.applied_generic_alias(&a) || self.types.applied_generic_alias(&b) {
+                self.leave_to(node, "M7");
+                return None;
+            }
             self.checked.diagnostics.push(
                 Diagnostic::error(
                     "M2033",

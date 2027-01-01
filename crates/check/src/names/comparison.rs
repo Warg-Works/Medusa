@@ -5,7 +5,7 @@ use super::{
     arithmetic::{arithmetic_input, common_type, numeric},
     indexing::dictionary,
     members::sequence_element,
-    rules::{Rule, option_inner},
+    rules::Rule,
 };
 use crate::states::TypeState;
 use crate::{inference::Pending, numbers::integer_type, scalar::Known};
@@ -234,7 +234,7 @@ impl<'a> Body<'a, '_> {
             && [a.as_deref(), b.as_deref()]
                 .into_iter()
                 .flatten()
-                .any(|ty| option_inner(ty).is_some())
+                .any(|ty| self.types.is_option(ty))
         {
             self.leave_to(expression, "M6");
             return false;
