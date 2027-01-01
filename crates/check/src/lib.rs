@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::{collections::BTreeMap, ops::Range};
 use syntax::{Element, Node, NodeKind, Parsed, Token, TokenKind};
 
+mod availability;
 mod conversion;
 mod declarations;
 mod inference;
@@ -81,6 +82,7 @@ pub fn check(source: &Arc<Source>, parsed: &Parsed) -> Checked {
         occurrences: Occurrences::default(),
         guarded_operations: Occurrences::default(),
     };
+    availability::check(source, root, &syntax_errors, &mut checked.diagnostics);
     names::check(source, root, &mut checked, &syntax_errors);
     checked
 }

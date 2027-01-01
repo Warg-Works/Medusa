@@ -224,6 +224,14 @@ example = "Cannot create target/dev/x86_64-linux."
 meaning = "Medusa could not read the specified source file."
 example = 'Cannot read source file "main.dusa"'
 
+[M8005]
+meaning = "The source uses a recognized construct reserved for a later milestone."
+example = "@proc_macro is unsupported in this release"
+
+[M8006]
+meaning = "The attribute name is not recognized in this context."
+example = "Unknown attribute @vertx"
+
 [M9001]
 meaning = "The native compiler child process ended without a complete response."
 example = "The native compiler ended in function pick#0 during pass optimize."
