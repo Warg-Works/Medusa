@@ -399,6 +399,7 @@ impl<'a, 'b> Body<'a, 'b> {
             );
             error = error.with_related(label, Span::new(self.source, related.range()));
         }
+        let error = self.explain_default(error, value, actual, expected);
         self.checked.diagnostics.push(error);
         self.mark_failed(value);
     }

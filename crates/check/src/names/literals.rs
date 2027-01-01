@@ -1,7 +1,7 @@
 //! Retain numeric literal spelling and sign until a scalar context is selected.
 
 use super::context::{Direct, Expected};
-use super::{Body, tokens};
+use super::{Body, nodes, tokens, words};
 use crate::numbers::{Number, integer_type};
 use crate::states::{Site as StateSite, TypeState};
 use crate::types::ValueType;
@@ -16,6 +16,7 @@ struct Site<'a> {
     whole: Range<u32>,
     negative: bool,
     selected: bool,
+    defaulted: bool,
     held: bool,
 }
 
@@ -33,6 +34,16 @@ impl Site<'_> {
 pub(super) struct Literals<'a> {
     sites: BTreeMap<u32, Site<'a>>,
     origins: HashMap<usize, u32>,
+    list_defaults: HashMap<usize, Node<'a>>,
+    binding_defaults: HashMap<u32, DefaultSource<'a>>,
+}
+
+/// Where a type was chosen without a written type or a typed peer.
+#[derive(Clone, Copy)]
+enum DefaultSource<'a> {
+    Scalar(Node<'a>),
+    ListItem(Node<'a>),
+    Range(Node<'a>, Node<'a>),
 }
 
 impl Literals<'_> {
@@ -44,14 +55,16 @@ impl Literals<'_> {
     }
 
     pub(super) fn number(&self, node: Node<'_>) -> Option<Number<'_>> {
-        self.sites
-            .get(self.origins.get(&node.id())?)
-            .map(Site::number)
+        self.number_site(node).map(Site::number)
     }
 
     pub(super) fn untyped(&self, node: Node<'_>) -> Option<Number<'_>> {
-        let site = self.sites.get(self.origins.get(&node.id())?)?;
+        let site = self.number_site(node)?;
         (!site.selected).then(|| site.number())
+    }
+
+    fn number_site(&self, node: Node<'_>) -> Option<&Site<'_>> {
+        self.sites.get(self.origins.get(&node.id())?)
     }
 
     pub(super) fn for_conversion(&mut self, argument: Node<'_>) {
@@ -107,6 +120,7 @@ impl<'a> Body<'a, '_> {
                         whole: token.range(),
                         negative: false,
                         selected: false,
+                        defaulted: false,
                         held: false,
                     };
                     let default = site.number().default_type();
@@ -150,6 +164,117 @@ impl<'a> Body<'a, '_> {
 
     pub(super) fn literal_context(&mut self, node: Node<'_>, expected: Option<&str>) -> bool {
         self.select_number(node, expected, None)
+    }
+
+    pub(super) fn remember_list_default(&mut self, list: Node<'a>, item: Node<'a>, ty: &str) {
+        if list.kind() == NodeKind::List
+            && self
+                .literals
+                .untyped(item)
+                .is_some_and(|number| number.default_type() == ty)
+            && self.literal_context(item, None)
+        {
+            self.literals.list_defaults.insert(list.id(), item);
+        }
+    }
+
+    pub(super) fn remember_binding_default(&mut self, name: Token<'a>, value: Node<'a>) {
+        let source = if let Some(&item) = self.literals.list_defaults.get(&value.id()) {
+            Some(DefaultSource::ListItem(item))
+        } else {
+            self.literals
+                .number_site(value)
+                .filter(|site| site.defaulted)
+                .map(|_| DefaultSource::Scalar(value))
+        };
+        if let Some(source) = source {
+            self.literals
+                .binding_defaults
+                .insert(name.range().start, source);
+        }
+    }
+
+    pub(super) fn remember_range_default(&mut self, pattern: Node<'a>, range: Node<'a>) {
+        let mut bounds = nodes(range);
+        let Some((lower, upper)) = bounds.next().zip(bounds.next()) else {
+            return;
+        };
+        if range.kind() == NodeKind::Range
+            && pattern.kind() == NodeKind::Name
+            && [lower, upper].iter().all(|&bound| {
+                self.literals.number_site(bound).is_some_and(|site| {
+                    (!site.selected || site.defaulted) && site.number().default_type() == "i64"
+                })
+            })
+            && let Some(name) = words(pattern).next()
+        {
+            self.literals
+                .binding_defaults
+                .insert(name.range().start, DefaultSource::Range(lower, range));
+        }
+    }
+
+    pub(super) fn explain_default(
+        &self,
+        error: Diagnostic,
+        value: Node<'_>,
+        actual: &str,
+        expected: &str,
+    ) -> Diagnostic {
+        let (base, indexed) = if value.kind() == NodeKind::Chain {
+            let mut parts = nodes(value);
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(base), Some(index), None) if index.kind() == NodeKind::Brackets => {
+                    (base, true)
+                }
+                _ => return error,
+            }
+        } else {
+            (value, false)
+        };
+        let Some(name) = self.origins.get(&base.id()) else {
+            return error;
+        };
+        let Some(source) = self.literals.binding_defaults.get(&name.range().start) else {
+            return error;
+        };
+        let literal = match *source {
+            DefaultSource::ListItem(item) if indexed => item,
+            DefaultSource::Scalar(item) | DefaultSource::Range(item, _) if !indexed => item,
+            _ => return error,
+        };
+        let Some(number) = self.literals.number(literal) else {
+            return error;
+        };
+        if actual != number.default_type()
+            || number.fits(expected) != Some(true)
+            || literal.text().len() > 60
+        {
+            return error;
+        }
+        let default = if number.fractional() { "float" } else { "int" };
+        let help = match *source {
+            DefaultSource::Scalar(_) => {
+                format!("Write the type: {}: {expected} = ...", name.text())
+            }
+            DefaultSource::ListItem(_) => {
+                format!("Write the type: {}: list[{expected}] = ...", name.text())
+            }
+            DefaultSource::Range(_, range) => {
+                let rest = (literal.range().end - range.range().start) as usize;
+                let suffix = &range.text()[rest..];
+                if suffix.len() > 60 || suffix.contains('\n') {
+                    return error;
+                }
+                format!("Write {expected}({}){suffix}", literal.text())
+            }
+        };
+        error
+            .with_related(
+                format!("{} has the default type {default}", literal.text()),
+                Span::new(self.source, literal.range()),
+            )
+            .with_help(help)
     }
 
     /// Prefer a typed peer; two untyped numbers use the floating type if either is floating.
@@ -243,6 +368,7 @@ impl<'a> Body<'a, '_> {
         }
         let number = site.number();
         let default = number.default_type();
+        let defaulted = expected.is_none();
         let ty = expected.as_deref().unwrap_or(default);
         let member =
             (self.types.is_union(ty) && !self.types.applied_generic_alias(ty)).then(|| {
@@ -260,6 +386,7 @@ impl<'a> Body<'a, '_> {
             },
         };
         site.selected = true;
+        site.defaulted = defaulted && fits;
         let token_range = site.token.range();
         if fits {
             let ty = ValueType::from(ty);

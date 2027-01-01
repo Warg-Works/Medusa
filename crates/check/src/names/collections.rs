@@ -550,6 +550,7 @@ impl<'a> Body<'a, '_> {
         } else if let Some(first) = anchor {
             let (anchor, first_ty) = self.collection_anchor(first, items)?;
             origin = Some(anchor.range());
+            self.remember_list_default(literal, anchor, &first_ty);
             first_ty
         } else {
             return expected.map(|_| EMPTY_LIST.into());

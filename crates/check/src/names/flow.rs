@@ -423,10 +423,14 @@ impl<'a> Body<'a, '_> {
                 format!("{description} returns {actual}, expected {declared}"),
             )
         };
-        self.checked.diagnostics.push(
-            Diagnostic::error("M2026", message)
-                .at(Span::new(self.source, place))
-                .with_related("Result declared here", signature),
-        );
+        let error = Diagnostic::error("M2026", message)
+            .at(Span::new(self.source, place))
+            .with_related("Result declared here", signature);
+        let error = if let Some(value) = value {
+            self.explain_default(error, value, &actual, declared)
+        } else {
+            error
+        };
+        self.checked.diagnostics.push(error);
     }
 }

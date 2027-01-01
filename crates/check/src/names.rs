@@ -857,6 +857,9 @@ impl<'a, 'b> Body<'a, 'b> {
                         },
                     }
                 };
+                if matches!(state, TypeState::Known(_)) {
+                    self.remember_range_default(pattern.target, iterable);
+                }
                 self.bind_pattern(pattern.target, state);
             }
             let child = frame.children.next();
@@ -1897,6 +1900,9 @@ impl<'a, 'b> Body<'a, 'b> {
             _ => None,
         });
         let value = multiple::Part::Direct(rhs).value(self, expected.as_deref());
+        if self.local(name.text()).is_none() && !value.failed {
+            self.remember_binding_default(name, rhs);
+        }
         self.assign_value(name, kind, value);
     }
 
