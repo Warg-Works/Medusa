@@ -13,6 +13,7 @@ use syntax::Node;
 /// Why a completed check did not produce a type.
 #[derive(Clone, Copy)]
 pub(super) enum Stop {
+    Missing,
     NoValue,
     Failed,
     Never,
@@ -43,7 +44,8 @@ impl TypeState {
             Self::Failed | Self::UnreportedFailure => Err(Stop::Failed),
             Self::Never => Err(Stop::Never),
             Self::Later(module) => Err(Stop::Later(module)),
-            Self::NoValue | Self::Missing => Err(Stop::NoValue),
+            Self::NoValue => Err(Stop::NoValue),
+            Self::Missing => Err(Stop::Missing),
             Self::Open(pending) => Err(Stop::Open(pending)),
         }
     }
@@ -51,6 +53,7 @@ impl TypeState {
     pub(super) fn checked(result: CheckResult) -> Self {
         match result {
             Ok(ty) => Self::Known(ty),
+            Err(Stop::Missing) => Self::Missing,
             Err(Stop::NoValue) => Self::NoValue,
             Err(Stop::Failed) => Self::Failed,
             Err(Stop::Never) => Self::Never,

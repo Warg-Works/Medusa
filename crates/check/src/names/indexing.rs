@@ -270,39 +270,32 @@ impl<'a> Body<'a, '_> {
         }
     }
 
-    pub(super) fn iterable_element(&mut self, iterable: Node<'a>) -> Result<Option<ValueType>, ()> {
-        if self.has_failure(iterable) {
-            return Err(());
-        }
+    pub(super) fn iterable_element(&mut self, iterable: Node<'a>) -> CheckResult {
+        let ty = self.type_state(iterable).answer()?;
         if as_range(iterable).is_some() {
-            return Ok(match self.type_state(iterable) {
-                TypeState::Known(ty) => Some(ty),
-                _ => None,
-            });
+            return Ok(ty);
         }
-        let TypeState::Known(ty) = self.type_state(iterable) else {
-            return Ok(None);
-        };
         let rule = self.type_rule(&ty, true, |base| {
             iterable_item(self.types, base).is_some() || self.component_iterates(base)
         });
         match rule {
             Rule::Later(module) => {
                 self.leave_to(iterable, module);
-                Ok(None)
+                Err(Stop::Later(module))
             }
             Rule::Local if self.component_iterates(&ty) => {
                 self.leave_to(iterable, "M10");
-                Ok(None)
+                Err(Stop::Later("M10"))
             }
             Rule::Refused if self.not_iterable(&ty) || self.type_view(&ty).wrapper.is_some() => {
                 self.index_error(
                     iterable.range(),
                     format!("Cannot iterate a value of type {}", self.types.display(&ty)),
                 );
-                Err(())
+                self.mark_failed(iterable);
+                Err(Stop::Failed)
             }
-            _ => Ok(iterable_item(self.types, &ty)),
+            _ => iterable_item(self.types, &ty).ok_or(Stop::Missing),
         }
     }
 
@@ -342,7 +335,7 @@ impl<'a> Body<'a, '_> {
             for value in range_values(range) {
                 self.literals.hold(value);
             }
-            TypeState::Open(self.defer_check(inputs, check))
+            TypeState::Open(self.defer(inputs, check))
         }
     }
 

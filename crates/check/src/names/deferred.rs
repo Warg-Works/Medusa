@@ -112,7 +112,7 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
     pub(super) fn require(
         &mut self,
         nodes: impl IntoIterator<Item = Node<'a>>,
-        check: impl FnOnce(&mut Self) -> Option<ValueType> + 'b,
+        check: impl FnOnce(&mut Self) -> CheckResult + 'b,
     ) -> TypeState {
         let mut open = Vec::new();
         for node in nodes {
@@ -123,21 +123,25 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
             }
         }
         if open.is_empty() {
-            TypeState::checked(check(self).ok_or(Stop::NoValue))
+            TypeState::checked(check(self))
         } else {
             TypeState::Open(self.defer(open, check))
         }
     }
 
-    pub(super) fn defer(
+    /// Schedule a check whose result is not used as the type of a value.
+    pub(super) fn defer_effect(
         &mut self,
         inputs: impl IntoIterator<Item = Pending>,
-        check: impl FnOnce(&mut Self) -> Option<ValueType> + 'b,
-    ) -> Pending {
-        self.defer_check(inputs, move |body| check(body).ok_or(Stop::Failed))
+        check: impl FnOnce(&mut Self) + 'b,
+    ) {
+        self.defer(inputs, move |body| {
+            check(body);
+            Err(Stop::NoValue)
+        });
     }
 
-    pub(super) fn defer_check(
+    pub(super) fn defer(
         &mut self,
         inputs: impl IntoIterator<Item = Pending>,
         check: impl FnOnce(&mut Self) -> CheckResult + 'b,
@@ -186,16 +190,25 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
         &mut self,
         input: Pending,
         count: usize,
-        check: impl FnOnce(&mut Self) -> Option<Vec<ValueType>> + 'b,
+        check: impl FnOnce(&mut Self) -> Result<Vec<ValueType>, Stop> + 'b,
     ) -> Vec<Pending> {
         let outputs: Vec<_> = (0..count).map(|_| self.inference.operation()).collect();
         let parts = outputs.clone();
         let operation = self.defer([input], move |body| {
-            let mut types = check(body).into_iter().flatten();
-            for part in parts {
-                body.inference.resolve(part, types.next());
+            match check(body) {
+                Ok(types) if types.len() == parts.len() => {
+                    for (part, ty) in parts.into_iter().zip(types) {
+                        body.inference.resolve_check(part, Ok(ty));
+                    }
+                }
+                result => {
+                    let stop = result.err().unwrap_or(Stop::Missing);
+                    for part in parts {
+                        body.inference.resolve_check(part, Err(stop));
+                    }
+                }
             }
-            None
+            Err(Stop::NoValue)
         });
         self.deferred
             .get_mut(&operation)
@@ -208,39 +221,33 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
         &mut self,
         node: Node<'a>,
         operands: impl IntoIterator<Item = Node<'a>>,
-        check: impl FnOnce(&mut Self) -> Option<ValueType> + 'b,
+        check: impl FnOnce(&mut Self) -> CheckResult + 'b,
     ) -> bool {
         let inputs = self.open_inputs(operands);
         if inputs.is_empty() {
             return false;
         }
-        let output = self.defer_check(inputs, move |body| {
-            body.run_value_check(node, |body| {
-                let ty = check(body);
-                if ty.is_none() {
-                    body.inherit_undecided(node);
-                }
-                ty
-            })
-        });
+        let output = self.defer(inputs, check);
         self.remember_pending(node, output);
         true
     }
 
-    /// Read the state of a checked expression without mistaking an earlier open
-    /// state for the answer of its own deferred check.
+    /// Read the state left by a check which records some outcomes at their source site.
     pub(super) fn run_value_check(
         &mut self,
-        node: Node<'_>,
+        node: Node<'a>,
         check: impl FnOnce(&mut Self) -> Option<ValueType>,
     ) -> CheckResult {
         let result = check(self);
         if nodes(node).any(|operand| self.has_failure(operand)) {
             return Err(Stop::Failed);
         }
+        if result.is_none() {
+            self.inherit_undecided(node);
+        }
         match self.states.at(node) {
             state @ (TypeState::Failed | TypeState::Never | TypeState::Later(_)) => state.answer(),
-            _ => result.ok_or(Stop::NoValue),
+            _ => result.ok_or(Stop::Missing),
         }
     }
 

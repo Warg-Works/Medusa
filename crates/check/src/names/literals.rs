@@ -4,7 +4,7 @@ use super::context::{Direct, Expected};
 use super::{Body, nodes, tokens, words};
 use crate::numbers::{Number, integer_type};
 use crate::scalar::Known;
-use crate::states::{Site as StateSite, TypeState};
+use crate::states::{CheckResult, Site as StateSite, TypeState};
 use crate::types::{ValueType, builtin_name};
 use report::{Diagnostic, Span};
 use std::collections::{BTreeMap, HashMap};
@@ -468,6 +468,7 @@ impl<'a> Body<'a, '_> {
         allow_wider_integer: bool,
     ) -> Option<ValueType> {
         self.type_with_optional_peer(node, Some(peer), allow_wider_integer)
+            .ok()
     }
 
     pub(super) fn type_with_optional_peer(
@@ -475,7 +476,7 @@ impl<'a> Body<'a, '_> {
         node: Node<'a>,
         peer: Option<&ValueType>,
         allow_wider_integer: bool,
-    ) -> Option<ValueType> {
+    ) -> CheckResult {
         let Some(peer) = peer else {
             return self.type_with_contract(node, None);
         };
@@ -491,10 +492,10 @@ impl<'a> Body<'a, '_> {
                 Some(peer)
             };
             if !self.literal_context(node, context) {
-                return None;
+                return self.type_state(node).answer();
             }
         }
-        self.type_for_contract(node, peer)
+        self.type_with_contract(node, Some(peer))
     }
 
     pub(super) fn select_literal(&mut self, node: Node<'_>, expected: &Expected) {

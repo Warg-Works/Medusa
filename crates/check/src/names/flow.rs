@@ -383,9 +383,8 @@ impl<'a> Body<'a, '_> {
         if let Some(input) = value
             .and_then(|value| self.contract_input(value, &expected, annotation.map(Node::range)))
         {
-            self.defer([input], move |body| {
+            self.defer_effect([input], move |body| {
                 body.check_return(function, node, value, fell_through);
-                None
             });
             return;
         }

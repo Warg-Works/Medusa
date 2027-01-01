@@ -385,7 +385,7 @@ impl<'a> Body<'a, '_> {
         }
         let expected = expected.clone();
         let values = values.to_vec();
-        let output = self.defer_check(inputs, move |body| {
+        let output = self.defer(inputs, move |body| {
             body.run_value_check(node, |body| {
                 body.choose_collection_type(node, &values, targets, &expected)
             })
@@ -604,6 +604,14 @@ impl<'a> Body<'a, '_> {
     ) -> Option<ValueType> {
         let value = nodes(node).next()?;
         let items = key.into_iter().chain([value]);
+        if nodes(node)
+            .skip(1)
+            .chain(items.clone())
+            .any(|part| self.never(part))
+        {
+            self.states.set(node, TypeState::Never);
+            return None;
+        }
         if items.clone().any(|item| self.has_failure(item)) {
             self.mark_failed(node);
             return None;
@@ -642,7 +650,10 @@ impl<'a> Body<'a, '_> {
             };
             Some(body.types.apply("generator", [item]))
         };
-        if self.defer_value(node, items, result.clone()) {
+        let deferred = result.clone();
+        if self.defer_value(node, items, move |body| {
+            body.run_value_check(node, deferred)
+        }) {
             if key.is_none()
                 && let TypeState::Open(output) = self.states.at(node)
             {

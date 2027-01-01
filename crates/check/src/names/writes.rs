@@ -10,7 +10,7 @@ use super::{
 use crate::{
     inference::Pending,
     scalar::Known,
-    states::{Site, TypeState},
+    states::{Site, Stop, TypeState},
     types::ValueType,
 };
 use report::{Diagnostic, Span};
@@ -66,9 +66,8 @@ impl<'a> Body<'a, '_> {
         }
         if let Some(input) = self.contract_input(value, expected, Some(name.range())) {
             let expected = *expected;
-            self.defer([input], move |body| {
+            self.defer_effect([input], move |body| {
                 body.initializer_value(name, value, &expected);
-                None
             });
             return None;
         }
@@ -140,9 +139,7 @@ impl<'a> Body<'a, '_> {
             self.literals.hold(value);
         }
         let applied = self.require([target, value], move |body| {
-            let TypeState::Known(expected) = body.type_state(target) else {
-                return None;
-            };
+            let expected = body.type_state(target).answer()?;
             body.select_literal(
                 value,
                 &Expected {
@@ -151,11 +148,10 @@ impl<'a> Body<'a, '_> {
                     origin: None,
                 },
             );
-            let TypeState::Known(input) = body.type_state(value) else {
-                return None;
-            };
-            let result =
-                body.binary_result(node, operator, Some(target), value, &expected, &input)?;
+            let input = body.type_state(value).answer()?;
+            let result = body.run_value_check(node, |body| {
+                body.binary_result(node, operator, Some(target), value, &expected, &input)
+            })?;
             let computed = body.binary_value(
                 body.known_value(target),
                 body.known_value(value),
@@ -167,8 +163,9 @@ impl<'a> Body<'a, '_> {
                 body.write_place(target, Some(result));
             } else {
                 body.mark_failed(node);
+                return Err(Stop::Failed);
             }
-            None
+            Err(Stop::NoValue)
         });
         if let TypeState::Later(module) = applied {
             self.literals.hold(value);
@@ -193,7 +190,7 @@ impl<'a> Body<'a, '_> {
             self.literals.hold(value);
             self.require([target, value], move |body| {
                 body.check_place_value(target, value);
-                None
+                Err(Stop::NoValue)
             });
         } else {
             self.check_place_value(target, value);

@@ -1,7 +1,7 @@
 //! Check Boolean conditions and agree on the result type of both conditional arms.
 
 use super::{Body, child, context::Expected, nodes, tokens};
-use crate::states::TypeState;
+use crate::states::{CheckResult, Stop, TypeState};
 use crate::types::ValueType;
 use report::{Diagnostic, Span};
 use syntax::{Element, Node, NodeKind};
@@ -26,51 +26,43 @@ pub(super) fn match_values(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
 }
 
 impl<'a> Body<'a, '_> {
-    pub(super) fn check_fallback(&mut self, node: Node<'a>) -> Option<ValueType> {
+    pub(super) fn check_fallback(&mut self, node: Node<'a>) -> CheckResult {
         let mut operands = nodes(node);
-        let left = operands.next()?;
-        let right = operands.next()?;
-        let operator = tokens(node).next()?;
+        let left = operands.next().ok_or(Stop::Missing)?;
+        let right = operands.next().ok_or(Stop::Missing)?;
+        let operator = tokens(node).next().ok_or(Stop::Missing)?;
         let state = if let Some((input, shape)) = self.open_list_shape(left) {
             self.inference.report_type_error(input);
             TypeState::Known(shape)
         } else {
             self.type_state(left)
         };
-        match state {
-            TypeState::Known(ty) => {
-                if self.types.is_option(&ty) {
-                    self.leave_to(node, "M6");
-                    self.hold_peer_literals([right], "M6");
-                } else {
-                    self.type_message([self.message_type(left, ty)], move |body, [ty]| {
-                        body.checked.diagnostics.push(
-                            Diagnostic::error(
-                                "M2014",
-                                format!(
-                                    "?? requires an optional value, found {}",
-                                    body.types.display(&ty)
-                                ),
-                            )
-                            .at(Span::new(body.source, operator.range())),
-                        );
-                    });
-                    self.mark_failed(node);
-                }
-            }
-            TypeState::Later(module) => self.leave_to(node, module),
-            _ => {}
+        let ty = state.answer()?;
+        if self.types.is_option(&ty) {
+            self.hold_peer_literals([right], "M6");
+            return Err(Stop::Later("M6"));
         }
-        None
+        self.type_message([self.message_type(left, ty)], move |body, [ty]| {
+            body.checked.diagnostics.push(
+                Diagnostic::error(
+                    "M2014",
+                    format!(
+                        "?? requires an optional value, found {}",
+                        body.types.display(&ty)
+                    ),
+                )
+                .at(Span::new(body.source, operator.range())),
+            );
+        });
+        Err(Stop::Failed)
     }
 
     pub(super) fn check_condition(&mut self, condition: Node<'a>) {
         if let TypeState::Open(input) = self.type_state(condition)
             && self.open_list_shape(condition).is_none()
         {
-            self.defer([input], move |body| {
+            self.defer_effect([input], move |body| {
                 body.require_bool(condition);
-                None
             });
         } else {
             self.require_bool(condition);
@@ -98,7 +90,7 @@ impl<'a> Body<'a, '_> {
             if self.has_failure(value) || !self.literal_context(value, expected) {
                 return None;
             }
-            let ty = self.type_with_contract(value, expected)?;
+            let ty = self.type_with_contract(value, expected).ok()?;
             if let Some((earlier, earlier_ty)) = &first {
                 if !self.types.same(ty, *earlier_ty) {
                     if self.types.applied_generic_alias(earlier_ty)
@@ -216,10 +208,10 @@ impl<'a> Body<'a, '_> {
         let context = self.conditional_peer(first, last, expected);
         let peer = context.as_ref();
         if self.never(first) {
-            return self.type_with_optional_peer(last, peer, false);
+            return self.type_with_optional_peer(last, peer, false).ok();
         }
         if self.never(last) {
-            return self.type_with_optional_peer(first, peer, false);
+            return self.type_with_optional_peer(first, peer, false).ok();
         }
         let open_clash = [first, last]
             .into_iter()
@@ -227,8 +219,8 @@ impl<'a> Body<'a, '_> {
                 TypeState::Open(input) => self.open_list_clash(input, peer?),
                 _ => None,
             });
-        let a = self.type_with_optional_peer(first, peer, false)?;
-        let b = self.type_with_optional_peer(last, peer, false)?;
+        let a = self.type_with_optional_peer(first, peer, false).ok()?;
+        let b = self.type_with_optional_peer(last, peer, false).ok()?;
         if expected.is_some()
             && let Some(shape) = open_clash
         {

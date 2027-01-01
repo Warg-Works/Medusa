@@ -566,10 +566,6 @@ impl<'a, 'b> Inference<'a, 'b> {
             .extend(self.variables[pending.index].waiting.drain(..));
     }
 
-    pub(super) fn resolve(&mut self, pending: Pending, ty: Option<ValueType>) {
-        self.resolve_check(pending, ty.ok_or(Stop::Failed));
-    }
-
     pub(super) fn resolve_check(&mut self, pending: Pending, answer: CheckResult) {
         debug_assert!(
             !matches!(answer, Err(Stop::Open(_))),

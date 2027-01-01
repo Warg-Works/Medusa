@@ -7,7 +7,7 @@ use super::{
 use crate::{
     inference::Pending,
     scalar::Known,
-    states::TypeState,
+    states::{Stop, TypeState},
     types::{TypeNames, ValueType},
 };
 use report::{Diagnostic, Span};
@@ -47,7 +47,7 @@ impl<'a> Part<'a> {
                 let ty = if failed {
                     conversion.copied()
                 } else {
-                    body.type_with_contract(node, expected)
+                    body.type_with_contract(node, expected).ok()
                 };
                 Value {
                     ty,
@@ -226,14 +226,15 @@ impl<'a> Multiple<'a> {
         {
             let mut inputs = body.open_inputs([target]);
             inputs.push(input);
-            body.defer(inputs, move |body| {
-                let actual = body.inference.known(input)?;
+            body.defer_effect(inputs, move |body| {
+                let Some(actual) = body.inference.known(input) else {
+                    return;
+                };
                 let TypeState::Known(expected) = body.type_state(target) else {
-                    return None;
+                    return;
                 };
                 let actual = body.fit_type(target, actual, &expected, false);
                 body.write_place(target, Some(actual));
-                None
             });
         } else if !value.failed {
             body.write_place(target, value.ty);
@@ -410,15 +411,10 @@ impl<'a> Body<'a, '_> {
         place: Range<u32>,
     ) -> Vec<TypeState> {
         match state.resolve(&self.inference) {
-            TypeState::Known(ty) => {
-                if let Rule::Later(module) = self.destructure_rule(&ty) {
-                    vec![TypeState::Later(module); count]
-                } else if let Some(types) = self.destructure_types(&ty, count, place) {
-                    types.into_iter().map(TypeState::Known).collect()
-                } else {
-                    vec![TypeState::Failed; count]
-                }
-            }
+            TypeState::Known(ty) => match self.destructure_types(&ty, count, place) {
+                Ok(types) => types.into_iter().map(TypeState::Known).collect(),
+                Err(stop) => vec![TypeState::checked(Err(stop)); count],
+            },
             TypeState::Open(input) => {
                 if let Some(crate::inference::Shape::Tuple(parts)) = self.inference.shape(input) {
                     if parts.len() == count {
@@ -428,7 +424,7 @@ impl<'a> Body<'a, '_> {
                     return vec![TypeState::Failed; count];
                 }
                 self.defer_parts(input, count, move |body| {
-                    let ty = body.inference.known(input)?;
+                    let ty = body.inference.known(input).ok_or(Stop::Missing)?;
                     body.destructure_types(&ty, count, place)
                 })
                 .into_iter()
@@ -444,15 +440,21 @@ impl<'a> Body<'a, '_> {
         ty: &ValueType,
         count: usize,
         place: Range<u32>,
-    ) -> Option<Vec<ValueType>> {
+    ) -> Result<Vec<ValueType>, Stop> {
+        if self.types.has_packed_items(*ty) {
+            return Err(Stop::Later("M7"));
+        }
+        if let Rule::Later(module) = self.destructure_rule(ty) {
+            return Err(Stop::Later(module));
+        }
         if let Some(types) = self.destructure_tuple(ty) {
             if types.len() != count {
                 self.unpack_error(place, "The number of tuple items must match its targets");
-                return None;
+                return Err(Stop::Failed);
             }
-            Some(types)
+            Ok(types)
         } else if let Some(element) = destructurable_sequence(self.types, ty) {
-            Some(vec![element; count])
+            Ok(vec![element; count])
         } else {
             self.unpack_error(
                 place,
@@ -461,7 +463,7 @@ impl<'a> Body<'a, '_> {
                     self.types.display(ty)
                 ),
             );
-            None
+            Err(Stop::Failed)
         }
     }
 }

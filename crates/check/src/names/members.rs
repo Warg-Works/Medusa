@@ -494,7 +494,7 @@ impl<'a> Postfix<'a> {
                 }
             }
         } else {
-            let output = body.defer_check(inputs, move |body| {
+            let output = body.defer(inputs, move |body| {
                 let answer = body.check_conversion(result, site, ty, reachable);
                 if let Err(stop @ Stop::Later(_)) = answer {
                     body.states.set(arguments, TypeState::checked(Err(stop)));
@@ -523,9 +523,10 @@ impl<'a> Postfix<'a> {
                     self.pending = Some(part);
                     self.projected = Some(part);
                     if guard && link.reachable {
-                        body.defer([part], move |body| {
-                            body.guard_operation(place, body.inference.known(part)?);
-                            None
+                        body.defer_effect([part], move |body| {
+                            if let Some(ty) = body.inference.known(part) {
+                                body.guard_operation(place, ty);
+                            }
                         });
                     }
                 }
@@ -670,10 +671,10 @@ impl<'a> Postfix<'a> {
                 // An index of an open list is a projection, not evidence for its type.
                 if link.reachable {
                     let site = link.part.range();
-                    body.defer([element], move |body| {
-                        let ty = body.inference.known(element)?;
-                        body.guard_operation(site, ty);
-                        None
+                    body.defer_effect([element], move |body| {
+                        if let Some(ty) = body.inference.known(element) {
+                            body.guard_operation(site, ty);
+                        }
                     });
                 }
                 self.pending = Some(element);
@@ -689,7 +690,7 @@ impl<'a> Postfix<'a> {
             body.literals.hold(value);
         }
         let mut prefix = self.clone();
-        self.pending = Some(body.defer_check(inputs, move |body| {
+        self.pending = Some(body.defer(inputs, move |body| {
             body.run_value_check(prefix.chain, |body| {
                 if let Some(receiver) = receiver {
                     prefix.ty = body.inference.known(receiver);
@@ -782,6 +783,19 @@ impl<'a> Postfix<'a> {
         let member = self.member.take();
         let callable = self.callable.take();
         if prelude
+            && super::builtin(self.base.text())
+            && body.non_value_name(self.base.text()).is_none()
+            && let Some(name) = member.or_else(|| {
+                (part.kind() == NodeKind::Member)
+                    .then(|| words(part).next())
+                    .flatten()
+            })
+        {
+            body.member_error("Function", self.base.text(), name);
+            body.mark_failed(self.chain);
+            return None;
+        }
+        if prelude
             && self.base.text() == "memory"
             && let Some(name) = member.or_else(|| {
                 (part.kind() == NodeKind::Member)
@@ -853,18 +867,6 @@ impl<'a> Postfix<'a> {
                     place.clone(),
                     format!("Cannot index the prelude function {}", self.base.text()),
                 );
-                body.mark_failed(self.chain);
-                return None;
-            }
-            if member.is_none()
-                && part.kind() == NodeKind::Member
-                && let Some(name) = words(part).next()
-                && !matches!(
-                    self.base.text(),
-                    "checked" | "wrapping" | "saturating" | "memory"
-                )
-            {
-                body.member_error("Function", self.base.text(), name);
                 body.mark_failed(self.chain);
                 return None;
             }

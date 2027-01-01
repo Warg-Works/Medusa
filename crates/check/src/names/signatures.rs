@@ -5,7 +5,7 @@ use super::{
     context::{damaged_result, function_values},
     file_function, nodes, tokens, words,
 };
-use crate::states::TypeState;
+use crate::states::{CheckResult, TypeState};
 use crate::{
     declarations::compile_time,
     has_syntax_error, intact_parameters,
@@ -418,22 +418,19 @@ impl<'a> Body<'a, '_> {
         node: Node<'a>,
         expected: &ValueType,
     ) -> Option<ValueType> {
-        self.type_with_contract(node, Some(expected))
+        self.type_with_contract(node, Some(expected)).ok()
     }
 
     pub(super) fn type_with_contract(
         &mut self,
         node: Node<'a>,
         expected: Option<&ValueType>,
-    ) -> Option<ValueType> {
+    ) -> CheckResult {
         if self.has_failure(node) {
-            return None;
+            return self.type_state(node).answer();
         }
         let Some(expected) = expected else {
-            return match self.type_state(node) {
-                TypeState::Known(ty) => Some(ty),
-                _ => None,
-            };
+            return self.type_state(node).answer();
         };
         if let Some(ty) = self.character_literal(node)
             && {
@@ -445,7 +442,7 @@ impl<'a> Body<'a, '_> {
         }
         self.apply_list_context(node, expected, None);
         if let TypeState::Known(ty) = self.type_state(node) {
-            return Some(self.fit_type(
+            return Ok(self.fit_type(
                 node,
                 ty,
                 expected,
@@ -453,16 +450,16 @@ impl<'a> Body<'a, '_> {
             ));
         }
         if self.bare_none(node) {
-            return Some(self.fit_type(node, ValueType::NONE, expected, true));
+            return Ok(self.fit_type(node, ValueType::NONE, expected, true));
         }
         if let TypeState::Open(pending) = self.type_state(node)
             && let Some(shape) = self.open_list_clash(pending, expected)
         {
             // The incompatible list shape is known, even though its element is not.
             self.inference.report_type_error(pending);
-            return Some(shape);
+            return Ok(shape);
         }
-        None
+        self.type_state(node).answer()
     }
 
     pub(super) fn bare_none(&self, mut node: Node<'_>) -> bool {

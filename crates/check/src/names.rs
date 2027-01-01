@@ -3,7 +3,7 @@
 use crate::declarations::{ValueName, check_constants, value_name};
 use crate::inference::{Inference, Pending};
 use crate::scalar::Known;
-use crate::states::{Gaps, Site, States, TypeState};
+use crate::states::{CheckResult, Gaps, Site, States, Stop, TypeState};
 use crate::types::{TypeNames, TypePosition, ValueType, scalar_name, type_positions};
 use crate::{Checked, has_syntax_error, syntax_error_in};
 use flow::{BlockId, OperationKind, OperationType};
@@ -943,24 +943,11 @@ impl<'a, 'b> Body<'a, 'b> {
                     self.block = block;
                 }
                 let inputs = self.open_inputs([iterable]);
-                let state = if indexing::as_range(iterable).is_some() {
-                    self.type_state(iterable)
-                } else if !inputs.is_empty() {
-                    let output = self.defer_check(inputs, move |body| {
-                        body.run_value_check(iterable, |body| {
-                            body.iterable_element(iterable).ok().flatten()
-                        })
-                    });
+                let state = if !inputs.is_empty() && indexing::as_range(iterable).is_none() {
+                    let output = self.defer(inputs, move |body| body.iterable_element(iterable));
                     TypeState::Open(output)
                 } else {
-                    match self.iterable_element(iterable) {
-                        Ok(Some(ty)) => TypeState::Known(ty),
-                        Err(()) => TypeState::Failed,
-                        Ok(None) => match self.type_state(iterable) {
-                            state @ (TypeState::Later(_) | TypeState::Failed) => state,
-                            _ => TypeState::Missing,
-                        },
-                    }
+                    TypeState::checked(self.iterable_element(iterable))
                 };
                 if matches!(state, TypeState::Known(_))
                     && let Some(range) = indexing::as_range(iterable)
@@ -1270,7 +1257,9 @@ impl<'a, 'b> Body<'a, 'b> {
                         (
                             child,
                             match state {
-                                TypeState::Failed | TypeState::Later(_) => state.clone(),
+                                TypeState::Failed | TypeState::Later(_) | TypeState::Never => {
+                                    state.clone()
+                                }
                                 _ => TypeState::Later("M6"),
                             },
                         )
@@ -1410,6 +1399,24 @@ impl<'a, 'b> Body<'a, 'b> {
 
     fn mark_failed(&mut self, node: Node<'_>) {
         self.states.set(node, TypeState::Failed);
+    }
+
+    fn place_answer(&mut self, node: Node<'_>, answer: CheckResult) -> Option<ValueType> {
+        match answer {
+            Ok(ty) => Some(ty),
+            Err(Stop::Open(input)) => {
+                self.remember_pending(node, input);
+                None
+            }
+            Err(Stop::Later(module)) => {
+                self.leave_to(node, module);
+                None
+            }
+            Err(stop) => {
+                self.states.set(node, TypeState::checked(Err(stop)));
+                None
+            }
+        }
     }
 
     fn non_value_name(&self, name: &str) -> Option<NonValueName> {
@@ -1761,7 +1768,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 {
                     return None;
                 }
-                self.unary_or_paren(node, value, reachable)
+                let answer = self.unary_or_paren(node, value, reachable);
+                self.place_answer(node, answer)
             }),
             NodeKind::Literal if node.text() == "None" => {
                 self.leave_to(node, "M6");
@@ -1772,7 +1780,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 if self.defer_value(node, nodes(node), move |body| body.check_logic(node)) {
                     None
                 } else {
-                    self.check_logic(node)
+                    let answer = self.check_logic(node);
+                    self.place_answer(node, answer)
                 }
             }
             NodeKind::Binary
@@ -1789,7 +1798,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 {
                     None
                 } else {
-                    self.check_fallback(node)
+                    let answer = self.check_fallback(node);
+                    self.place_answer(node, answer)
                 }
             }
             NodeKind::Binary => {
@@ -1878,7 +1888,9 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         if value_expression(node) {
             self.states.expect(node);
-            self.evaluate(node, None);
+            if node.kind() != NodeKind::Loop {
+                self.evaluate(node, None);
+            }
         } else if matches!(self.states.at(node), TypeState::Missing) {
             self.states.set(node, TypeState::NoValue);
         }
@@ -2018,7 +2030,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 if self.conditional_list_clash(*first, *test, *last, expected));
         if !conditional_clash
             && self.defer_value(node, values.iter().copied(), move |body| {
-                body.value_type(node, late_expected.as_ref())
+                body.run_value_check(node, |body| body.value_type(node, late_expected.as_ref()))
             })
         {
             if let Some(shape) = shape
@@ -2129,12 +2141,13 @@ impl<'a, 'b> Body<'a, 'b> {
             && self.literals.untyped(rhs).is_some()
         {
             self.literals.hold(rhs);
-            let pending = self.defer_check([prior], move |body| {
-                body.run_value_check(rhs, |body| {
-                    let ty = body.inference.known(prior)?;
-                    body.literal_context(rhs, Some(&ty));
-                    body.type_for_contract(rhs, &ty)
-                })
+            let pending = self.defer([prior], move |body| {
+                let ty = body
+                    .inference
+                    .known(prior)
+                    .ok_or(crate::states::Stop::Missing)?;
+                body.literal_context(rhs, Some(&ty));
+                body.type_with_contract(rhs, Some(&ty))
             });
             self.assign_value(
                 name,
@@ -2419,9 +2432,13 @@ impl<'a, 'b> Body<'a, 'b> {
         {
             return;
         }
-        self.defer(prior.into_iter().chain(rhs), move |body| {
-            let expected = expected.or_else(|| body.inference.known(prior?))?;
-            let actual = supplied.or_else(|| body.inference.known(rhs?))?;
+        self.defer_effect(prior.into_iter().chain(rhs), move |body| {
+            let Some(expected) = expected.or_else(|| body.inference.known(prior?)) else {
+                return;
+            };
+            let Some(actual) = supplied.or_else(|| body.inference.known(rhs?)) else {
+                return;
+            };
             match body.place_rule(&actual, &expected, false) {
                 rules::Rule::Local => {}
                 rules::Rule::Later(module) => {
@@ -2431,7 +2448,6 @@ impl<'a, 'b> Body<'a, 'b> {
                     body.assignment_error(name.text(), name.range(), &expected, &actual, origin);
                 }
             }
-            None
         });
     }
 
@@ -2582,6 +2598,7 @@ fn value_expression(node: Node<'_>) -> bool {
             | Comparison
             | Conditional
             | Closure
+            | Loop
             | Launch
     ) || (node.kind() == Function && declaration_name(node).is_none())
         || (node.kind() == Match && conditions::match_values(node).next().is_some())

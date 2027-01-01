@@ -1,7 +1,7 @@
 //! Track compile-time scalar values and skip reporting failures on excluded paths.
 
 use super::{Body, comparison::Comparison, flow::BlockId, nodes, tokens};
-use crate::states::TypeState;
+use crate::states::{CheckResult, Stop, TypeState};
 use crate::{
     scalar::{Integer, Known},
     types::{ValueType, builtin_name, integer_layout as integer_type},
@@ -380,100 +380,88 @@ impl<'a> Body<'a, '_> {
         node: Node<'a>,
         inner: Node<'_>,
         reachable: bool,
-    ) -> Option<ValueType> {
+    ) -> CheckResult {
         let ty = if list_rejecting_prefix(node)
             && let Some((input, shape)) = self.open_list_shape(inner)
         {
             self.inference.report_type_error(input);
             shape
         } else {
-            self.type_state(inner).answer().ok()?
+            self.type_state(inner).answer()?
         };
         // A literal wrapper can still take context from a containing operator.
         if self.literals.number(node).is_some() {
-            return Some(ty);
+            return Ok(ty);
         }
         let known = self.known_value(inner);
-        let value =
-            if node.kind() == NodeKind::Paren {
-                known
-            } else {
-                let operator = tokens(node).next()?;
-                let op = operator.text();
-                if matches!(op, "+" | "-" | "~" | "not")
-                    && let super::rules::Rule::Later(module) =
-                        self.operator_rule(op, &ty, None, |base, _| match op {
-                            "+" | "-" => super::arithmetic::numeric(base),
-                            "~" => integer_type(base).is_some(),
-                            "not" => *base == ValueType::BOOL,
-                            _ => false,
-                        })
-                {
-                    self.leave_to(node, module);
-                    return None;
+        let value = if node.kind() == NodeKind::Paren {
+            known
+        } else {
+            let operator = tokens(node).next().ok_or(Stop::Missing)?;
+            let op = operator.text();
+            if matches!(op, "+" | "-" | "~" | "not")
+                && let super::rules::Rule::Later(module) =
+                    self.operator_rule(op, &ty, None, |base, _| match op {
+                        "+" | "-" => super::arithmetic::numeric(base),
+                        "~" => integer_type(base).is_some(),
+                        "not" => *base == ValueType::BOOL,
+                        _ => false,
+                    })
+            {
+                return Err(Stop::Later(module));
+            }
+            match op {
+                "+" | "-" => {
+                    if !super::arithmetic::numeric(&ty) {
+                        self.unary_type_error(operator, "a numeric operand", inner, ty);
+                        return Err(Stop::Failed);
+                    }
+                    if operator.text() == "+" {
+                        self.remember_value(node, known);
+                        return Ok(ty);
+                    }
+                    if reachable && known.is_none() && integer_type(&ty).is_some() {
+                        self.guard_operation(operator.range(), ty);
+                    }
+                    if let Some(value) = known {
+                        self.operation_value(value.negate(builtin_name(&ty)), operator, reachable)?
+                    } else {
+                        None
+                    }
                 }
-                match op {
-                    "+" | "-" => {
-                        if !super::arithmetic::numeric(&ty) {
-                            self.unary_type_error(operator, "a numeric operand", inner, ty);
-                            self.mark_failed(node);
-                            return None;
-                        }
-                        if operator.text() == "+" {
-                            self.remember_value(node, known);
-                            return Some(ty);
-                        }
-                        if reachable && known.is_none() && integer_type(&ty).is_some() {
-                            self.guard_operation(operator.range(), ty);
-                        }
-                        if let Some(value) = known {
-                            let result = self.operation_value(
-                                value.negate(builtin_name(&ty)),
-                                operator,
-                                reachable,
-                            );
-                            let Ok(result) = result else {
-                                self.mark_failed(node);
-                                return None;
-                            };
-                            result
-                        } else {
-                            None
-                        }
+                "not" => {
+                    if ty != ValueType::BOOL && !self.has_failure(inner) {
+                        self.unary_type_error(operator, "bool", inner, ty);
+                        return Err(Stop::Failed);
                     }
-                    "not" => {
-                        if ty != ValueType::BOOL && !self.has_failure(inner) {
-                            self.unary_type_error(operator, "bool", inner, ty);
-                            self.mark_failed(node);
-                            return None;
-                        }
-                        known
-                            .and_then(Known::boolean)
-                            .map(|value| Known::Bool(!value))
-                    }
-                    "~" => {
-                        let Some((signed, width)) = integer_type(&ty) else {
-                            self.unary_type_error(operator, "an integer operand", inner, ty);
-                            self.mark_failed(node);
-                            return None;
-                        };
-                        match known {
-                            Some(Known::Integer(value)) => Some(Known::Integer(
-                                Integer::from_bits(!value.bits(), signed, width),
-                            )),
-                            _ => None,
-                        }
-                    }
-                    "move" => return Some(ty),
-                    _ => None,
+                    known
+                        .and_then(Known::boolean)
+                        .map(|value| Known::Bool(!value))
                 }
-            };
+                "~" => {
+                    let Some((signed, width)) = integer_type(&ty) else {
+                        self.unary_type_error(operator, "an integer operand", inner, ty);
+                        return Err(Stop::Failed);
+                    };
+                    match known {
+                        Some(Known::Integer(value)) => Some(Known::Integer(Integer::from_bits(
+                            !value.bits(),
+                            signed,
+                            width,
+                        ))),
+                        _ => None,
+                    }
+                }
+                "move" => return Ok(ty),
+                _ => None,
+            }
+        };
         self.remember_value(node, value);
-        Some(ty)
+        Ok(ty)
     }
 
-    pub(super) fn check_logic(&mut self, node: Node<'a>) -> Option<ValueType> {
-        let first = tokens(node).next()?;
+    pub(super) fn check_logic(&mut self, node: Node<'a>) -> CheckResult {
+        let first = tokens(node).next().ok_or(Stop::Missing)?;
         let mut operators = std::iter::once(first).chain(tokens(node));
         let mut last = first;
         let mut later = None;
@@ -489,8 +477,7 @@ impl<'a> Body<'a, '_> {
                     }
                     _ if !self.has_failure(child) => {
                         self.unary_type_error(last, "bool", child, *ty);
-                        self.mark_failed(node);
-                        return None;
+                        return Err(Stop::Failed);
                     }
                     _ => {}
                 }
@@ -499,13 +486,15 @@ impl<'a> Body<'a, '_> {
             }
         }
         if let Some(module) = later {
-            self.leave_to(node, module);
-            return None;
+            return Err(Stop::Later(module));
+        }
+        if nodes(node).any(|child| self.has_failure(child)) {
+            return Err(Stop::Failed);
         }
         if !self.known.contains_key(&node.id()) {
-            self.remember_logic_truth(node, logical(node)?);
+            self.remember_logic_truth(node, logical(node).ok_or(Stop::Missing)?);
         }
-        Some(ValueType::BOOL)
+        Ok(ValueType::BOOL)
     }
 
     fn unary_type_error(

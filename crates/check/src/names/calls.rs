@@ -321,7 +321,7 @@ impl<'a, 'b> Body<'a, 'b> {
     pub(super) fn check_arguments(&mut self, arguments: Node<'a>, call: BoundCall<'a, 'b>) {
         let inputs = self.check_matched(call.matches, arguments, false);
         if !inputs.is_empty() {
-            let pending = self.defer_check(inputs, |_| Ok(ValueType::UNIT));
+            let pending = self.defer(inputs, |_| Ok(ValueType::UNIT));
             self.remember_pending(arguments, pending);
         }
     }
@@ -375,7 +375,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
             };
             if let Some(pending) = pending {
-                checks.push(self.defer_check([pending], move |body| {
+                checks.push(self.defer([pending], move |body| {
                     body.check_input(matched, builtin.then_some(arguments))
                         .map(|()| ValueType::UNIT)
                 }));

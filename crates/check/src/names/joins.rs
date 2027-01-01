@@ -6,7 +6,7 @@ use super::{
     flow::BlockId,
     nodes, tokens,
 };
-use crate::states::TypeState;
+use crate::states::{CheckResult, Stop, TypeState};
 use crate::{inference::Inference, types::ValueType};
 use report::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -287,7 +287,7 @@ impl<'a> Body<'a, '_> {
                     })
                     .collect();
                 if !inputs.is_empty() {
-                    self.defer(inputs, move |body| {
+                    self.defer_effect(inputs, move |body| {
                         if let Some(edge) = edges.iter().find(|edge| {
                             types_disagree(&body.inference, &edge.header, &edge.incoming)
                         }) {
@@ -299,7 +299,6 @@ impl<'a> Body<'a, '_> {
                                 back_edge(edge.site),
                             );
                         }
-                        None
                     });
                 }
             }
@@ -350,8 +349,9 @@ impl<'a> Body<'a, '_> {
                 self.inference.remember_shape(result, shape);
             }
             self.remember_pending(node, result);
-        } else if let Some(ty) = self.break_type(node, breaks, expected) {
-            self.remember(node, ty);
+        } else {
+            let answer = self.break_type(node, breaks, expected);
+            self.states.set(node, TypeState::checked(answer));
         }
     }
 
@@ -360,23 +360,23 @@ impl<'a> Body<'a, '_> {
         node: Node<'a>,
         breaks: Vec<Node<'a>>,
         expected: Option<Expected>,
-    ) -> Option<ValueType> {
-        let peer = expected.map(|expected| expected.ty).or_else(|| {
-            self.peer_type(
-                breaks
-                    .iter()
-                    .filter_map(|&jump| nodes(jump).next())
-                    .filter(|&value| !self.has_failure(value)),
-            )
-        });
+    ) -> CheckResult {
+        let values = || breaks.iter().filter_map(|&jump| nodes(jump).next());
+        if values().any(|value| self.has_failure(value)) {
+            return Err(Stop::Failed);
+        }
+        let peer = expected
+            .map(|expected| expected.ty)
+            .or_else(|| self.peer_type(values()));
         let mut first = None;
         let mut conflict = None;
         for jump in breaks {
             let value = match nodes(jump).next() {
-                Some(value) if !self.has_failure(value) => self
-                    .type_with_optional_peer(value, peer.as_ref(), false)
-                    .map(|ty| (value.range(), ty)),
-                Some(_) => None,
+                Some(value) => match self.type_with_optional_peer(value, peer.as_ref(), false) {
+                    Ok(ty) => Some((value.range(), ty)),
+                    Err(Stop::Never) => None,
+                    Err(stop) => return Err(stop),
+                },
                 None => Some((join_place(jump), ValueType::UNIT)),
             };
             if let Some((place, ty)) = value {
@@ -389,7 +389,7 @@ impl<'a> Body<'a, '_> {
                 }
             }
         }
-        let (place, ty) = first?;
+        let (place, ty) = first.ok_or(Stop::Never)?;
         if let Some((other, other_ty)) = conflict {
             let (ty, other_ty) = (self.types.display(&ty), self.types.display(&other_ty));
             self.checked.diagnostics.push(
@@ -404,9 +404,9 @@ impl<'a> Body<'a, '_> {
                     Span::new(self.source, other),
                 ),
             );
-            None
+            Err(Stop::Failed)
         } else {
-            Some(ty)
+            Ok(ty)
         }
     }
 
@@ -447,12 +447,12 @@ impl<'a> Body<'a, '_> {
                     })
                     .collect();
                 if inputs.is_empty() {
-                    if self
-                        .exit_type(node, name, &result.first, &result.waiting)
-                        .is_none()
-                    {
-                        result.first.state = TypeState::Failed;
-                    }
+                    result.first.state = TypeState::checked(self.exit_type(
+                        node,
+                        name,
+                        &result.first,
+                        &result.waiting,
+                    ));
                 } else {
                     let first = result.first.clone();
                     let pending = self.defer(inputs, move |body| {
@@ -472,18 +472,16 @@ impl<'a> Body<'a, '_> {
         name: &str,
         first: &Binding<'a>,
         others: &[Binding<'a>],
-    ) -> Option<ValueType> {
-        let TypeState::Known(ty) = first.state.resolve(&self.inference) else {
-            return None;
-        };
+    ) -> CheckResult {
+        let ty = first.state.resolve(&self.inference).answer()?;
         if let Some(other) = others
             .iter()
             .find(|other| types_disagree(&self.inference, first, other))
         {
             self.join_error(node, name, first, other, "exit");
-            return None;
+            return Err(Stop::Failed);
         }
-        Some(ty)
+        Ok(ty)
     }
 
     fn join_error(

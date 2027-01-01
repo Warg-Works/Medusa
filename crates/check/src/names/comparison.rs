@@ -99,7 +99,7 @@ impl<'a> Comparison<'a> {
         if self.waiting.is_empty() {
             return;
         }
-        let pending = body.defer_check(std::mem::take(&mut self.waiting), move |body| {
+        let pending = body.defer(std::mem::take(&mut self.waiting), move |body| {
             body.run_value_check(expression, |_| Some(ValueType::BOOL))
         });
         body.remember_pending(expression, pending);
@@ -152,7 +152,7 @@ impl<'a> Body<'a, '_> {
         }
         self.literals.hold(left);
         self.literals.hold(right);
-        let pending = self.defer_check(inputs, move |body| {
+        let pending = self.defer(inputs, move |body| {
             body.run_value_check(expression, |body| {
                 if membership {
                     body.check_membership(expression, operator, left, right)?;

@@ -147,7 +147,9 @@ impl<'a> Body<'a, '_> {
             .then_some(first_open);
             let late_expected = expected;
             self.defer_value(node, nodes(node), move |body| {
-                body.arithmetic_with_peer(node, peer, late_expected.as_ref(), reachable)
+                body.run_value_check(node, |body| {
+                    body.arithmetic_with_peer(node, peer, late_expected.as_ref(), reachable)
+                })
             });
             if index >= 2
                 && let TypeState::Open(output) = self.states.at(node)
