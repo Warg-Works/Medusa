@@ -80,6 +80,14 @@ example = "Source is not formatted"
 meaning = "An interpolated string contains an unpaired closing brace."
 example = "Unpaired brace '}'"
 
+[M2002]
+meaning = "No visible declaration defines the name."
+example = "Unknown name total"
+
+[M2003]
+meaning = "A later declaration conflicts with an earlier declaration of the same name."
+example = "Duplicate declaration of f"
+
 [M6001]
 meaning = "The native library and compiler disagree on a required version."
 example = "The native library has LLVM 22.1, but Medusa needs LLVM 23.1."

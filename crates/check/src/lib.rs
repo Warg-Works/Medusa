@@ -4,6 +4,8 @@ use report::{Diagnostic, Severity, Source, Span};
 use std::sync::Arc;
 use syntax::{Element, Node, NodeKind, Parsed, Token, TokenKind};
 
+mod names;
+
 /// The semantic results of checking one parsed source file.
 pub struct Checked {
     pub diagnostics: Vec<Diagnostic>,
@@ -42,15 +44,20 @@ pub fn check(source: &Arc<Source>, parsed: &Parsed) -> Checked {
             }
         }
     }
+    names::check(source, root, &mut diagnostics, &syntax_errors);
     Checked { diagnostics }
 }
 
-fn intact_parameters(parameters: Node<'_>, syntax_errors: &[u32]) -> bool {
-    let range = parameters.range();
+fn has_syntax_error(node: Node<'_>, syntax_errors: &[u32]) -> bool {
+    let range = node.range();
     let next_error = syntax_errors.partition_point(|&start| start < range.start);
     syntax_errors
         .get(next_error)
-        .is_none_or(|&start| start >= range.end)
+        .is_some_and(|&start| start < range.end)
+}
+
+fn intact_parameters(parameters: Node<'_>, syntax_errors: &[u32]) -> bool {
+    !has_syntax_error(parameters, syntax_errors)
         && matches!(parameters.children().last(), Some(Element::Token(token)) if token.text() == ")")
 }
 
