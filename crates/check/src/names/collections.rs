@@ -818,9 +818,11 @@ impl<'a> Body<'a, '_> {
             && let Some(count) = self.types.applied_part(&expected.ty, "array", 1)
         {
             let have = nodes(literal).count();
-            if let Some(count) = self.types.integer_argument(count)
-                && count != have as u128
-            {
+            let Some(count) = self.types.integer_argument(count) else {
+                self.leave_to(literal, "M7");
+                return None;
+            };
+            if count != have as u128 {
                 self.length_error(literal, "Array", count, have);
                 return None;
             }

@@ -1606,7 +1606,7 @@ impl<'a, 'b> Body<'a, 'b> {
             }
             let name = node.text();
             if (position == TypePosition::Placement
-                || (position != TypePosition::Dimension
+                || (!position.is_dimension()
                     && self.local(name).is_none()
                     && !self.headers.contains_key(name)))
                 && self.report_later_type(node, position == TypePosition::Placement)
@@ -1616,7 +1616,7 @@ impl<'a, 'b> Body<'a, 'b> {
             }
             let local = self.local(name);
             let invalid = if let Some(binding) = local {
-                (position != TypePosition::Dimension
+                (!position.is_dimension()
                     && binding.kind != BindingKind::TypeParameter
                     && !(name == "Self" && binding.origin.is_none()))
                 .then_some((

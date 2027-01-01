@@ -330,7 +330,9 @@ impl<'a> TypeNames<'a> {
             (None, "function")
         };
         match (position, kind) {
-            (TypePosition::Dimension, "constant") | (TypePosition::Qualifier, "module") => None,
+            (TypePosition::Dimension | TypePosition::DimensionQualifier, "constant")
+            | (TypePosition::DimensionCallee, "function")
+            | (TypePosition::Qualifier | TypePosition::DimensionQualifier, "module") => None,
             (TypePosition::Qualifier, _) if name == "std" && declared.is_none() => None,
             _ => Some((declared, kind)),
         }
@@ -1054,11 +1056,20 @@ fn declaration_type_references(node: Node<'_>) -> impl Iterator<Item = (&str, Ty
 pub(super) enum TypePosition {
     Type,
     Dimension,
+    DimensionCallee,
+    DimensionQualifier,
     Qualifier,
     Placement,
 }
 
 impl TypePosition {
+    pub(super) fn is_dimension(self) -> bool {
+        matches!(
+            self,
+            Self::Dimension | Self::DimensionCallee | Self::DimensionQualifier
+        )
+    }
+
     pub(super) fn argument(head: Option<&str>, index: usize, node: Node<'_>) -> Self {
         if head == Some("tensor") && crate::availability::tensor_option(node) {
             Self::Placement
@@ -1076,14 +1087,18 @@ pub(super) fn type_positions(
     node: Node<'_>,
     position: TypePosition,
 ) -> impl Iterator<Item = (Node<'_>, TypePosition)> {
-    use TypePosition::{Dimension, Placement, Qualifier, Type};
+    use TypePosition::{
+        Dimension, DimensionCallee, DimensionQualifier, Placement, Qualifier, Type,
+    };
     let mut work = vec![(node, position, None)];
     std::iter::from_fn(move || {
         while let Some((node, position, arguments_of)) = work.pop() {
             if node.kind() == NodeKind::Name || position == Placement {
                 return Some((node, position));
             }
-            if let Some(inner) = write_type_argument(node) {
+            if !position.is_dimension()
+                && let Some(inner) = write_type_argument(node)
+            {
                 work.push((inner, position, None));
                 continue;
             }
@@ -1101,15 +1116,24 @@ pub(super) fn type_positions(
                     && children
                         .peek()
                         .is_some_and(|link| link.kind() == NodeKind::Member);
-                let argument = TypePosition::argument(arguments_of, index, child);
-                let position = if argument == Placement {
-                    Placement
-                } else if position == Dimension || argument == Dimension {
-                    Dimension
-                } else if qualified_prefix {
-                    Qualifier
+                let position = if position.is_dimension() {
+                    match (head, index, child.kind()) {
+                        (Some(_), 0, NodeKind::Name) => {
+                            match children.peek().copied().map(Node::kind) {
+                                Some(NodeKind::Arguments) => DimensionCallee,
+                                Some(NodeKind::Member) => DimensionQualifier,
+                                _ => Dimension,
+                            }
+                        }
+                        // Layout queries take a type even inside a value calculation.
+                        (Some("sizeof" | "alignof"), 1, NodeKind::Arguments) => Type,
+                        _ => Dimension,
+                    }
                 } else {
-                    Type
+                    match TypePosition::argument(arguments_of, index, child) {
+                        Type if qualified_prefix => Qualifier,
+                        argument => argument,
+                    }
                 };
                 work.push((
                     child,
