@@ -71,6 +71,11 @@ pub fn answer(text: &str) -> Answer {
         })
         .collect();
     messages.sort_by_key(|(code, range, _)| (range.start, range.end, *code));
+    // M9002 says that `check` has a gap. No test that reads its answer accepts one.
+    assert!(
+        messages.iter().all(|(code, ..)| *code != "M9002"),
+        "a gap in the checker: {messages:?} in\n{text}"
+    );
     let mut undecided: Vec<_> = checked
         .undecided()
         .iter()
