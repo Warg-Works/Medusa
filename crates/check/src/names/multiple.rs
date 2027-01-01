@@ -325,6 +325,7 @@ fn unpack<'a>(
         Part::Direct(node) | Part::Item(node) if node.kind() == NodeKind::Tuple => {
             let mut values: Vec<_> = nodes(node).collect();
             if values.len() != count {
+                body.report_list_operands(values.iter().copied());
                 let extra = values
                     .get(count)
                     .or_else(|| targets.get(values.len()))
@@ -420,8 +421,18 @@ impl<'a> Body<'a, '_> {
                     if parts.len() == count {
                         return parts.clone();
                     }
+                    self.inference.report_type_error(input);
                     self.unpack_error(place, "The number of tuple items must match its targets");
                     return vec![TypeState::UNCLASSIFIED_FAILURE; count];
+                }
+                if let Some(ty) = self.inference.partial_type(input)
+                    && self.destructure_rule(&ty) == Rule::Refused
+                {
+                    self.inference.report_type_error(input);
+                    let stop = self
+                        .destructure_types(&ty, count, place)
+                        .expect_err("refused destructuring");
+                    return vec![TypeState::checked(Err(stop)); count];
                 }
                 self.defer_parts(input, count, move |body| {
                     let ty = body.inference.known(input).ok_or(Stop::Missing)?;

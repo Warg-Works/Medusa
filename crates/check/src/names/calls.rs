@@ -320,6 +320,9 @@ impl<'a, 'b> Body<'a, 'b> {
 
     pub(super) fn check_arguments(&mut self, arguments: Node<'a>, call: BoundCall<'a, 'b>) {
         let inputs = self.check_matched(call.matches, arguments, false);
+        if self.has_failure(arguments) {
+            self.report_list_operands(nodes(arguments).filter_map(super::argument_value));
+        }
         if !inputs.is_empty() {
             let pending = self.defer(inputs, |_| Ok(ValueType::UNIT));
             self.remember_pending(arguments, pending);
@@ -347,6 +350,9 @@ impl<'a, 'b> Body<'a, 'b> {
         let parameters: Vec<_> = parameters.iter().copied().map(Formal::Builtin).collect();
         let matches = self.bind_arguments(name.text(), name.range(), arguments, &parameters);
         self.check_matched(matches, arguments, true);
+        if self.has_failure(arguments) {
+            self.report_list_operands(nodes(arguments).filter_map(super::argument_value));
+        }
         !self.has_failure(arguments)
     }
 

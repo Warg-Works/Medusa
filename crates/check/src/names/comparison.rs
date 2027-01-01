@@ -139,6 +139,16 @@ impl<'a> Body<'a, '_> {
         if !membership && self.reject_list_comparison(expression, operator.first, left, right) {
             return (false, None);
         }
+        if membership
+            && [left, right]
+                .into_iter()
+                .any(|value| self.open_list_shape(value).is_some())
+        {
+            self.check_membership(expression, operator, left, right);
+            if self.has_failure(expression) {
+                return (false, None);
+            }
+        }
         let inputs = self.open_inputs([left, right]);
         if inputs.is_empty() {
             if membership {
@@ -235,9 +245,7 @@ impl<'a> Body<'a, '_> {
             self.hold_peer_literals([left, right], module);
             return None;
         }
-        let TypeState::Known(container) = self.type_state(right) else {
-            return None;
-        };
+        let container = self.known_or_list_shape(right)?;
         let actual = match self.type_rule(&container, true, |base| {
             *base == ValueType::STR || membership_item(self.types, base).is_some()
         }) {
@@ -251,8 +259,14 @@ impl<'a> Body<'a, '_> {
             }
             Rule::Local => {
                 let item = membership_item(self.types, &container).expect("known membership type");
-                let actual = self.type_with_peer(left, &item, true)?;
+                let actual = if let Some((_, shape)) = self.open_list_shape(left) {
+                    shape
+                } else {
+                    self.type_with_peer(left, &item, true)?
+                };
                 if self.types.same(actual, item)
+                    || ((self.types.has_open_part(actual) || self.types.has_open_part(item))
+                        && self.types.parts_can_match(actual, item))
                     || (integer_type(&actual).is_some() && integer_type(&item).is_some())
                     || (numeric(&actual)
                         && numeric(&item)
@@ -263,13 +277,9 @@ impl<'a> Body<'a, '_> {
                 }
                 actual
             }
-            Rule::Refused => {
-                let TypeState::Known(ty) = self.type_state(left) else {
-                    return None;
-                };
-                ty
-            }
+            Rule::Refused => self.known_or_list_shape(left)?,
         };
+        self.report_list_operands([left, right]);
         let name = if operator.first.text() == "not" {
             "not in"
         } else {

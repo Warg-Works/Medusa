@@ -372,7 +372,10 @@ impl<'a> Body<'a, '_> {
         };
         targets.into_iter().filter(move |target| {
             self.types.list_element(target).is_some()
-                && self.inference.incompatible_list(input, target).is_none()
+                && self
+                    .inference
+                    .partial_type(input)
+                    .is_none_or(|shape| self.types.parts_can_match(shape, *target))
         })
     }
 
@@ -392,11 +395,15 @@ impl<'a> Body<'a, '_> {
         input: crate::inference::Pending,
         ty: &ValueType,
     ) -> Option<ValueType> {
-        let shape = self.inference.incompatible_list(input, ty)?;
-        self.wrapped_list_contracts(input, ty)
-            .next()
-            .is_none()
-            .then_some(shape)
+        let shape = self.inference.partial_type(input)?;
+        (!self.types.parts_can_match(shape, *ty)
+            && self.place_rule(&shape, ty, false) == super::rules::Rule::Refused
+            && !self
+                .types
+                .literal_targets(ty)
+                .iter()
+                .any(|target| self.types.parts_can_match(shape, *target)))
+        .then_some(shape)
     }
 
     /// A contract can decide a whole open list, but never the result of indexing it.

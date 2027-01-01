@@ -184,8 +184,8 @@ pub(super) fn append_argument(args: Node<'_>) -> Option<Node<'_>> {
 }
 
 impl<'a> Body<'a, '_> {
-    pub(super) fn needs_open_prelude_check(&self, name: &str, arguments: Node<'a>) -> bool {
-        let Some(parameters) = prelude(name) else {
+    pub(super) fn needs_open_prelude_check(&self, chain: Node<'a>) -> bool {
+        let Some((_, arguments, parameters)) = self.prelude_contract(chain) else {
             return false;
         };
         let mut positional = parameters
@@ -201,10 +201,12 @@ impl<'a> Body<'a, '_> {
             } else {
                 positional.next()
             };
-            if let Some(parameter) = parameter
-                && let Some(value) = super::argument_value(argument)
-                && let Some((_, shape)) = self.open_list_shape(value)
-                && !parameter.kind.accepts(self.types, &shape)
+            if parameter.is_none()
+                || parameter.is_some_and(|parameter| {
+                    super::argument_value(argument)
+                        .and_then(|value| self.open_list_shape(value))
+                        .is_some_and(|(_, shape)| !parameter.kind.accepts(self.types, &shape))
+                })
             {
                 return true;
             }
@@ -212,60 +214,63 @@ impl<'a> Body<'a, '_> {
         false
     }
 
-    pub(super) fn prelude_arguments(&mut self, chain: Node<'a>) -> bool {
-        let check = || {
-            let mut parts = nodes(chain);
-            let callee = parts.next().filter(|node| node.kind() == NodeKind::Name)?;
-            let name = words(callee).next()?;
-            let first = parts.next()?;
-            if first.kind() == NodeKind::Arguments {
-                let generator = matches!(name.text(), "sum" | "min" | "max")
+    fn prelude_contract(
+        &self,
+        chain: Node<'a>,
+    ) -> Option<(syntax::Token<'a>, Node<'a>, &'static [BuiltinParameter])> {
+        let mut parts = nodes(chain);
+        let callee = parts.next().filter(|node| node.kind() == NodeKind::Name)?;
+        let name = words(callee).next()?;
+        let first = parts.next()?;
+        if first.kind() == NodeKind::Arguments {
+            let generator = matches!(name.text(), "sum" | "min" | "max")
                     && nodes(first)
                         .next()
                         .and_then(super::argument_value)
                         .is_some_and(|arg| {
 matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(self.types, &ty).is_some())
 });
-                let parameters = if generator {
-                    const { &[positional("values", Kind::Generator)] }
-                } else if matches!(name.text(), "min" | "max") {
-                    if nodes(first)
-                        .filter(|arg| arg.kind() != NodeKind::Argument)
-                        .nth(1)
-                        .is_some()
-                    {
-                        TWO_VALUES
-                    } else {
-                        STATISTIC
-                    }
+            let parameters = if generator {
+                const { &[positional("values", Kind::Generator)] }
+            } else if matches!(name.text(), "min" | "max") {
+                if nodes(first)
+                    .filter(|arg| arg.kind() != NodeKind::Argument)
+                    .nth(1)
+                    .is_some()
+                {
+                    TWO_VALUES
                 } else {
-                    prelude(name.text())?
-                };
-                Some((name, first, parameters))
-            } else if first.kind() == NodeKind::Member
-                && matches!(name.text(), "checked" | "wrapping" | "saturating")
-            {
-                let member = words(first).next()?;
-                let args = parts
-                    .next()
-                    .filter(|node| node.kind() == NodeKind::Arguments)?;
-                Some((member, args, policy(name.text(), member.text())?))
+                    STATISTIC
+                }
             } else {
-                None
-            }
-        };
-        check().is_none_or(|(name, args, parameters)| {
-            self.check_builtin_arguments(name, args, parameters)
-        })
+                prelude(name.text())?
+            };
+            Some((name, first, parameters))
+        } else if first.kind() == NodeKind::Member
+            && matches!(name.text(), "checked" | "wrapping" | "saturating")
+        {
+            let member = words(first).next()?;
+            let args = parts
+                .next()
+                .filter(|node| node.kind() == NodeKind::Arguments)?;
+            Some((member, args, policy(name.text(), member.text())?))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn prelude_arguments(&mut self, chain: Node<'a>) -> bool {
+        self.prelude_contract(chain)
+            .is_none_or(|(name, args, parameters)| {
+                self.check_builtin_arguments(name, args, parameters)
+            })
     }
 
     pub(super) fn extremum(&mut self, chain: Node<'a>, args: Node<'a>) -> Option<ValueType> {
         let mut positional = nodes(args).filter(|arg| arg.kind() != NodeKind::Argument);
         let a = positional.next()?;
         let Some(b) = positional.next() else {
-            let TypeState::Known(ty) = self.type_state(a) else {
-                return None;
-            };
+            let ty = self.known_or_list_shape(a)?;
             if self.types.has_head(&ty, "set") {
                 self.leave_to(chain, "M8");
                 return None;
@@ -273,6 +278,9 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(self.types
             let element = sequence_element(self.types, &ty)
                 .or_else(|| generated_item(self.types, &ty))
                 .or_else(|| (ty == ValueType::BYTES).then_some(ValueType::U8));
+            if self.open_list_shape(a).is_some() && element == Some(self.types.open_part()) {
+                return None;
+            }
             match element
                 .as_ref()
                 .map(|item| self.ordering_rule("<", item, item))
@@ -280,6 +288,7 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(self.types
                 Some(Rule::Local) => return element,
                 Some(Rule::Later(module)) => self.leave_to(chain, module),
                 _ => {
+                    self.report_list_operands([a]);
                     self.argument_type_error(
                         a,
                         Some("values"),
@@ -292,9 +301,17 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(self.types
             }
             return None;
         };
-        let peer = self.peer_type([a, b])?;
-        let first = self.type_with_peer(a, &peer, false)?;
-        let actual = self.type_with_peer(b, &peer, false)?;
+        let peer = self
+            .peer_type([a, b])
+            .or_else(|| self.known_or_list_shape(a))?;
+        let first = self
+            .open_list_shape(a)
+            .map(|(_, ty)| ty)
+            .or_else(|| self.type_with_peer(a, &peer, false))?;
+        let actual = self
+            .open_list_shape(b)
+            .map(|(_, ty)| ty)
+            .or_else(|| self.type_with_peer(b, &peer, false))?;
         match self.ordering_rule("<", &first, &actual) {
             Rule::Local if self.types.same(first, actual) => return Some(first),
             Rule::Local => {
@@ -318,6 +335,7 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(self.types
                     } else {
                         (b, "b", &actual)
                     };
+                self.report_list_operands([a, b]);
                 self.argument_type_error(
                     argument,
                     Some(name),

@@ -471,15 +471,16 @@ impl<'a> Body<'a, '_> {
         for child in nodes(node) {
             last = operators.next().unwrap_or(last);
             let state = self.type_state(child);
-            if let TypeState::Known(ty) = &state
-                && *ty != ValueType::BOOL
+            if let Some(ty) = self.known_or_list_shape(child)
+                && ty != ValueType::BOOL
             {
-                match self.type_rule(ty, false, |base| *base == ValueType::BOOL) {
+                match self.type_rule(&ty, false, |base| *base == ValueType::BOOL) {
                     super::rules::Rule::Later(module) => {
                         later.get_or_insert(module);
                     }
                     _ if !self.has_failure(child) => {
-                        self.unary_type_error(last, "bool", child, *ty);
+                        self.report_list_operands([child]);
+                        self.unary_type_error(last, "bool", child, ty);
                         return Err(Stop::UNCLASSIFIED_FAILURE);
                     }
                     _ => {}

@@ -277,6 +277,11 @@ impl<'a> Body<'a, '_> {
                 values.iter().map(|&node| self.type_state(node)).collect(),
             )),
             NodeKind::List | NodeKind::Set => Some(Shape::Items(
+                if literal.kind() == NodeKind::List {
+                    "list"
+                } else {
+                    "set"
+                },
                 values.iter().map(|&node| self.type_state(node)).collect(),
             )),
             NodeKind::Dict if values.len() >= 2 => {

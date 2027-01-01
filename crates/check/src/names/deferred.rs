@@ -104,13 +104,13 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
         let TypeState::Open(input) = self.type_state(value) else {
             return None;
         };
-        Some((input, self.inference.open_list_type(input)?))
+        Some((input, self.inference.partial_type(input)?))
     }
 
     pub(super) fn known_or_list_shape(&self, value: Node<'_>) -> Option<ValueType> {
         match self.type_state(value) {
             TypeState::Known(ty) => Some(ty),
-            TypeState::Open(input) => self.inference.open_list_type(input),
+            TypeState::Open(input) => self.inference.partial_type(input),
             _ => None,
         }
     }

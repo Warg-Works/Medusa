@@ -337,7 +337,11 @@ impl<'a> Body<'a, '_> {
         let inputs = self.open_inputs(values.iter().copied());
         if !inputs.is_empty() {
             let shape = if values.len() == breaks.len() {
-                self.join_value_parts(&values)
+                if let [value] = values.as_slice() {
+                    Some(crate::inference::Shape::Value(self.type_state(*value)))
+                } else {
+                    self.join_value_parts(&values)
+                }
             } else {
                 None
             };

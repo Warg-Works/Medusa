@@ -13,7 +13,7 @@ use super::{
     rules::Rule,
 };
 use crate::states::{CheckResult, Stop, TypeState};
-use crate::types::{TypeNames, ValueType};
+use crate::types::{TypeNames, ValueType, integer_layout};
 use report::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::ops::Range;
@@ -44,6 +44,12 @@ struct Member<'a> {
 }
 
 impl<'a> Records<'a> {
+    fn has_member_name(&self, name: &str) -> bool {
+        self.0
+            .values()
+            .any(|record| record.fields.contains_key(name))
+    }
+
     pub(super) fn has_type(&self, ty: &ValueType) -> bool {
         self.0.contains_key(ty)
     }
@@ -484,7 +490,7 @@ impl<'a> Postfix<'a> {
         let chain = self.chain;
         let arguments = site.arguments;
         self.pending = None;
-        if inputs.is_empty() {
+        if inputs.is_empty() || body.open_conversion_refused(&site, ty) {
             let answer = body.check_conversion(result, site, ty, reachable);
             self.ty = answer.ok();
             if let Err(stop) = answer {
@@ -567,18 +573,24 @@ impl<'a> Postfix<'a> {
             self.ty = None;
             return;
         }
-        if let Some((input, shape)) =
-            receiver.and_then(|input| body.inference.open_list_type(input).map(|ty| (input, ty)))
+        let member = self.member.or_else(|| {
+            (link.part.kind() == NodeKind::Member)
+                .then(|| words(link.part).next())
+                .flatten()
+        });
+        if let Some(input) = receiver
+            && let Some(shape) = body.inference.partial_type(input).or_else(|| {
+                (body.inference.element_owner(input).is_some()
+                    && member.is_some_and(|member| !body.may_have_member(member.text())))
+                .then(|| body.types.open_part())
+            })
         {
-            let member = self.member.or_else(|| {
-                (link.part.kind() == NodeKind::Member)
-                    .then(|| words(link.part).next())
-                    .flatten()
-            });
             if member.is_some_and(|member| !library_has_member(body.types, &shape, member.text()))
                 || member.is_none() && link.part.kind() == NodeKind::Arguments
             {
                 body.inference.report_type_error(input);
+                // The mistake can be in a part of the base, which then asks for no type either.
+                body.report_list_operands([self.base]);
                 let ty = super::deferred::MessageType::at(shape, Some(input));
                 let (name, place, origin, local) = if link.direct {
                     (
@@ -603,9 +615,11 @@ impl<'a> Postfix<'a> {
             }
         }
         if link.prelude
-            && self.member.is_none()
             && link.part.kind() == NodeKind::Arguments
-            && body.needs_open_prelude_check(self.base.text(), link.part)
+            && values
+                .iter()
+                .any(|&value| body.open_list_shape(value).is_some())
+            && body.needs_open_prelude_check(self.chain)
             && !body.prelude_arguments(self.chain)
         {
             body.mark_failed(self.chain);
@@ -615,10 +629,41 @@ impl<'a> Postfix<'a> {
         if link.part.kind() == NodeKind::Arguments
             && let Some(input) = receiver
             && let Some(member) = self.member
-            && member.text() != "append"
-            && list_write(member.text())
         {
-            body.inference.list_may_need(input, "M8");
+            if member.text() == "append"
+                && append_argument(link.part).is_none()
+                && body
+                    .inference
+                    .partial_type(input)
+                    .is_some_and(|ty| body.types.list_element(&ty).is_some())
+            {
+                body.check_builtin_arguments(member, link.part, APPEND);
+                body.inference.report_type_error(input);
+                body.mark_failed(self.chain);
+                self.ty = None;
+                return;
+            }
+            if member.text() != "append" && list_write(member.text()) {
+                body.inference.list_may_need(input, "M8");
+            }
+        }
+        if link.prelude
+            && self.member.is_none()
+            && link.part.kind() == NodeKind::Arguments
+            && values
+                .iter()
+                .any(|&value| body.open_list_shape(value).is_some())
+            && matches!(self.base.text(), "min" | "max" | "sum")
+        {
+            if matches!(self.base.text(), "min" | "max") {
+                body.extremum(self.chain, link.part);
+            } else {
+                body.reject_open_sum(self.chain, link.part);
+            }
+            if body.has_failure(self.chain) {
+                self.ty = None;
+                return;
+            }
         }
         let inputs: Vec<_> = receiver
             .into_iter()
@@ -629,7 +674,9 @@ impl<'a> Postfix<'a> {
                     .copied()
                     .filter(|_| {
                         link.part.kind() == NodeKind::Brackets
-                            || link.prelude
+                            || (link.prelude
+                                && body.non_value_name(self.base.text())
+                                    != Some(NonValueName::Type))
                             || self.member.is_some()
                     })
                     .filter_map(|value| match body.type_state(value) {
@@ -643,7 +690,11 @@ impl<'a> Postfix<'a> {
                                         .is_some_and(|item| {
                                             body.open_list_clash(pending, &item).is_some()
                                         });
-                            (!incompatible_append).then_some(pending)
+                            let incompatible_index = link.part.kind() == NodeKind::Brackets
+                                && self.ty.is_some_and(|ty| {
+                                    body.open_index_refused(ty, link.part, value)
+                                });
+                            (!incompatible_append && !incompatible_index).then_some(pending)
                         }
                         _ => None,
                     }),
@@ -689,8 +740,13 @@ impl<'a> Postfix<'a> {
         for value in values {
             body.literals.hold(value);
         }
+        // The next link can read what an element of an open list already is.
+        let element = receiver
+            .filter(|_| body.is_one_element(link.part))
+            .and_then(|input| body.inference.partial_type(input))
+            .and_then(|ty| body.types.list_element(&ty));
         let mut prefix = self.clone();
-        self.pending = Some(body.defer(inputs, move |body| {
+        let output = body.defer(inputs, move |body| {
             body.run_value_check(prefix.chain, |body| {
                 if let Some(receiver) = receiver {
                     prefix.ty = body.inference.known(receiver);
@@ -708,7 +764,12 @@ impl<'a> Postfix<'a> {
                 }
                 prefix.check_link(body, link)
             })
-        }));
+        });
+        if let Some(element) = element {
+            let shape = crate::inference::Shape::Value(TypeState::Known(element));
+            body.inference.remember_shape(output, shape);
+        }
+        self.pending = Some(output);
         self.member = None;
         self.ty = None;
         self.callable = None;
@@ -832,6 +893,7 @@ impl<'a> Postfix<'a> {
                     None
                 }
                 Err(_) => {
+                    body.report_list_operands(nodes(part).filter_map(super::argument_value));
                     body.mark_failed(self.chain);
                     None
                 }
@@ -1028,6 +1090,48 @@ impl<'a> Postfix<'a> {
 }
 
 impl<'a> Body<'a, '_> {
+    /// Whether the link is brackets with one integer in them, which reads one item of a list.
+    fn is_one_element(&self, part: Node<'a>) -> bool {
+        let mut indices = nodes(part);
+        part.kind() == NodeKind::Brackets
+            && indices.next().is_some_and(|index| {
+                super::indexing::as_range(index).is_none()
+                    && matches!(self.type_state(index), TypeState::Known(ty) if integer_layout(&ty).is_some())
+            })
+            && indices.next().is_none()
+    }
+
+    /// A projected element can still be any available type, but its member must exist.
+    fn may_have_member(&self, member: &str) -> bool {
+        self.records.has_member_name(member)
+            || self.headers.values().any(|header| header.later.is_some())
+            || list_write(member)
+            || [
+                "str",
+                "list",
+                "dict",
+                "set",
+                "tuple",
+                "buffer",
+                "slice",
+                "option",
+                "result",
+                "shared",
+                "tensor",
+                "ptr",
+                "atomic",
+                "mutex",
+                "rwlock",
+                "cell",
+                "uninit_buffer",
+            ]
+            .into_iter()
+            .any(|family| {
+                library_members(family)
+                    .is_some_and(|names| names.split_ascii_whitespace().any(|name| name == member))
+            })
+    }
+
     fn defer_callable(&mut self, chain: Node<'a>, receiver: &ValueType) -> bool {
         if self.types.has_packed_inputs(*receiver) {
             self.leave_to(chain, "M7");
@@ -1220,17 +1324,39 @@ impl<'a> Body<'a, '_> {
             if self.types.has_head(&ty, "set") {
                 self.leave_to(chain, "M8");
             } else {
-                self.argument_type_error(
-                    value,
-                    Some("values"),
-                    ArgumentExpected::Description("a collection of numbers"),
-                    &ty,
-                    None,
-                );
-                self.mark_failed(chain);
+                self.sum_input_error(chain, value, ty);
             }
         }
         result
+    }
+
+    fn reject_open_sum(&mut self, chain: Node<'a>, args: Node<'a>) {
+        let mut supplied = nodes(args);
+        if let Some(value) = supplied
+            .next()
+            .filter(|value| value.kind() != NodeKind::Argument)
+            && supplied.next().is_none()
+            && let Some((_, ty)) = self.open_list_shape(value)
+            && !self.types.has_head(&ty, "set")
+            && sequence_element(self.types, &ty)
+                .or_else(|| super::collections::generated_item(self.types, &ty))
+                .is_none_or(|element| element != self.types.open_part())
+            && builtin_result(self.types, "sum", Some(&ty), true).is_none()
+        {
+            self.report_list_operands([value]);
+            self.sum_input_error(chain, value, ty);
+        }
+    }
+
+    fn sum_input_error(&mut self, chain: Node<'a>, value: Node<'a>, ty: ValueType) {
+        self.argument_type_error(
+            value,
+            Some("values"),
+            ArgumentExpected::Description("a collection of numbers"),
+            &ty,
+            None,
+        );
+        self.mark_failed(chain);
     }
 
     fn call_named_type(&mut self, callee: Node<'a>, applied: bool) -> CheckResult {

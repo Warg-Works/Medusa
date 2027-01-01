@@ -53,6 +53,17 @@ fn cast_prefix(node: Node<'_>) -> Option<CastSite<'_>> {
 }
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn open_conversion_refused(&self, site: &CastSite<'a>, to: ValueType) -> bool {
+        let Some(source) = nodes(site.arguments)
+            .next()
+            .and_then(|value| self.open_list_shape(value))
+        else {
+            return false;
+        };
+        let base = self.types.distinct_base(&to).unwrap_or(to);
+        !self.types.parts_can_match(source.1, base) && !self.types.parts_can_match(source.1, to)
+    }
+
     pub(super) fn visible_cast(&self, node: Node<'a>) -> Option<(CastSite<'a>, ValueType)> {
         if node.kind() != NodeKind::Chain {
             return None;
@@ -87,7 +98,14 @@ impl<'a> Body<'a, '_> {
             }
         };
         self.literals.for_conversion(argument);
-        let mut from = self.type_state(argument).answer()?;
+        let mut from = if let Some((_, shape)) = self.open_list_shape(argument)
+            && self.open_conversion_refused(&site, to)
+        {
+            self.report_list_operands([argument]);
+            shape
+        } else {
+            self.type_state(argument).answer()?
+        };
         let mode = if let Some(option) = supplied.next() {
             let mode = words(option)
                 .next()

@@ -37,8 +37,9 @@ struct Variable<'a> {
 /// A projection that can be read before the whole collection has a type.
 #[derive(Clone)]
 pub(super) enum Shape {
+    Value(TypeState),
     Tuple(Vec<TypeState>),
-    Items(Vec<TypeState>),
+    Items(&'static str, Vec<TypeState>),
     Dict(ValueType, TypeState),
     Generator(TypeState),
 }
@@ -46,8 +47,10 @@ pub(super) enum Shape {
 impl Shape {
     fn parts(&self) -> &[TypeState] {
         match self {
-            Self::Tuple(parts) | Self::Items(parts) => parts,
-            Self::Dict(_, value) | Self::Generator(value) => std::slice::from_ref(value),
+            Self::Tuple(parts) | Self::Items(_, parts) => parts,
+            Self::Value(value) | Self::Dict(_, value) | Self::Generator(value) => {
+                std::slice::from_ref(value)
+            }
         }
     }
 }
@@ -414,46 +417,91 @@ impl<'a, 'b> Inference<'a, 'b> {
         self.list(pending).is_some() && self.known(pending).is_none() && !self.failed(pending)
     }
 
-    pub(super) fn open_list_type(&self, input: Pending) -> Option<ValueType> {
-        if !self.is_open_list(input) {
-            return None;
+    /// The parts already determined by an open value, without choosing any remaining type.
+    pub(super) fn partial_type(&self, input: Pending) -> Option<ValueType> {
+        enum Part {
+            Read(TypeState),
+            Build(Pending, &'static str, usize),
+            Dictionary(Pending, ValueType),
         }
-        let mut list = self.list(input)?;
-        let mut depth = 1;
-        while let Some(child) = self.nested(list) {
-            depth += 1;
-            list = child;
+        let mut work = vec![Part::Read(TypeState::Open(input))];
+        let mut types = Vec::new();
+        let mut active = HashSet::new();
+        let mut built = std::collections::HashMap::new();
+        let hole = self.types.open_part();
+        while let Some(part) = work.pop() {
+            match part {
+                Part::Read(state) => match state.resolve(self) {
+                    TypeState::Known(ty) => types.push(ty),
+                    TypeState::Open(input) => {
+                        let input = self.root(input);
+                        if let Some(&ty) = built.get(&input) {
+                            types.push(ty);
+                        } else if !active.insert(input) {
+                            types.push(hole);
+                        } else if let Some(list) = self.list(input) {
+                            work.push(Part::Build(input, "list", 1));
+                            let element = self
+                                .element_shape(list)
+                                .or(self.element(list))
+                                .expect("list element");
+                            work.push(Part::Read(TypeState::Open(element)));
+                        } else if let Some(element) = self
+                            .element_owner(input)
+                            .and_then(|owner| self.element_shape(owner))
+                        {
+                            work.push(Part::Build(input, "", 1));
+                            work.push(Part::Read(TypeState::Open(element)));
+                        } else if let Some(shape) = self.shape(input) {
+                            let build = match shape {
+                                Shape::Tuple(parts) => Part::Build(input, "tuple", parts.len()),
+                                Shape::Items(head, _) => Part::Build(input, head, 1),
+                                Shape::Dict(key, _) => Part::Dictionary(input, *key),
+                                Shape::Generator(_) => Part::Build(input, "generator", 1),
+                                Shape::Value(_) => Part::Build(input, "", 1),
+                            };
+                            let parts = match shape {
+                                Shape::Items(_, items) => &items[..items.len().min(1)],
+                                _ => shape.parts(),
+                            };
+                            work.push(build);
+                            if parts.is_empty() && matches!(shape, Shape::Items(..)) {
+                                types.push(hole);
+                            } else {
+                                work.extend(parts.iter().rev().cloned().map(Part::Read));
+                            }
+                        } else {
+                            active.remove(&input);
+                            types.push(hole);
+                        }
+                    }
+                    _ => types.push(hole),
+                },
+                Part::Build(input, head, count) => {
+                    let start = types.len() - count;
+                    let ty = if head.is_empty() {
+                        types.pop().expect("forwarded value")
+                    } else {
+                        self.types.apply(head, types.drain(start..))
+                    };
+                    active.remove(&input);
+                    built.insert(input, ty);
+                    types.push(ty);
+                }
+                Part::Dictionary(input, key) => {
+                    let value = types.pop().expect("dictionary value");
+                    let ty = self.types.dictionary(key, value);
+                    active.remove(&input);
+                    built.insert(input, ty);
+                    types.push(ty);
+                }
+            }
         }
-        Some((0..depth).fold(self.types.open_part(), |ty, _| self.types.list(ty)))
+        types.pop().filter(|&ty| ty != hole)
     }
 
     pub(super) fn same_known_type(&self, a: ValueType, b: ValueType) -> bool {
         self.types.same(a, b)
-    }
-
-    /// The unresolved shape suffices to reject a contract with too few list layers.
-    pub(super) fn incompatible_list(
-        &self,
-        pending: Pending,
-        expected: &ValueType,
-    ) -> Option<ValueType> {
-        if !self.is_open_list(pending) {
-            return None;
-        }
-        let mut list = self.list(pending)?;
-        let mut expected = Some(*expected);
-        let mut depth = 1;
-        loop {
-            expected = expected.and_then(|ty| self.types.list_element(&ty));
-            let Some(child) = self.nested(list) else {
-                break;
-            };
-            depth += 1;
-            list = child;
-        }
-        expected
-            .is_none()
-            .then(|| (0..depth).fold(self.types.open_part(), |ty, _| self.types.list(ty)))
     }
 
     pub(super) fn give_element(&mut self, pending: Pending, element: ValueType, place: Range<u32>) {
@@ -496,8 +544,24 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 
     pub(super) fn report_type_error(&mut self, pending: Pending) {
-        let pending = self.root(pending);
-        self.variables[pending.index].reported = true;
+        let mut work = vec![pending];
+        let mut seen = HashSet::new();
+        while let Some(input) = work.pop() {
+            let input = self.root(input);
+            if !seen.insert(input) {
+                continue;
+            }
+            self.variables[input.index].reported = true;
+            if let Some(list) = self.list(input) {
+                work.extend(self.nested(list));
+                work.extend(self.element_shape(list));
+            } else if let Some(shape) = self.shape(input) {
+                work.extend(shape.parts().iter().filter_map(|state| match state {
+                    TypeState::Open(input) => Some(*input),
+                    _ => None,
+                }));
+            }
+        }
     }
 
     /// A failed operand cannot supply a type to the anonymous literal beside it.
@@ -594,7 +658,8 @@ impl<'a, 'b> Inference<'a, 'b> {
         let nested = self.nested(pending);
         let wrong_shape = ty
             .as_ref()
-            .and_then(|ty| self.incompatible_list(nested?, ty));
+            .zip(nested.and_then(|nested| self.partial_type(nested)))
+            .is_some_and(|(ty, shape)| !self.types.parts_can_match(*ty, shape));
         let var = &mut self.variables[pending.index];
         if var.failed {
             return;
@@ -621,7 +686,7 @@ impl<'a, 'b> Inference<'a, 'b> {
                 .then(|| (self.types.display(&first.element), first.place.clone()))
         } else {
             wrong_shape
-                .map(|_| Arc::from("a list with the inferred nesting"))
+                .then(|| Arc::from("a list with the inferred nesting"))
                 .zip(nested.as_ref().map(|(_, place)| place.clone()))
         };
         if let Some((expected, place)) = conflict {

@@ -66,6 +66,48 @@ impl IndexError {
 }
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn open_index_refused(
+        &self,
+        receiver: ValueType,
+        brackets: Node<'_>,
+        value: Node<'_>,
+    ) -> bool {
+        let Some((_, shape)) = self.open_list_shape(value) else {
+            return false;
+        };
+        if let Some((key, _)) = dictionary(self.types, &receiver) {
+            return nodes(brackets).any(|index| as_range(index).is_some())
+                || !self.types.parts_can_match(key, shape);
+        }
+        self.is_tuple(&receiver)
+            || indexed_sequence_element(self.types, &receiver).is_some()
+            || self.indexes_nothing(receiver)
+    }
+
+    fn index_rule(&self, receiver: &ValueType) -> Rule {
+        self.operator_rule("[]", receiver, None, |base, _| {
+            indexed_sequence_element(self.types, base).is_some()
+                || self.is_tuple(base)
+                || dictionary(self.types, base).is_some()
+        })
+    }
+
+    /// For a type that is no dictionary, tuple or sequence: whether the type itself is
+    /// refused, so that no index has to be known first.
+    fn indexes_nothing(&self, receiver: ValueType) -> bool {
+        !self.types.has_packed_items(receiver)
+            && !matches!(self.index_rule(&receiver), Rule::Later(_))
+            && (self.type_view(&receiver).wrapper.is_some() || self.refuses_every_index(&receiver))
+    }
+
+    /// For a type that is no dictionary, tuple or sequence.
+    fn refuses_every_index(&self, receiver: &ValueType) -> bool {
+        self.not_iterable(receiver)
+            || generated_item(self.types, receiver).is_some()
+            || *receiver == ValueType::STR
+            || self.types.has_head(receiver, "set")
+    }
+
     pub(super) fn project_open_index(
         &self,
         receiver: Pending,
@@ -112,15 +154,12 @@ impl<'a> Body<'a, '_> {
             self.leave_to(chain, "M7");
             return None;
         }
-        if let Rule::Later(module) = self.operator_rule("[]", receiver, None, |base, _| {
-            indexed_sequence_element(self.types, base).is_some()
-                || self.is_tuple(base)
-                || dictionary(self.types, base).is_some()
-        }) {
+        if let Rule::Later(module) = self.index_rule(receiver) {
             self.leave_to(chain, module);
             return None;
         }
         if self.type_view(receiver).wrapper.is_some() {
+            self.report_list_operands(index_values(brackets));
             self.index_error(
                 place,
                 format!(
@@ -166,11 +205,8 @@ impl<'a> Body<'a, '_> {
         let tuple = self.is_tuple(receiver);
         let sequence = indexed_sequence_element(self.types, receiver);
         if dict.is_none() && !tuple && sequence.is_none() {
-            return if self.not_iterable(receiver)
-                || generated_item(self.types, receiver).is_some()
-                || *receiver == ValueType::STR
-                || self.types.has_head(receiver, "set")
-            {
+            return if self.refuses_every_index(receiver) {
+                self.report_list_operands(index_values(brackets));
                 Err(IndexError {
                     place: None,
                     message: format!(
@@ -200,10 +236,15 @@ impl<'a> Body<'a, '_> {
                     ),
                 ));
             }
-            let TypeState::Known(actual) = self.type_state(index) else {
+            let Some(actual) = self.known_or_list_shape(index) else {
                 return Ok(Some(element));
             };
             if !self.types.same(actual, key) {
+                if self.open_list_shape(index).is_some() && self.types.parts_can_match(actual, key)
+                {
+                    return Ok(None);
+                }
+                self.report_list_operands([index]);
                 return Err(IndexError::at(
                     index,
                     format!(
@@ -253,13 +294,14 @@ impl<'a> Body<'a, '_> {
         }
     }
 
-    fn integer_index(&self, node: Node<'_>) -> Result<bool, IndexError> {
-        let TypeState::Known(ty) = self.type_state(node) else {
+    fn integer_index(&mut self, node: Node<'a>) -> Result<bool, IndexError> {
+        let Some(ty) = self.known_or_list_shape(node) else {
             return Ok(false);
         };
         if integer_type(&ty).is_some() {
             Ok(true)
         } else {
+            self.report_list_operands([node]);
             Err(IndexError::at(
                 node,
                 format!(
@@ -271,7 +313,12 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn iterable_element(&mut self, iterable: Node<'a>) -> CheckResult {
-        let ty = self.type_state(iterable).answer()?;
+        let state = self.type_state(iterable);
+        let ty = if let Some((_, shape)) = self.open_list_shape(iterable) {
+            shape
+        } else {
+            state.clone().answer()?
+        };
         if as_range(iterable).is_some() {
             return Ok(ty);
         }
@@ -288,6 +335,7 @@ impl<'a> Body<'a, '_> {
                 Err(Stop::Later("M10"))
             }
             Rule::Refused if self.not_iterable(&ty) || self.type_view(&ty).wrapper.is_some() => {
+                self.report_list_operands([iterable]);
                 self.index_error(
                     iterable.range(),
                     format!("Cannot iterate a value of type {}", self.types.display(&ty)),
@@ -295,8 +343,19 @@ impl<'a> Body<'a, '_> {
                 self.mark_failed(iterable);
                 Err(Stop::UNCLASSIFIED_FAILURE)
             }
-            _ => iterable_item(self.types, &ty).ok_or(Stop::Missing),
+            _ => {
+                state.answer()?;
+                iterable_item(self.types, &ty).ok_or(Stop::Missing)
+            }
         }
+    }
+
+    pub(super) fn open_iterable_refused(&self, iterable: Node<'_>) -> bool {
+        self.open_list_shape(iterable).is_some_and(|(_, shape)| {
+            self.not_iterable(&shape)
+                && iterable_item(self.types, &shape).is_none()
+                && !self.component_iterates(&shape)
+        })
     }
 
     fn component_iterates(&self, ty: &ValueType) -> bool {
@@ -329,7 +388,8 @@ impl<'a> Body<'a, '_> {
             }
         };
         let inputs = self.open_inputs(range_values(range));
-        if inputs.is_empty() {
+        if inputs.is_empty() || range_values(range).any(|part| self.open_list_shape(part).is_some())
+        {
             TypeState::checked(check(self))
         } else {
             for value in range_values(range) {
@@ -353,11 +413,18 @@ impl<'a> Body<'a, '_> {
         if let TypeState::Later(module) = self.first_later(range_values(range)) {
             return Err(Stop::Later(module));
         }
+        let mut waiting = None;
         for part in nodes(range) {
             let step = part.kind() == NodeKind::Step;
             let Some(value) = (if step { nodes(part).next() } else { Some(part) }) else {
                 return Err(Stop::UNCLASSIFIED_FAILURE);
             };
+            if let TypeState::Open(input) = self.type_state(value)
+                && self.open_list_shape(value).is_none()
+            {
+                waiting.get_or_insert(input);
+                continue;
+            }
             if !self.range_integer(value, step) {
                 return Err(Stop::UNCLASSIFIED_FAILURE);
             }
@@ -371,7 +438,7 @@ impl<'a> Body<'a, '_> {
                 return Err(Stop::UNCLASSIFIED_FAILURE);
             }
         }
-        Ok(())
+        waiting.map_or(Ok(()), |input| Err(Stop::Open(input)))
     }
 
     fn range_counter(&mut self, range: Node<'a>) -> CheckResult {
@@ -404,12 +471,13 @@ impl<'a> Body<'a, '_> {
     }
 
     fn range_integer(&mut self, value: Node<'a>, step: bool) -> bool {
-        let TypeState::Known(ty) = self.type_state(value) else {
+        let Some(ty) = self.known_or_list_shape(value) else {
             return false;
         };
         if integer_type(&ty).is_some() {
             return true;
         }
+        self.report_list_operands([value]);
         let kind = if step {
             "an integer step"
         } else {

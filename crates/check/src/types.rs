@@ -585,6 +585,28 @@ impl<'a> TypeNames<'a> {
         left == right || self.canonical(left) == self.canonical(right)
     }
 
+    /// Compare the known parts of two types without treating a hole as evidence.
+    pub(super) fn parts_can_match(&self, a: ValueType, b: ValueType) -> bool {
+        let table = self.table.borrow();
+        let mut work = vec![(a, b)];
+        let mut seen = HashSet::new();
+        while let Some((a, b)) = work.pop() {
+            let (a, b) = (table.canonical(a), table.canonical(b));
+            if a == b || !seen.insert((a, b)) {
+                continue;
+            }
+            match (table.form(a), table.form(b)) {
+                (Form::Open, _) | (_, Form::Open) => {}
+                (Form::Apply(a, aa), Form::Apply(b, bb)) if a == b && aa.len() == bb.len() => {
+                    work.extend(aa.iter().copied().zip(bb.iter().copied()));
+                }
+                (Form::Option(a, _), Form::Option(b, _)) => work.push((*a, *b)),
+                _ => return false,
+            }
+        }
+        true
+    }
+
     pub(super) fn with_name<T>(&self, ty: &ValueType, f: impl FnOnce(&str) -> T) -> Option<T> {
         self.table.borrow().name(*ty).map(f)
     }

@@ -949,7 +949,10 @@ impl<'a, 'b> Body<'a, 'b> {
                     self.block = block;
                 }
                 let inputs = self.open_inputs([iterable]);
-                let state = if !inputs.is_empty() && indexing::as_range(iterable).is_none() {
+                let state = if !inputs.is_empty()
+                    && indexing::as_range(iterable).is_none()
+                    && !self.open_iterable_refused(iterable)
+                {
                     let output = self.defer(inputs, move |body| body.iterable_element(iterable));
                     TypeState::Open(output)
                 } else {
@@ -1794,7 +1797,9 @@ impl<'a, 'b> Body<'a, 'b> {
             }
             NodeKind::Literal => self.literal(node),
             NodeKind::Binary if values::logical(node).is_some() => {
-                if self.defer_value(node, nodes(node), move |body| body.check_logic(node)) {
+                if !nodes(node).any(|operand| self.open_list_shape(operand).is_some())
+                    && self.defer_value(node, nodes(node), move |body| body.check_logic(node))
+                {
                     None
                 } else {
                     let answer = self.check_logic(node);
@@ -1973,6 +1978,13 @@ impl<'a, 'b> Body<'a, 'b> {
             NodeKind::Dict => collections::dictionary_operands(node).collect(),
             _ => nodes(node).collect(),
         };
+        if let (NodeKind::Conditional, [_, test, _]) = (node.kind(), values.as_slice())
+            && self.open_list_shape(*test).is_some()
+            && !self.require_bool(*test)
+        {
+            self.mark_failed(node);
+            return None;
+        }
         if let Some(expected) = expected
             && let Some(result) = self.union_collection(node, &values, expected)
         {
@@ -2042,10 +2054,13 @@ impl<'a, 'b> Body<'a, 'b> {
             .open_collection_shape(node, &values)
             .or_else(|| self.join_value_parts(&peers));
         let late_expected = expected.cloned();
-        let conditional_clash = node.kind() == NodeKind::Conditional
-            && matches!(values.as_slice(), [first, test, last]
-                if self.conditional_list_clash(*first, *test, *last, expected));
-        if !conditional_clash
+        let peer_clash = match node.kind() {
+            NodeKind::Conditional => matches!(values.as_slice(), [first, test, last]
+                if self.conditional_list_clash(*first, *test, *last, expected)),
+            NodeKind::Match => self.arm_shape_clash(&values, expected),
+            _ => false,
+        };
+        if !peer_clash
             && self.defer_value(node, values.iter().copied(), move |body| {
                 body.run_value_check(node, |body| body.value_type(node, late_expected.as_ref()))
             })
@@ -2489,9 +2504,18 @@ impl<'a, 'b> Body<'a, 'b> {
         else {
             return;
         };
+        // Only a list takes evidence. Another value with a known head has its own message.
+        if self
+            .inference
+            .partial_type(pending)
+            .is_some_and(|ty| self.types.list_element(&ty).is_none())
+        {
+            return;
+        }
         if !self.has_failure(arguments)
             && !self.check_builtin_arguments(member, arguments, builtins::APPEND)
         {
+            self.inference.report_type_error(pending);
             return;
         }
         let Some(evidence) = builtins::append_argument(arguments) else {

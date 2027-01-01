@@ -75,12 +75,7 @@ impl<'a> Body<'a, '_> {
         expected: Option<&Expected>,
     ) -> Option<ValueType> {
         let values = || match_values(node);
-        let context = values()
-            .filter(|&value| self.literals.untyped(value).is_none())
-            .find_map(|value| match self.type_state(value) {
-                TypeState::Known(ty) => Some(ty),
-                _ => None,
-            });
+        let context = self.peer_type(values());
         let expected = expected.map(|expected| &expected.ty).or(context.as_ref());
         let mut first: Option<(Node<'_>, ValueType)> = None;
         for value in values() {
@@ -120,6 +115,18 @@ impl<'a> Body<'a, '_> {
             }
         }
         first.map(|(_, ty)| ty)
+    }
+
+    pub(super) fn arm_shape_clash(&self, arms: &[Node<'a>], expected: Option<&Expected>) -> bool {
+        let peer = expected
+            .map(|expected| expected.ty)
+            .or_else(|| self.peer_type(arms.iter().copied()));
+        peer.is_some_and(|peer| {
+            arms.iter().copied().any(|arm| {
+                self.open_list_shape(arm)
+                    .is_some_and(|(input, _)| self.open_list_clash(input, &peer).is_some())
+            })
+        })
     }
 
     pub(super) fn require_bool(&mut self, condition: Node<'a>) -> bool {
