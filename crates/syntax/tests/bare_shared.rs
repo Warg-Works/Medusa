@@ -45,13 +45,11 @@ fn elsewhere_they_stay_prefixes() {
     ] {
         assert_eq!(problems(text), [expected], "{text}");
     }
-    for text in [
-        "X = a[shared x]\n",
-        "X = a[shared [1]]\n",
-        "X = [shared x]\n",
-    ] {
+    for text in ["X = a[shared x]\n", "X = [shared x]\n"] {
         assert_eq!(formatted(text), text);
     }
+    // Directly in the brackets after a name `shared [` begins a type, whose layout has no space.
+    assert_eq!(formatted("X = a[shared [1]]\n"), "X = a[shared[1]]\n");
 }
 
 #[test]

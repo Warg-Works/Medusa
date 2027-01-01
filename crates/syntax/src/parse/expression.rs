@@ -89,8 +89,11 @@ impl Parser<'_> {
     }
 
     fn operand(&mut self, mark: Mark, minimum: u8, mode: Mode, direct_index_item: bool) {
-        let shared_type =
-            mode.type_items() && matches!(self.text(), "shared" | "weak") && self.peek(1) == "[";
+        let shared_type = matches!(self.text(), "shared" | "weak")
+            && (mode.is_type()
+                || (mode.type_items() && self.peek(1) == "[")
+                || (mode == Mode::Index
+                    && matches!(self.peek(1), "]" | "," | "|" | "?" | "??" | ".")));
         match self.text() {
             "to" | "to+" if mode == Mode::Index && minimum <= RANGE => self.range(mark, mode),
             "not" if minimum <= COMPARE && !mode.is_type() => {
@@ -124,6 +127,7 @@ impl Parser<'_> {
                             .token(1)
                             .is_some_and(|token| token.kind == TokenKind::String));
                 self.atom(mode);
+                self.reject_shared_path(shared_type);
                 self.postfix(mark, mode, write_in_index, type_name, true);
             }
         }
@@ -177,8 +181,10 @@ impl Parser<'_> {
                     self.expected("a type name");
                 } else {
                     let name = self.mark();
+                    let shared_type = matches!(self.text(), "shared" | "weak");
                     self.bump();
                     self.finish(name, Name);
+                    self.reject_shared_path(shared_type);
                     self.postfix(name, Mode::Type, false, true, true);
                 }
                 self.finish(mark, DynType);
@@ -197,6 +203,12 @@ impl Parser<'_> {
         };
         self.bump();
         self.finish(mark, kind);
+    }
+
+    fn reject_shared_path(&mut self, shared_type: bool) {
+        if shared_type && self.text() == "." {
+            self.expected("the end of the type name");
+        }
     }
 
     fn type_parens(&mut self) {
