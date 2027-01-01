@@ -100,6 +100,14 @@ example = "Module value local needs a constant name"
 meaning = "A constant does not have a valid initializer."
 example = "Initializer for VALUES must be a compile-time value without mutable storage"
 
+[M2007]
+meaning = "The available constraints do not determine a type."
+example = "Cannot infer the element type of values"
+
+[M2008]
+meaning = "Two constraints require incompatible types."
+example = "Element of items has type bool, expected i64"
+
 [M2013]
 meaning = "An explicit type conversion is invalid."
 example = "Cannot convert UserID directly to DeviceID"

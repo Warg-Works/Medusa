@@ -1,6 +1,7 @@
 //! Collect file declarations before checking name uses in their signatures and bodies.
 
 use crate::declarations::{ValueName, check_constants, value_name};
+use crate::inference::{Inference, Pending, fits_integer_literal};
 use crate::types::{TypeNames, ValueType, scalar_name};
 use crate::{Checked, has_syntax_error, intact_parameters};
 use report::{Diagnostic, Source, Span};
@@ -85,7 +86,7 @@ pub(super) fn check(
     );
     for declaration in declarations {
         if declaration.kind() != NodeKind::Import {
-            Body {
+            let mut body = Body {
                 source,
                 headers: &headers,
                 types: &types,
@@ -94,8 +95,12 @@ pub(super) fn check(
                 scopes: Vec::new(),
                 expressions: HashMap::new(),
                 conversions: HashSet::new(),
-            }
-            .check_uses(declaration);
+                inference: Inference::new(),
+                pending: HashMap::new(),
+                failed: HashSet::new(),
+            };
+            body.check_uses(declaration);
+            body.inference.publish(source, body.checked);
         }
     }
 }
@@ -227,6 +232,7 @@ struct Frame<'a, I> {
     pattern: Option<PendingPattern<'a>>,
     scope: bool,
     in_body: bool,
+    errors_before: usize,
 }
 
 /// A loop or comprehension pattern waits until the iterable has been evaluated.
@@ -249,6 +255,8 @@ struct Binding<'a> {
     origin: Option<Token<'a>>,
     kind: BindingKind,
     ty: Option<ValueType>,
+    pending: Option<Pending>,
+    failed: bool,
 }
 
 type Scope<'a> = HashMap<&'a str, Binding<'a>>;
@@ -263,6 +271,9 @@ struct Body<'a, 'b> {
     scopes: Vec<Scope<'a>>,
     expressions: HashMap<usize, ValueType>,
     conversions: HashSet<usize>,
+    inference: Inference<'a>,
+    pending: HashMap<usize, Pending>,
+    failed: HashSet<usize>,
 }
 
 impl<'a> Body<'a, '_> {
@@ -276,7 +287,11 @@ impl<'a> Body<'a, '_> {
                     Name => {
                         let name = node.text();
                         if let Some(binding) = self.local(name) {
-                            if let Some(ty) = binding.ty.clone() {
+                            if binding.failed {
+                                self.failed.insert(node.id());
+                            } else if let Some(pending) = binding.pending {
+                                self.remember_pending(node, pending);
+                            } else if let Some(ty) = binding.ty.clone() {
                                 self.remember(node, ty);
                             }
                         } else if !self.headers.contains_key(name)
@@ -287,6 +302,7 @@ impl<'a> Body<'a, '_> {
                                 Diagnostic::error("M2002", format!("Unknown name {name}"))
                                     .at(Span::new(self.source, node.range())),
                             );
+                            self.failed.insert(node.id());
                         }
                     }
                     Error | Attribute | Import | Generics => {}
@@ -349,6 +365,7 @@ impl<'a> Body<'a, '_> {
                             pattern,
                             scope,
                             in_body,
+                            errors_before: self.checked.diagnostics.len(),
                         });
                     }
                 }
@@ -374,6 +391,11 @@ impl<'a> Body<'a, '_> {
                 None => {
                     let frame = levels.pop().expect("the current frame exists");
                     self.finish(frame.node, frame.bind_after);
+                    if self.checked.diagnostics.len() != frame.errors_before
+                        || nodes(frame.node).any(|child| self.failed.contains(&child.id()))
+                    {
+                        self.failed.insert(frame.node.id());
+                    }
                     if frame.scope {
                         self.scopes.pop();
                     }
@@ -413,6 +435,8 @@ impl<'a> Body<'a, '_> {
                             origin: Some(name),
                             kind: BindingKind::Fixed,
                             ty,
+                            pending: None,
+                            failed: false,
                         });
                     }
                 }
@@ -428,6 +452,8 @@ impl<'a> Body<'a, '_> {
                     origin: None,
                     kind: BindingKind::Fixed,
                     ty: None,
+                    pending: None,
+                    failed: false,
                 },
             );
         }
@@ -517,6 +543,8 @@ impl<'a> Body<'a, '_> {
                 origin: Some(name),
                 kind,
                 ty,
+                pending: None,
+                failed: false,
             },
         );
     }
@@ -544,6 +572,21 @@ impl<'a> Body<'a, '_> {
             self.checked.occurrences.record(node.range(), ty.clone());
         }
         self.expressions.insert(node.id(), ty);
+    }
+
+    fn remember_pending(&mut self, node: Node<'_>, pending: Pending) {
+        self.pending.insert(node.id(), pending);
+        if matches!(node.kind(), NodeKind::Name | NodeKind::Literal) {
+            self.inference.observe(pending, node.range());
+        }
+    }
+
+    fn expression_type(&self, node: Node<'_>) -> Option<ValueType> {
+        self.expressions.get(&node.id()).cloned().or_else(|| {
+            self.pending
+                .get(&node.id())
+                .and_then(|&pending| self.inference.known(pending))
+        })
     }
 
     fn finish(&mut self, node: Node<'a>, bind_after: Option<Token<'a>>) {
@@ -582,11 +625,16 @@ impl<'a> Body<'a, '_> {
             }
         }
         let ty = match node.kind() {
-            NodeKind::Chain => self.check_conversion(node),
-            NodeKind::Paren | NodeKind::Prefix => nodes(node)
-                .next()
-                .and_then(|value| self.expressions.get(&value.id()))
-                .cloned(),
+            NodeKind::Chain => {
+                self.collect_list_evidence(node);
+                self.check_conversion(node)
+            }
+            NodeKind::Paren | NodeKind::Prefix => nodes(node).next().and_then(|value| {
+                if let Some(&pending) = self.pending.get(&value.id()) {
+                    self.remember_pending(node, pending);
+                }
+                self.expression_type(value)
+            }),
             NodeKind::Literal => literal_type(node),
             _ => None,
         };
@@ -600,7 +648,9 @@ impl<'a> Body<'a, '_> {
         if spelling == "_" {
             return;
         }
-        let ty = self.expressions.get(&rhs.id()).cloned();
+        let ty = self.expression_type(rhs);
+        let mut pending = self.pending.get(&rhs.id()).copied();
+        let failed = self.failed.contains(&rhs.id());
         if let Some(binding) = self
             .scopes
             .iter_mut()
@@ -612,8 +662,14 @@ impl<'a> Body<'a, '_> {
                 && (binding.ty.is_none() || self.conversions.contains(&rhs.id()))
             {
                 binding.ty = ty;
+                if self.conversions.contains(&rhs.id()) {
+                    binding.pending = None;
+                    binding.failed = false;
+                }
             }
-            if let Some(ty) = &binding.ty {
+            if let Some(pending) = binding.pending {
+                self.inference.observe(pending, name.range());
+            } else if let Some(ty) = &binding.ty {
                 self.checked.occurrences.record(name.range(), ty.clone());
             }
         } else if !self
@@ -621,7 +677,91 @@ impl<'a> Body<'a, '_> {
             .get(spelling)
             .is_some_and(|header| header.constant)
         {
-            self.declare(name, kind, ty);
+            if pending.is_none()
+                && rhs.kind() == NodeKind::List
+                && nodes(rhs).next().is_none()
+                && !failed
+            {
+                pending = Some(self.inference.empty_list(name));
+            }
+            self.declare(name, kind, if pending.is_some() { None } else { ty });
+            if let Some(binding) = self
+                .scopes
+                .last_mut()
+                .and_then(|scope| scope.get_mut(spelling))
+            {
+                binding.pending = pending;
+                binding.failed = failed;
+            }
+            if let Some(pending) = pending {
+                self.inference.observe(pending, name.range());
+            }
+        }
+    }
+
+    fn collect_list_evidence(&mut self, node: Node<'a>) {
+        let mut parts = nodes(node);
+        let Some(receiver) = parts.next() else { return };
+        let Some(operation) = parts.next() else {
+            return;
+        };
+        let pending = self.pending.get(&receiver.id()).copied();
+        if operation.kind() == NodeKind::Brackets
+            && parts.next().is_none()
+            && nodes(operation)
+                .next()
+                .is_some_and(|index| index.kind() != NodeKind::Range)
+        {
+            if let Some(element) = pending.and_then(Pending::element) {
+                self.remember_pending(node, element);
+            }
+            return;
+        }
+        if operation.kind() != NodeKind::Member
+            || !words(operation).any(|word| word.text() == "append")
+        {
+            return;
+        }
+        let Some(arguments) = parts
+            .next()
+            .filter(|args| args.kind() == NodeKind::Arguments)
+        else {
+            return;
+        };
+        let mut supplied = nodes(arguments);
+        let Some(evidence) = supplied.next() else {
+            return;
+        };
+        if supplied.next().is_some() {
+            return;
+        }
+        if let Some(pending) = pending {
+            if let Some(&dependency) = self.pending.get(&evidence.id()) {
+                self.inference.depend(pending, dependency, evidence);
+                return;
+            }
+            let ty = self.expression_type(evidence);
+            let failed = self.failed.contains(&evidence.id());
+            self.inference
+                .constrain(pending, evidence, ty, failed, self.source, self.checked);
+        } else if let Some(binding) = self.local(receiver.text())
+            && let Some(expected) = binding.ty.as_deref().and_then(list_element)
+            && let Some(actual) = self.expression_type(evidence)
+            && actual.as_ref() != expected
+        {
+            if fits_integer_literal(evidence, expected) {
+                let expected = ValueType::from(expected);
+                self.remember(evidence, expected);
+            } else if let Some(origin) = binding.origin {
+                self.checked.diagnostics.push(
+                    Diagnostic::error(
+                        "M2008",
+                        format!("Element has type {actual}, expected {expected}"),
+                    )
+                    .at(Span::new(self.source, evidence.range()))
+                    .with_related("List declared here", Span::new(self.source, origin.range())),
+                );
+            }
         }
     }
 
@@ -643,8 +783,8 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         let to = self.types.cast_target(callee.text())?;
-        let from = self.expressions.get(&argument.id())?;
-        if self.types.crosses_distinct_types(from, &to) {
+        let from = self.expression_type(argument)?;
+        if self.types.crosses_distinct_types(&from, &to) {
             self.checked.diagnostics.push(
                 Diagnostic::error("M2013", format!("Cannot convert {from} directly to {to}"))
                     .at(Span::new(self.source, callee.range()))
@@ -656,6 +796,10 @@ impl<'a> Body<'a, '_> {
             Some(to)
         }
     }
+}
+
+fn list_element(ty: &str) -> Option<&str> {
+    ty.strip_prefix("list[")?.strip_suffix(']')
 }
 
 fn literal_type(node: Node<'_>) -> Option<ValueType> {

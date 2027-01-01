@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, ops::Range};
 use syntax::{Element, Node, NodeKind, Parsed, Token, TokenKind};
 
 mod declarations;
+mod inference;
 mod names;
 mod types;
 
