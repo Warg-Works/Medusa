@@ -262,6 +262,19 @@ impl<'a, 'b> Inference<'a, 'b> {
         self.element_shape(list).or_else(|| self.nested(list))
     }
 
+    /// Type parts whose open variables can explain why this value is still open.
+    fn open_parts(&self, pending: Pending) -> impl Iterator<Item = Pending> + '_ {
+        self.stored_element(pending).into_iter().chain(
+            self.shape(pending)
+                .into_iter()
+                .flat_map(Shape::parts)
+                .filter_map(|part| match part {
+                    TypeState::Open(input) => Some(*input),
+                    _ => None,
+                }),
+        )
+    }
+
     fn variable(&mut self, kind: VariableKind<'a>) -> Pending {
         let index = self.variables.len();
         self.variables.push(Variable {
@@ -855,25 +868,21 @@ impl<'a, 'b> Inference<'a, 'b> {
         let mut work = vec![pending];
         let mut seen = HashSet::new();
         while let Some(input) = work.pop() {
-            if !seen.insert(self.root(input)) {
+            let input = self.root(Pending {
+                element: false,
+                ..input
+            });
+            if !seen.insert(input) || self.known(input).is_some() || self.failed(input) {
                 continue;
             }
-            if let Some(list) = self.list(input)
-                && matches!(
-                    self.variables[list.index].kind,
-                    VariableKind::List { name: None, .. }
-                )
-                && self.is_open_list(list)
-                && !self.variables[list.index].reported
-            {
-                work.extend(self.nested(list));
-                self.variables[list.index].failure = Some(cause);
-                self.release(list);
-            } else if let Some(shape) = self.shape(input) {
-                work.extend(shape.parts().iter().filter_map(|part| match part {
-                    TypeState::Open(input) => Some(*input),
-                    _ => None,
-                }));
+            if self.variables[input.index].name().is_some() {
+                continue;
+            }
+            work.extend(self.open_parts(input));
+            let var = &mut self.variables[input.index];
+            if !var.reported && !matches!(var.kind, VariableKind::Operation(_)) {
+                var.failure = Some(cause);
+                self.release(input);
             }
         }
     }
@@ -999,6 +1008,40 @@ impl<'a, 'b> Inference<'a, 'b> {
         }
     }
 
+    /// The earliest binding that explains each unresolved part.
+    fn unresolved_names(&self) -> Vec<Option<Token<'a>>> {
+        let mut names = Vec::new();
+        for (index, var) in self.variables.iter().enumerate() {
+            if index == var.parent
+                && let Some(name) = var.name()
+            {
+                names.push((index, name));
+            }
+        }
+        names.sort_by_key(|&(_, name)| name.range().start);
+        let mut labels = vec![None; self.variables.len()];
+        let mut parts = Vec::new();
+        for (index, name) in names {
+            parts.push(Pending {
+                index,
+                element: false,
+                reads_items: false,
+            });
+            while let Some(part) = parts.pop() {
+                let part = self.root(Pending {
+                    element: false,
+                    ..part
+                });
+                if labels[part.index].is_none() && !self.failed(part) && self.known(part).is_none()
+                {
+                    labels[part.index] = Some(name);
+                    parts.extend(self.open_parts(part));
+                }
+            }
+        }
+        labels
+    }
+
     pub(super) fn publish(&mut self, source: &Arc<Source>, checked: &mut Checked) -> bool {
         let mut parents = vec![Vec::new(); self.variables.len()];
         let mut children = vec![None; self.variables.len()];
@@ -1036,6 +1079,7 @@ impl<'a, 'b> Inference<'a, 'b> {
                 }
             }
         }
+        let labels = self.unresolved_names();
         let mut origins = vec![Vec::new(); self.variables.len()];
         for (index, var) in self.variables.iter().enumerate() {
             if let VariableKind::List {
@@ -1054,35 +1098,21 @@ impl<'a, 'b> Inference<'a, 'b> {
             }
         }
         let mut messages = Vec::new();
+        // A list waiting on another part has no independent hole to report.
         for (index, var) in self.variables.iter().enumerate() {
             if index == var.parent
                 && var.failure.is_none()
                 && !var.reported
                 && later[index].is_none()
-                && parents[index].is_empty()
-                && let VariableKind::List {
-                    name,
-                    evidence: None,
-                    ..
-                } = var.kind
+                && children[index].is_none()
+                && var.element_shape.is_none()
+                && let VariableKind::List { evidence: None, .. } = var.kind
             {
-                let mut leaf = index;
-                while name.is_none()
-                    && let Some(next) = children[leaf]
-                {
-                    leaf = next;
-                }
-                if self.variables[leaf].failure.is_some() || self.variables[leaf].reported {
-                    continue;
-                }
-                let VariableKind::List { name, .. } = self.variables[leaf].kind else {
-                    continue;
-                };
-                if let Some(name) = name {
+                if let Some(name) = labels[index] {
                     messages.push((name.range(), Some(name), None));
                 } else {
                     messages.extend(
-                        origins[leaf]
+                        origins[index]
                             .iter()
                             .cloned()
                             .map(|place| (place, None, None)),
@@ -1094,11 +1124,12 @@ impl<'a, 'b> Inference<'a, 'b> {
                 && let VariableKind::Collection {
                     kind,
                     ref origin,
-                    name,
                     evidence: None,
                     waiting: false,
+                    ..
                 } = var.kind
             {
+                let name = labels[index];
                 messages.push((
                     name.map_or_else(|| origin.clone(), |token| token.range()),
                     name,
@@ -1135,7 +1166,14 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 }
 
-impl Variable<'_> {
+impl<'a> Variable<'a> {
+    fn name(&self) -> Option<Token<'a>> {
+        match self.kind {
+            VariableKind::List { name, .. } | VariableKind::Collection { name, .. } => name,
+            VariableKind::Operation(_) => None,
+        }
+    }
+
     fn known(&self, pending: Pending) -> Option<&ValueType> {
         if self.failure.is_some() {
             return None;

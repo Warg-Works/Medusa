@@ -4,7 +4,7 @@ use super::{Body, child, context::function_values, declaration_name, nodes, toke
 use crate::{
     Recorded, has_syntax_error,
     inference::{Inference, Pending},
-    states::{Site, States, TypeState},
+    states::{Failure, Site, States, TypeState},
     types::{Table, TypeNames, ValueType},
 };
 use report::{Diagnostic, Span};
@@ -359,34 +359,31 @@ impl<'a> Body<'a, '_> {
         }
         let name = declaration_name(function);
         let (annotation, _) = function_values(function);
-        if super::context::damaged_result(function, annotation, self.syntax_errors) {
+        let contract = if super::context::damaged_result(function, annotation, self.syntax_errors) {
+            Err(Failure::Syntax)
+        } else if let Some(node) = annotation {
+            (!self.has_failure(node)
+                && self
+                    .types
+                    .known_annotation(node, |name| self.local(name).is_some()))
+            .then(|| self.types.annotation(node))
+            .flatten()
+            .ok_or_else(|| self.failure(node).unwrap_or(Failure::Declaration))
+        } else if name.is_some() {
+            Ok(ValueType::UNIT)
+        } else {
             return;
-        }
-        let expected = match annotation {
-            Some(node) => {
-                if self.has_failure(node)
-                    || has_syntax_error(node, self.syntax_errors)
-                    || !self
-                        .types
-                        .known_annotation(node, |name| self.local(name).is_some())
+        };
+        let expected = match contract {
+            Ok(expected) => expected,
+            Err(cause) => {
+                if let Some(value) = value
+                    && let TypeState::Open(input) = self.type_state(value)
                 {
-                    if let Some(value) = value
-                        && let TypeState::Open(input) = self.type_state(value)
-                    {
-                        let cause = self
-                            .failure(node)
-                            .unwrap_or(crate::states::Failure::Declaration);
-                        self.inference.abandon_anonymous_list(input, cause);
-                    }
-                    return;
+                    self.inference.abandon_anonymous_list(input, cause);
                 }
-                let Some(ty) = self.types.annotation(node) else {
-                    return;
-                };
-                ty
+                return;
             }
-            None if name.is_some() => ValueType::UNIT,
-            None => return,
         };
         if let Some(input) = value
             .and_then(|value| self.contract_input(value, &expected, annotation.map(Node::range)))

@@ -1727,6 +1727,12 @@ impl<'a, 'b> Body<'a, 'b> {
         reachable: bool,
         comprehension: Option<collections::Comprehension<'a>>,
     ) {
+        if matches!(
+            node.kind(),
+            NodeKind::Field | NodeKind::Constant | NodeKind::Parameter
+        ) {
+            self.abandon_damaged_initializer(node);
+        }
         if (node.kind() == NodeKind::Assignment || bind_after.is_some())
             && has_syntax_error(node, self.syntax_errors)
         {

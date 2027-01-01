@@ -260,8 +260,25 @@ pub(super) fn function_values(function: Node<'_>) -> (Option<Node<'_>>, Option<N
 
 /// A written result is not the implicit unit result when the parser could not read it.
 pub(super) fn damaged_result(function: Node<'_>, result: Option<Node<'_>>, errors: &[u32]) -> bool {
-    tokens(function).any(|token| token.text() == "->")
-        && result.is_none_or(|node| {
-            node.kind() == NodeKind::Error || crate::has_syntax_error(node, errors)
+    let Some(arrow) = tokens(function).find(|token| token.text() == "->") else {
+        return false;
+    };
+    if result.is_none_or(|node| node.kind() == NodeKind::Error) {
+        return true;
+    }
+    // Recovery can leave an unexpected token outside the parsed type.
+    let start = arrow.range().end;
+    let end = function
+        .children()
+        .find_map(|part| match part {
+            Element::Node(node) if matches!(node.kind(), NodeKind::Suite | NodeKind::Contract) => {
+                Some(node.range().start)
+            }
+            Element::Token(token) if token.text() == "=" && token.range().start >= start => {
+                Some(token.range().start)
+            }
+            _ => None,
         })
+        .unwrap_or_else(|| function.range().end);
+    crate::syntax_error_in(start..end.saturating_add(1), errors)
 }

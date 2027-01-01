@@ -8,10 +8,9 @@ use super::{
     indexing::dictionary,
     nodes,
 };
-use crate::states::TypeState;
 use crate::{
     inference::{OpenItems, Pending, Shape},
-    states::Stop,
+    states::{Failure, Stop, TypeState},
     types::{TypeNames, ValueType, builtin_name, integer_layout as integer_type, scalar_type},
 };
 use report::{Diagnostic, Span};
@@ -150,15 +149,6 @@ impl<'a> Body<'a, '_> {
         let mut work: Vec<_> = match node.kind() {
             Dict => dictionary_operands(node).collect(),
             Match => super::conditions::match_values(node).collect(),
-            Field | Constant | Parameter => {
-                let Some((annotation, value)) = super::annotated_value(node) else {
-                    return;
-                };
-                if !self.has_failure(annotation) {
-                    return;
-                }
-                vec![value]
-            }
             Paren | Prefix | Binary | Comparison | Chain | Arguments | Argument | Brackets
             | List | Set | Tuple | Conditional => nodes(node).collect(),
             _ => return,
@@ -169,6 +159,26 @@ impl<'a> Body<'a, '_> {
             } else if matches!(value.kind(), Arguments | Argument | Brackets) {
                 work.extend(nodes(value));
             }
+        }
+    }
+
+    /// A broken annotation cannot supply a type for its initializer.
+    pub(super) fn abandon_damaged_initializer(&mut self, node: Node<'a>) {
+        let Some((annotation, value)) = super::annotated_value(node) else {
+            return;
+        };
+        let cause = self.failure(annotation).or_else(|| {
+            let equal = super::tokens(node).find(|token| token.text() == "=")?;
+            crate::syntax_error_in(
+                annotation.range().start..equal.range().end,
+                self.syntax_errors,
+            )
+            .then_some(Failure::Syntax)
+        });
+        if let Some(cause) = cause
+            && let TypeState::Open(input) = self.type_state(value)
+        {
+            self.inference.abandon_anonymous_list(input, cause);
         }
     }
 
