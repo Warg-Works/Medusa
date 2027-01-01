@@ -410,6 +410,7 @@ enum BindingKind {
     Variable,
     Fixed,
     Constant,
+    TypeParameter,
 }
 
 /// The identity and current type of a local declaration.
@@ -830,8 +831,10 @@ impl<'a, 'b> Body<'a, 'b> {
                     self.block = block;
                 }
                 let state = if let TypeState::Open(input) = self.type_state(iterable) {
-                    let output = self.defer([input], move |body| {
-                        body.iterable_element(iterable).ok().flatten()
+                    let output = self.defer_check([input], move |body| {
+                        body.run_value_check(iterable, |body| {
+                            body.iterable_element(iterable).ok().flatten()
+                        })
                     });
                     TypeState::Open(output)
                 } else {
@@ -960,10 +963,7 @@ impl<'a, 'b> Body<'a, 'b> {
         use NodeKind::{Attribute, Closure, Function, Generics, Parameter, Parameters, Predicate};
         if let Some(generics) = child(node, Generics) {
             for name in nodes(generics).filter_map(|item| words(item).next()) {
-                self.declare(name, BindingKind::Fixed, None);
-                if let Some(binding) = self.declared_here(name) {
-                    binding.state = TypeState::Later("M7");
-                }
+                self.declare(name, BindingKind::TypeParameter, None);
             }
         }
         if matches!(node.kind(), Function | Closure) {
@@ -1139,14 +1139,19 @@ impl<'a, 'b> Body<'a, 'b> {
             );
             return;
         }
-        let state = ty.map_or(TypeState::Missing, TypeState::Known);
-        let site = self.save_binding_use(name, state.clone());
-        self.operation(
-            OperationKind::Declare,
-            name.range(),
-            Some(name.range().start),
-            OperationType::At(site),
-        );
+        let state = if kind == BindingKind::TypeParameter {
+            TypeState::Later("M7")
+        } else {
+            let state = ty.map_or(TypeState::Missing, TypeState::Known);
+            let site = self.save_binding_use(name, state.clone());
+            self.operation(
+                OperationKind::Declare,
+                name.range(),
+                Some(name.range().start),
+                OperationType::At(site),
+            );
+            state
+        };
         self.scopes.last_mut().expect("declaration scope").insert(
             spelling,
             Binding {
@@ -1332,7 +1337,7 @@ impl<'a, 'b> Body<'a, 'b> {
             || (direct
                 && self.local(name).is_none()
                 && !self.headers.contains_key(name)
-                && matches!(name, "parse" | "bitcast" | "project" | "sizeof" | "alignof"))
+                && explicit_type_prelude(name))
             || (first.kind() == NodeKind::Member
                 && non_value.is_some()
                 && links.next().is_some_and(|next| next.id() == group.id()));
@@ -1493,6 +1498,14 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.assign(name, kind, rhs);
             }
         }
+        if self.requires_never_operand(node) {
+            self.states.set(node, TypeState::Never);
+            if value_expression(node) {
+                self.states.expect(node);
+                self.evaluate(node, None);
+            }
+            return;
+        }
         let ty = match node.kind() {
             NodeKind::Chain => postfix,
             NodeKind::Paren | NodeKind::Prefix => nodes(node).next().and_then(|value| {
@@ -1639,6 +1652,28 @@ impl<'a, 'b> Body<'a, 'b> {
             self.evaluate(node, None);
         } else if matches!(self.states.at(node), TypeState::Missing) {
             self.states.set(node, TypeState::NoValue);
+        }
+    }
+
+    fn requires_never_operand(&self, node: Node<'a>) -> bool {
+        use NodeKind::*;
+        match node.kind() {
+            Conditional => {
+                let mut parts = nodes(node);
+                let first = parts.next().is_some_and(|arm| self.never(arm));
+                let test = parts.next().is_some_and(|test| self.never(test));
+                let last = parts.next().is_some_and(|arm| self.never(arm));
+                test || (first && last)
+            }
+            Binary
+                if values::logical(node).is_some() || tokens(node).any(|op| op.text() == "??") =>
+            {
+                nodes(node).next().is_some_and(|first| self.never(first))
+            }
+            Comparison => nodes(node).take(2).any(|value| self.never(value)),
+            Paren | Prefix | Binary | Chain | List | Tuple | Set | Dict | Pair | Arguments
+            | Argument | Brackets => nodes(node).any(|value| self.never(value)),
+            _ => false,
         }
     }
 
@@ -1805,6 +1840,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     known: self.known_value(rhs),
                     converted: false,
                     failed: false,
+                    never: false,
                     empty_list: false,
                     site: Some(rhs.range()),
                     later: None,
@@ -1840,6 +1876,7 @@ impl<'a, 'b> Body<'a, 'b> {
             known,
             pending,
             failed,
+            never,
             converted,
             empty_list,
             site,
@@ -1947,7 +1984,7 @@ impl<'a, 'b> Body<'a, 'b> {
             self.declare(
                 name,
                 kind,
-                if failed || pending.is_some() {
+                if failed || never || pending.is_some() {
                     None
                 } else {
                     ty
@@ -1960,6 +1997,8 @@ impl<'a, 'b> Body<'a, 'b> {
             {
                 if failed {
                     binding.state = TypeState::Failed;
+                } else if never {
+                    binding.state = TypeState::Never;
                 } else if let Some(pending) = pending {
                     binding.state = TypeState::Open(pending);
                 }
@@ -2162,6 +2201,10 @@ fn allows_non_value(chain: Node<'_>, name: Node<'_>, kind: NonValueName) -> bool
         }
         _ => false,
     }
+}
+
+fn explicit_type_prelude(name: &str) -> bool {
+    matches!(name, "parse" | "bitcast" | "project" | "sizeof" | "alignof")
 }
 
 fn builtin_type_name(name: &str) -> bool {

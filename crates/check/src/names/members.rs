@@ -189,6 +189,7 @@ impl<'a> Postfix<'a> {
                 self.pending = None;
             }
         }
+        self.failed |= body.has_failure(part);
         if self.failed
             || self
                 .propagation
@@ -202,12 +203,25 @@ impl<'a> Postfix<'a> {
             && part.kind() == NodeKind::Brackets
             && child.is_some_and(|next| next.kind() == NodeKind::Arguments)
             && self.base.kind() == NodeKind::Name
-            && self.base.text() == "parse"
-            && body.local("parse").is_none()
-            && !body.headers.contains_key("parse")
+            && body.local(self.base.text()).is_none()
+            && !body.headers.contains_key(self.base.text())
         {
-            self.end = part.range().end;
-            return;
+            let name = self.base.text();
+            if matches!(name, "sizeof" | "alignof") {
+                body.checked.diagnostics.push(
+                    Diagnostic::error(
+                        "M2024",
+                        format!("Write {name}(Type): the type goes into the parentheses"),
+                    )
+                    .at(Span::new(body.source, part.range())),
+                );
+                self.failed = true;
+                return;
+            }
+            if super::explicit_type_prelude(name) || constructor_help(name).is_some() {
+                self.end = part.range().end;
+                return;
+            }
         }
         if part.kind() == NodeKind::Member
             && child.is_some_and(|child| child.kind() == NodeKind::Arguments)
@@ -554,6 +568,26 @@ impl<'a> Postfix<'a> {
             body.leave_to(self.chain, "M12");
             return None;
         }
+        if self.ty.is_none() && prelude && !super::builtin_type_name(self.base.text()) {
+            if part.kind() == NodeKind::Brackets {
+                body.index_error(
+                    place.clone(),
+                    format!("Cannot index the prelude function {}", self.base.text()),
+                );
+                return None;
+            }
+            if member.is_none()
+                && part.kind() == NodeKind::Member
+                && let Some(name) = words(part).next()
+                && !matches!(
+                    self.base.text(),
+                    "checked" | "wrapping" | "saturating" | "memory"
+                )
+            {
+                body.member_error("Function", self.base.text(), name);
+                return None;
+            }
+        }
         if prelude && part.kind() == NodeKind::Arguments {
             if !body.prelude_arguments(self.chain) {
                 return None;
@@ -596,11 +630,17 @@ impl<'a> Postfix<'a> {
             if prelude && matches!(self.base.text(), "checked" | "wrapping" | "saturating") {
                 if policy(self.base.text(), member.text()).is_none() {
                     body.member_error("Arithmetic policy", self.base.text(), member);
+                } else {
+                    body.leave_to(self.chain, "M10");
                 }
                 return None;
             }
             let Some(receiver) = self.ty.as_ref() else {
-                body.leave_type_member(self.chain, self.base);
+                if prelude && self.base.text() == "str" && member.text() == "join" {
+                    body.leave_to(self.chain, "M10");
+                } else {
+                    body.leave_type_member(self.chain, self.base);
+                }
                 return None;
             };
             let args = (part.kind() == NodeKind::Arguments).then_some(part);
@@ -821,6 +861,17 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         let name = callee.text();
+        if let Some(help) = constructor_help(name) {
+            self.checked.diagnostics.push(
+                Diagnostic::error(
+                    "M2021",
+                    format!("Cannot call {name}: it is a type without a constructor"),
+                )
+                .at(Span::new(self.source, callee.range()))
+                .with_help(help),
+            );
+            return None;
+        }
         if matches!(name, "global_id" | "barrier" | "workgroup_array") {
             self.leave_to(chain, "M20");
             return None;
@@ -829,6 +880,9 @@ impl<'a> Body<'a, '_> {
             "map" | "parse" => Some("M8"),
             "get" | "box" | "pin" | "split_at_mut" | "try_borrow_regions" | "memory" => Some("M11"),
             "replace_fields" | "project" | "typeof" | "bitcast" => Some("M6"),
+            "set" | "cell" => Some("M11"),
+            "atomic" | "mutex" | "rwlock" => Some("M14"),
+            "ptr" => Some("M7"),
             _ => None,
         } {
             self.leave_to(chain, module);
@@ -887,7 +941,7 @@ impl<'a> Body<'a, '_> {
                     return None;
                 }
             }
-            return self.extremum(arguments);
+            return self.extremum(chain, arguments);
         }
         let mut supplied = nodes(arguments).filter_map(super::argument_value);
         let first = supplied.next();
@@ -971,6 +1025,18 @@ impl<'a> Body<'a, '_> {
         args: Option<Node<'a>>,
     ) -> Option<ValueType> {
         let name = member.text();
+        if self.types.is_declared_application(receiver) {
+            self.leave_to(chain, "M7");
+            return None;
+        }
+        if name == "copy" && (self.records.has_type(receiver) || self.types.is_enum(receiver)) {
+            self.leave_to(chain, "M6");
+            return None;
+        }
+        if self.types.is_enum(receiver) {
+            self.member_error("Type", receiver, member);
+            return None;
+        }
         if self.types.is_option(receiver) && library_has_member(receiver, name) {
             self.leave_to(chain, "M6");
             return None;
@@ -1109,6 +1175,21 @@ fn library_has_member(receiver: &str, name: &str) -> bool {
     library_members(receiver)
         .is_some_and(|names| names.split_ascii_whitespace().any(|known| known == name))
         || (list_element(receiver).is_some() && list_write(name))
+}
+
+fn constructor_help(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "list" => "Write [] for an empty list",
+        "dict" => "Write {} for an empty dictionary",
+        "tuple" => "Write a tuple literal such as (item,)",
+        "bytes" => "Write bytes_of(text) to view the bytes of text",
+        "array" => "Write an array literal with brackets",
+        "slice" => "Write values[start to end] to take a slice",
+        "option" => "Write Some(value) or None",
+        "result" => "Write Ok(value) or Err(error)",
+        "unit" => "Omit the value when returning unit",
+        _ => return None,
+    })
 }
 
 /// Member names in the standard library; later modules type the rest of their signatures.

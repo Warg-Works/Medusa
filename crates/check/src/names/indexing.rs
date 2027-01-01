@@ -238,9 +238,11 @@ impl<'a> Body<'a, '_> {
             || super::calls::callable_parts(ty).is_some()
             || self.records.has_type(ty)
             || self.types.is_nominal(ty)
+            || ty.starts_with("result[")
+            || tuple_items(ty).is_some()
     }
 
-    fn index_error(&mut self, place: Range<u32>, message: String) {
+    pub(super) fn index_error(&mut self, place: Range<u32>, message: String) {
         self.checked
             .diagnostics
             .push(Diagnostic::error("M2018", message).at(Span::new(self.source, place)));

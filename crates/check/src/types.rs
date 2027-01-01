@@ -329,6 +329,20 @@ impl<'a> TypeNames<'a> {
         self.enums.get(name).copied().flatten()
     }
 
+    pub(super) fn is_enum(&self, name: &str) -> bool {
+        self.enums.contains_key(name)
+    }
+
+    pub(super) fn is_declared_application(&self, ty: &str) -> bool {
+        let table = self.table.borrow();
+        match table.id(ty).map(|id| table.form(id)) {
+            Some(Form::Apply(base, _)) => self.is_declared_type(table.text(*base)),
+            _ => ty
+                .split_once('[')
+                .is_some_and(|(base, _)| self.is_declared_type(base)),
+        }
+    }
+
     /// Read the immediate items even when the tuple's spelling is shortened.
     pub(super) fn tuple_parts(&self, ty: &str) -> Option<Vec<ValueType>> {
         let table = self.table.borrow();
@@ -460,7 +474,18 @@ impl<'a> TypeNames<'a> {
         if self.traits.contains(name) {
             Some("M10")
         } else {
-            (self.nominals.contains(name) || self.refinements.contains(name)).then_some("M6")
+            (self.nominals.contains(name)
+                || self.refinements.contains(name)
+                || matches!(
+                    name,
+                    "StatsError"
+                        | "ArithmeticError"
+                        | "BorrowError"
+                        | "ConstraintError"
+                        | "ConversionError"
+                        | "DeviceError"
+                ))
+            .then_some("M6")
         }
     }
 

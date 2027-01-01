@@ -23,6 +23,7 @@ pub(super) struct Value {
     pub(super) known: Option<Known>,
     pub(super) converted: bool,
     pub(super) failed: bool,
+    pub(super) never: bool,
     pub(super) empty_list: bool,
     pub(super) site: Option<Range<u32>>,
     pub(super) later: Option<&'static str>,
@@ -33,6 +34,9 @@ impl<'a> Part<'a> {
         let direct = matches!(self, Self::Direct(_));
         match self {
             Self::Direct(node) | Self::Item(node) => {
+                if node.kind() == NodeKind::Range {
+                    body.leave_to(node, "M11");
+                }
                 body.literal_context(node, expected);
                 let conversion = direct.then(|| body.conversions.get(&node.id())).flatten();
                 let failed = body.has_failure(node);
@@ -51,6 +55,7 @@ impl<'a> Part<'a> {
                     known: body.known_value(node),
                     converted,
                     failed,
+                    never: body.never(node),
                     empty_list: node.kind() == NodeKind::List && nodes(node).next().is_none(),
                     site: Some(node.range()),
                     later: match body.type_state(node) {
@@ -60,6 +65,7 @@ impl<'a> Part<'a> {
                 }
             }
             Self::Projected(state) => {
+                let never = matches!(state, TypeState::Never);
                 let (ty, pending, failed, later) = match state.resolve(&body.inference) {
                     TypeState::Known(ty) => (Some(ty), None, false, None),
                     TypeState::Open(input) => (None, Some(input), false, None),
@@ -73,6 +79,7 @@ impl<'a> Part<'a> {
                     known: None,
                     converted: false,
                     failed,
+                    never,
                     empty_list: false,
                     site: None,
                     later,

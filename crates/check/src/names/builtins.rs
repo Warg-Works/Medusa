@@ -227,17 +227,36 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(&ty).is_so
         })
     }
 
-    pub(super) fn extremum(&mut self, args: Node<'a>) -> Option<ValueType> {
+    pub(super) fn extremum(&mut self, chain: Node<'a>, args: Node<'a>) -> Option<ValueType> {
         let mut positional = nodes(args).filter(|arg| arg.kind() != NodeKind::Argument);
         let a = positional.next()?;
         let Some(b) = positional.next() else {
             let TypeState::Known(ty) = self.type_state(a) else {
                 return None;
             };
-            return sequence_element(&ty)
+            if ty.starts_with("set[") {
+                self.leave_to(chain, "M8");
+                return None;
+            }
+            let element = sequence_element(&ty)
                 .or_else(|| generated_item(&ty))
-                .or((ty.as_ref() == "bytes").then_some("u8"))
-                .map(ValueType::from);
+                .or((ty.as_ref() == "bytes").then_some("u8"));
+            match element.map(|item| {
+                self.operator_rule("<", item, Some(item), |item, _| {
+                    numeric(item) || matches!(item, "str" | "char")
+                })
+            }) {
+                Some(super::rules::Rule::Local) => return element.map(ValueType::from),
+                Some(super::rules::Rule::Later(module)) => self.leave_to(chain, module),
+                _ => self.argument_type_error(
+                    a,
+                    Some("values"),
+                    "a collection of ordered values",
+                    &ty,
+                    None,
+                ),
+            }
+            return None;
         };
         let peer = self.peer_type([a, b])?;
         let a = self.type_with_peer(a, &peer, false)?;
