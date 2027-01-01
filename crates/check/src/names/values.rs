@@ -233,10 +233,11 @@ impl<'a> Body<'a, '_> {
             return false;
         };
         let mut values = nodes(args);
-        let Some(value) = values.next() else {
+        let Some(value) = values.next().and_then(super::argument_value) else {
             return false;
         };
-        !self.failed.contains(&value.id())
+        !self.failed.contains(&args.id())
+            && !self.failed.contains(&value.id())
             && values.next().is_none()
             && if name == "panic" {
                 self.expression_type(value).as_deref() == Some("str")

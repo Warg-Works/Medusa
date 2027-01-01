@@ -5,6 +5,7 @@ use super::{
     tokens, words,
 };
 use super::{
+    builtins::{APPEND, append_argument, policy},
     context::{Direct, Expected},
     list_element,
 };
@@ -89,15 +90,9 @@ impl<'a> Records<'a> {
     }
 }
 
-impl Body<'_, '_> {
+impl<'a> Body<'a, '_> {
     pub(super) fn append_context(&self, chain: Node<'_>, arguments: Node<'_>) -> Option<Expected> {
-        if self.constant_append(chain).is_some() {
-            return None;
-        }
-        let mut supplied = nodes(arguments);
-        if supplied.next()?.kind() == NodeKind::Argument || supplied.next().is_some() {
-            return None;
-        }
+        append_argument(arguments)?;
         let mut parts = nodes(chain).peekable();
         let base = parts.next()?;
         let mut ty = self.expression_type(base)?;
@@ -136,7 +131,7 @@ impl Body<'_, '_> {
         self.records.0.get(receiver)?.get(field)?.ty.clone()
     }
 
-    pub(super) fn check_postfix(&mut self, node: Node<'_>) -> Option<ValueType> {
+    pub(super) fn check_postfix(&mut self, node: Node<'a>) -> Option<ValueType> {
         let mut parts = nodes(node).peekable();
         let base = parts.next()?;
         if self.failed.contains(&base.id()) {
@@ -147,11 +142,7 @@ impl Body<'_, '_> {
                 .next()
                 .filter(|part| part.kind() == NodeKind::Member)?;
             let member = words(member).next()?;
-            let operation = member.text();
-            let known = matches!(operation, "add" | "sub" | "mul" | "neg" | "pow")
-                || (base.text() == "checked"
-                    && matches!(operation, "div" | "floor_div" | "mod" | "shl" | "shr"));
-            if !known {
+            if policy(base.text(), member.text()).is_none() {
                 self.member_error("Arithmetic policy", base.text(), member);
             }
             return None;
@@ -177,13 +168,7 @@ impl Body<'_, '_> {
                     let member = words(part).next()?;
                     let args = parts.next_if(|part| part.kind() == NodeKind::Arguments);
                     end = args.map_or(end, |args| args.range().end);
-                    self.member_result(
-                        node,
-                        &receiver,
-                        member,
-                        args.is_some(),
-                        parts.peek().is_none(),
-                    )
+                    self.member_result(node, &receiver, member, args, parts.peek().is_none())
                 }
                 _ => None,
             };
@@ -282,20 +267,20 @@ impl Body<'_, '_> {
 
     fn member_result(
         &mut self,
-        chain: Node<'_>,
+        chain: Node<'a>,
         receiver: &str,
-        member: Token<'_>,
-        called: bool,
+        member: Token<'a>,
+        args: Option<Node<'a>>,
         last: bool,
     ) -> Option<ValueType> {
         let name = member.text();
         if let Some(fields) = self.records.0.get(receiver) {
             if let Some(field) = fields.get(name) {
-                if last && !called {
+                if last && args.is_none() {
                     self.origins.insert(chain.id(), field.name);
                 }
                 return field.ty.clone().and_then(|ty| {
-                    if called {
+                    if args.is_some() {
                         callable_result(&ty).map(ValueType::from)
                     } else {
                         Some(ty)
@@ -318,19 +303,60 @@ impl Body<'_, '_> {
                 self.member_error("Type", receiver, member);
                 return None;
             }
-            if called {
+            if let Some(args) = args {
+                if self.failed.contains(&args.id()) {
+                    return None;
+                }
                 return match name {
-                    "copy" => Some(sequence_element(receiver).map_or_else(
-                        || receiver.into(),
-                        |element| format!("list[{element}]").into(),
-                    )),
+                    "copy" => self.check_builtin_arguments(member, args, &[]).then(|| {
+                        sequence_element(receiver).map_or_else(
+                            || receiver.into(),
+                            |element| format!("list[{element}]").into(),
+                        )
+                    }),
                     "is_empty" => Some("bool".into()),
-                    "append" => Some("unit".into()),
+                    "append" => self.list_append(chain, member, args, list_element(receiver)?),
                     _ => None,
                 };
             }
         }
         None
+    }
+
+    fn list_append(
+        &mut self,
+        chain: Node<'a>,
+        member: Token<'a>,
+        args: Node<'a>,
+        expected: &str,
+    ) -> Option<ValueType> {
+        if !self.check_builtin_arguments(member, args, APPEND) {
+            return None;
+        }
+        let value = append_argument(args)?;
+        if let Some(actual) = self.type_for_contract(value, expected)
+            && actual.as_ref() != expected
+        {
+            let mut error = Diagnostic::error(
+                "M2008",
+                format!("Element has type {actual}, expected {expected}"),
+            )
+            .at(Span::new(self.source, value.range()));
+            if let Some(origin) = nodes(chain)
+                .next()
+                .and_then(|base| self.origins.get(&base.id()))
+            {
+                error = error
+                    .with_related("List declared here", Span::new(self.source, origin.range()));
+            }
+            self.checked.diagnostics.push(error);
+            return None;
+        }
+        if let Some((base, origin)) = self.constant_append(chain) {
+            self.constant_write(base, origin, false, None);
+            return None;
+        }
+        Some("unit".into())
     }
 
     fn member_error(&mut self, kind: &str, receiver: &str, member: Token<'_>) {

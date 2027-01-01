@@ -2,6 +2,7 @@
 
 use super::{
     Body,
+    builtins::BuiltinParameter,
     context::Expected,
     nodes,
     signatures::{Parameter, Passing, Signature},
@@ -27,14 +28,51 @@ struct Matched<'a, 'b> {
 
 /// Named declarations keep parameter spans; callable types have positional inputs.
 enum Input<'a, 'b> {
-    Named(&'b Parameter<'a>),
+    Named(Formal<'a, 'b>),
     Positional(ValueType, Option<Token<'a>>),
+}
+
+/// A formal name can come from the file or from an unlocated prelude signature.
+#[derive(Clone, Copy)]
+enum Formal<'a, 'b> {
+    Source(&'b Parameter<'a>),
+    Builtin(BuiltinParameter),
+}
+
+impl<'a> Formal<'a, '_> {
+    fn name(&self) -> &str {
+        match self {
+            Self::Source(parameter) => parameter.name.text(),
+            Self::Builtin(parameter) => parameter.name,
+        }
+    }
+
+    fn origin(self) -> Option<Token<'a>> {
+        match self {
+            Self::Source(parameter) => Some(parameter.name),
+            Self::Builtin(_) => None,
+        }
+    }
+
+    fn passing(self) -> Passing {
+        match self {
+            Self::Source(parameter) => parameter.passing,
+            Self::Builtin(parameter) => parameter.passing,
+        }
+    }
+
+    fn optional(self) -> bool {
+        match self {
+            Self::Source(parameter) => parameter.default.is_some(),
+            Self::Builtin(parameter) => parameter.optional,
+        }
+    }
 }
 
 impl Input<'_, '_> {
     fn ty(&self) -> Option<&ValueType> {
         match self {
-            Self::Named(parameter) if !parameter.generic => parameter.ty.as_ref(),
+            Self::Named(Formal::Source(parameter)) if !parameter.generic => parameter.ty.as_ref(),
             Self::Named(_) => None,
             Self::Positional(ty, _) => Some(ty),
         }
@@ -50,7 +88,7 @@ impl BoundCall<'_, '_> {
         self.next += 1;
         let mut expected = Expected::literal(matched.input.ty()?.clone());
         expected.origin = match &matched.input {
-            Input::Named(parameter) => Some(parameter.name),
+            Input::Named(parameter) => parameter.origin(),
             Input::Positional(_, origin) => *origin,
         }
         .map(|origin| origin.range());
@@ -73,7 +111,8 @@ impl<'a, 'b> Body<'a, 'b> {
             return None;
         }
         let matches = if let Some(signature) = self.named_signature(callee) {
-            self.bind_arguments(callee, arguments, signature)
+            let parameters: Vec<_> = signature.parameters.iter().map(Formal::Source).collect();
+            self.bind_arguments(callee.text(), callee.range(), arguments, &parameters)
         } else {
             self.positional_arguments(callee, arguments)?
         };
@@ -93,15 +132,15 @@ impl<'a, 'b> Body<'a, 'b> {
 
     fn bind_arguments(
         &mut self,
-        callee: Node<'a>,
+        name: &str,
+        callee: Range<u32>,
         arguments: Node<'a>,
-        signature: &'b Signature<'a>,
+        parameters: &[Formal<'a, 'b>],
     ) -> Vec<Matched<'a, 'b>> {
-        let parameters = &signature.parameters;
         let by_name: HashMap<_, _> = parameters
             .iter()
             .enumerate()
-            .map(|(i, parameter)| (parameter.name.text(), i))
+            .map(|(i, parameter)| (parameter.name(), i))
             .collect();
         let mut first_supply: Vec<Option<Range<u32>>> = vec![None; parameters.len()];
         let mut matches = Vec::new();
@@ -119,14 +158,14 @@ impl<'a, 'b> Body<'a, 'b> {
             };
             let matched = if let Some(label) = label {
                 let index = by_name.get(label.text()).copied();
-                match index.map(|index| &parameters[index]) {
+                match index.map(|index| parameters[index]) {
                     Some(parameter)
-                        if matches!(parameter.passing, Passing::Either | Passing::NamedOnly) =>
+                        if matches!(parameter.passing(), Passing::Either | Passing::NamedOnly) =>
                     {
                         index
                     }
                     parameter => {
-                        let message = match parameter.map(|parameter| parameter.passing) {
+                        let message = match parameter.map(Formal::passing) {
                             Some(Passing::PositionalOnly) => {
                                 format!("Parameter {} is positional-only", label.text())
                             }
@@ -139,7 +178,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         self.argument_error(
                             label.range(),
                             message,
-                            parameter.map(|parameter| parameter.name),
+                            parameter.and_then(Formal::origin),
                             None,
                         );
                         None
@@ -147,21 +186,18 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
             } else {
                 match parameters.get(positional) {
-                    Some(parameter) if parameter.passing == Passing::NamedOnly => {
+                    Some(parameter) if parameter.passing() == Passing::NamedOnly => {
                         self.argument_error(
                             value.range(),
-                            format!(
-                                "Parameter {} must be supplied by name",
-                                parameter.name.text()
-                            ),
-                            Some(parameter.name),
+                            format!("Parameter {} must be supplied by name", parameter.name()),
+                            parameter.origin(),
                             None,
                         );
                         None
                     }
                     Some(parameter) => {
                         let index = positional;
-                        if parameter.passing != Passing::Variadic {
+                        if parameter.passing() != Passing::Variadic {
                             positional += 1;
                         }
                         Some(index)
@@ -169,7 +205,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     None => {
                         self.argument_error(
                             value.range(),
-                            format!("Too many positional arguments for {}", callee.text()),
+                            format!("Too many positional arguments for {name}"),
                             None,
                             None,
                         );
@@ -183,13 +219,13 @@ impl<'a, 'b> Body<'a, 'b> {
             };
             let place = label.map_or_else(|| value.range(), Token::range);
             if let Some(earlier) = first_supply[index].as_ref()
-                && parameters[index].passing != Passing::Variadic
+                && parameters[index].passing() != Passing::Variadic
             {
                 self.argument_error(
                     place,
                     format!(
                         "Argument {} is supplied more than once",
-                        parameters[index].name.text()
+                        parameters[index].name()
                     ),
                     None,
                     Some(earlier.clone()),
@@ -200,20 +236,20 @@ impl<'a, 'b> Body<'a, 'b> {
                 matches.push(Matched {
                     site: argument,
                     value,
-                    input: Input::Named(&parameters[index]),
+                    input: Input::Named(parameters[index]),
                 });
             }
         }
         if !malformed {
             for (parameter, supplied) in parameters.iter().zip(first_supply) {
                 if supplied.is_none()
-                    && parameter.default.is_none()
-                    && parameter.passing != Passing::Variadic
+                    && !parameter.optional()
+                    && parameter.passing() != Passing::Variadic
                 {
                     self.argument_error(
-                        callee.range(),
-                        format!("Missing required argument {}", parameter.name.text()),
-                        Some(parameter.name),
+                        callee.clone(),
+                        format!("Missing required argument {}", parameter.name()),
+                        parameter.origin(),
                         None,
                     );
                 }
@@ -223,23 +259,56 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     pub(super) fn check_arguments(&mut self, call: BoundCall<'a, 'b>) {
-        for Matched { value, input, .. } in call.matches {
-            let Some(expected) = input.ty() else {
-                continue;
-            };
+        self.check_matched(call.matches);
+    }
+
+    pub(super) fn check_builtin_arguments(
+        &mut self,
+        name: Token<'a>,
+        arguments: Node<'a>,
+        parameters: &[BuiltinParameter],
+    ) -> bool {
+        if has_syntax_error(arguments, self.syntax_errors) || self.failed.contains(&arguments.id())
+        {
+            return false;
+        }
+        let errors = self.checked.diagnostics.len();
+        let parameters: Vec<_> = parameters.iter().copied().map(Formal::Builtin).collect();
+        let matches = self.bind_arguments(name.text(), name.range(), arguments, &parameters);
+        self.check_matched(matches);
+        let valid = self.checked.diagnostics.len() == errors;
+        if !valid {
+            self.failed.insert(arguments.id());
+        }
+        valid
+    }
+
+    fn check_matched(&mut self, matches: Vec<Matched<'a, 'b>>) {
+        for Matched { value, input, .. } in matches {
             if self.failed.contains(&value.id()) {
                 continue;
             }
-            if let Some(actual) = self.type_for_contract(value, expected)
-                && &actual != expected
-            {
-                let (name, spelling, related) = match input {
-                    Input::Named(parameter) => (
+            let actual = match &input {
+                Input::Named(Formal::Builtin(parameter)) => self
+                    .expression_type(value)
+                    .filter(|ty| !parameter.kind.accepts(ty)),
+                _ => {
+                    let Some(expected) = input.ty() else { continue };
+                    self.type_for_contract(value, expected)
+                        .filter(|ty| ty != expected)
+                }
+            };
+            if let Some(actual) = actual {
+                let (name, spelling, related) = match &input {
+                    Input::Named(Formal::Builtin(parameter)) => {
+                        (Some(parameter.name), parameter.kind.spelling(), None)
+                    }
+                    Input::Named(Formal::Source(parameter)) => (
                         Some(parameter.name.text()),
                         parameter.annotation.text(),
                         Some(parameter.name),
                     ),
-                    Input::Positional(ref ty, origin) => (None, ty.as_ref(), origin),
+                    Input::Positional(ty, origin) => (None, ty.as_ref(), *origin),
                 };
                 let argument =
                     name.map_or_else(|| "Argument".to_owned(), |name| format!("Argument {name}"));

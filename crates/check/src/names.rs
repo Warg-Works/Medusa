@@ -1,7 +1,7 @@
 //! Collect file declarations before checking name uses in their signatures and bodies.
 
 use crate::declarations::{ValueName, check_constants, value_name};
-use crate::inference::{Inference, Pending, fits_integer_literal};
+use crate::inference::{Inference, Pending};
 use crate::scalar::Known;
 use crate::types::{TypeNames, ValueType, scalar_name};
 use crate::{Checked, has_syntax_error};
@@ -14,6 +14,7 @@ use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
 mod arithmetic;
 mod bits;
+mod builtins;
 mod calls;
 mod casts;
 mod collections;
@@ -993,8 +994,7 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         let ty = match node.kind() {
             NodeKind::Chain => {
-                if let Some((base, origin)) = self.constant_append(node) {
-                    self.constant_write(base, origin, false, None);
+                if !self.prelude_arguments(node) {
                     return;
                 }
                 self.collect_list_evidence(node);
@@ -1226,53 +1226,43 @@ impl<'a, 'b> Body<'a, 'b> {
             }
             return;
         }
-        if operation.kind() != NodeKind::Member
-            || !words(operation).any(|word| word.text() == "append")
-        {
+        let Some(pending) = pending else { return };
+        let Some(member) = words(operation)
+            .next()
+            .filter(|word| operation.kind() == NodeKind::Member && word.text() == "append")
+        else {
             return;
-        }
+        };
         let Some(arguments) = parts
             .next()
             .filter(|args| args.kind() == NodeKind::Arguments)
         else {
             return;
         };
-        let mut supplied = nodes(arguments);
-        let Some(evidence) = supplied.next() else {
+        if !self.failed.contains(&arguments.id())
+            && !self.check_builtin_arguments(member, arguments, builtins::APPEND)
+        {
+            return;
+        }
+        let Some(evidence) = builtins::append_argument(arguments) else {
             return;
         };
-        if supplied.next().is_some() {
+        if let Some(&dependency) = self.pending.get(&evidence.id()) {
+            self.inference.depend(pending, dependency, evidence);
             return;
         }
-        if let Some(pending) = pending {
-            if let Some(&dependency) = self.pending.get(&evidence.id()) {
-                self.inference.depend(pending, dependency, evidence);
-                return;
-            }
-            let ty = self.expression_type(evidence);
-            let failed = self.failed.contains(&evidence.id());
-            self.inference
-                .constrain(pending, evidence, ty, failed, self.source, self.checked);
-        } else if !self.failed.contains(&evidence.id())
-            && let Some(binding) = self.local(receiver.text())
-            && let Some(expected) = binding.ty.as_deref().and_then(list_element)
-            && let Some(actual) = self.expression_type(evidence)
-            && actual.as_ref() != expected
-        {
-            if fits_integer_literal(evidence, expected) {
-                let expected = ValueType::from(expected);
-                self.remember(evidence, expected);
-            } else if let Some(origin) = binding.origin {
-                self.checked.diagnostics.push(
-                    Diagnostic::error(
-                        "M2008",
-                        format!("Element has type {actual}, expected {expected}"),
-                    )
-                    .at(Span::new(self.source, evidence.range()))
-                    .with_related("List declared here", Span::new(self.source, origin.range())),
-                );
-            }
-        }
+        let ty = self.expression_type(evidence);
+        let failed = self.failed.contains(&evidence.id());
+        self.inference
+            .constrain(pending, evidence, ty, failed, self.source, self.checked);
+    }
+}
+
+fn argument_value(argument: Node<'_>) -> Option<Node<'_>> {
+    if argument.kind() == NodeKind::Argument {
+        nodes(argument).next()
+    } else {
+        Some(argument)
     }
 }
 
