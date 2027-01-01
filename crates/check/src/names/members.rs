@@ -1,0 +1,313 @@
+//! Resolve record fields, collection postfix operations and elementary prelude calls.
+
+use super::{Body, Headers, child, declaration_name, nodes, tokens, words};
+use crate::types::{TypeNames, ValueType};
+use report::{Diagnostic, Span};
+use std::collections::{HashMap, hash_map::Entry};
+use syntax::{Node, NodeKind, Token, TokenKind};
+
+/// Declared record members, indexed separately from values in local scope.
+pub(super) struct Records<'a>(HashMap<&'a str, HashMap<&'a str, Option<ValueType>>>);
+
+impl<'a> Records<'a> {
+    pub(super) fn collect(
+        declarations: &[Node<'a>],
+        headers: &Headers<'a>,
+        types: &TypeNames<'a>,
+    ) -> Self {
+        let mut records = HashMap::new();
+        for &record in declarations {
+            if record.kind() != NodeKind::Record {
+                continue;
+            }
+            let Some(name) = declaration_name(record) else {
+                continue;
+            };
+            if headers
+                .get(name.text())
+                .is_none_or(|header| header.first.range() != name.range())
+            {
+                continue;
+            }
+            let mut fields = HashMap::new();
+            let mut levels = Vec::new();
+            if let Some(suite) = child(record, NodeKind::Suite) {
+                levels.push(nodes(suite));
+            }
+            while let Some(children) = levels.last_mut() {
+                match children.next() {
+                    Some(member) if member.kind() == NodeKind::Group => {
+                        if let Some(suite) = child(member, NodeKind::Suite) {
+                            levels.push(nodes(suite));
+                        }
+                    }
+                    Some(member) if member.kind() == NodeKind::Field => {
+                        if let Some(name) = words(member).last()
+                            && let Entry::Vacant(entry) = fields.entry(name.text())
+                        {
+                            entry.insert(
+                                nodes(member)
+                                    .find(|node| node.kind() != NodeKind::Attribute)
+                                    .and_then(|annotation| types.annotation(annotation)),
+                            );
+                        }
+                    }
+                    Some(member) if member.kind() == NodeKind::Function => {
+                        if let Some(name) = declaration_name(member) {
+                            fields.entry(name.text()).or_insert(None);
+                        }
+                    }
+                    Some(_) => {}
+                    None => {
+                        levels.pop();
+                    }
+                }
+            }
+            records.insert(name.text(), fields);
+        }
+        Self(records)
+    }
+}
+
+impl Body<'_, '_> {
+    pub(super) fn list_literal(&self, node: Node<'_>) -> Option<ValueType> {
+        let mut items = nodes(node);
+        let first = self.expression_type(items.next()?)?;
+        items
+            .all(|item| self.expression_type(item).as_ref() == Some(&first))
+            .then(|| format!("list[{first}]").into())
+    }
+
+    pub(super) fn check_postfix(&mut self, node: Node<'_>) -> Option<ValueType> {
+        let mut parts = nodes(node).peekable();
+        let base = parts.next()?;
+        let mut ty = self.expression_type(base);
+        if parts
+            .peek()
+            .is_some_and(|part| part.kind() == NodeKind::Arguments)
+        {
+            let args = parts.next()?;
+            ty = self.call(node, base, args, ty);
+        }
+        while let Some(part) = parts.next() {
+            let receiver = ty?;
+            ty = match part.kind() {
+                NodeKind::Brackets => index_result(&receiver, part),
+                NodeKind::Arguments => callable_result(&receiver).map(ValueType::from),
+                NodeKind::Member => {
+                    let member = words(part).next()?;
+                    if parts
+                        .peek()
+                        .is_some_and(|part| part.kind() == NodeKind::Arguments)
+                    {
+                        parts.next();
+                        self.member_call(&receiver, member)
+                    } else {
+                        self.field(&receiver, member)
+                    }
+                }
+                _ => None,
+            };
+        }
+        // A postfix operator such as propagation is not a member or call.
+        if tokens(node).any(|token| matches!(token.text(), "?" | "??")) {
+            None
+        } else {
+            ty
+        }
+    }
+
+    fn call(
+        &mut self,
+        chain: Node<'_>,
+        callee: Node<'_>,
+        arguments: Node<'_>,
+        callee_type: Option<ValueType>,
+    ) -> Option<ValueType> {
+        if self.failed.contains(&arguments.id()) {
+            return None;
+        }
+        if callee.kind() != NodeKind::Name {
+            return callee_type
+                .as_deref()
+                .and_then(callable_result)
+                .map(ValueType::from);
+        }
+        let name = callee.text();
+        if let Some(binding) = self.local(name) {
+            let ty = callee_type?;
+            let Some(result) = callable_result(&ty) else {
+                if let Some(origin) = binding.origin {
+                    let mut diagnostic = Diagnostic::error(
+                        "M2021",
+                        format!("Cannot call {name} because its type is {ty}"),
+                    )
+                    .at(Span::new(self.source, callee.range()))
+                    .with_related("Local binding", Span::new(self.source, origin.range()));
+                    if super::builtin(name) {
+                        diagnostic = diagnostic
+                            .with_cause(format!("The local binding hides the prelude name {name}."))
+                            .with_help(format!(
+                                "Rename the local binding to call the prelude {name}."
+                            ));
+                    }
+                    self.checked.diagnostics.push(diagnostic);
+                }
+                return None;
+            };
+            return Some(result.into());
+        }
+        if self.records.0.contains_key(name) {
+            return Some(name.into());
+        }
+        if self.types.cast_target(name).is_some() {
+            return self.check_conversion(chain);
+        }
+        if self.headers.contains_key(name) {
+            return None;
+        }
+        let mut supplied = nodes(arguments);
+        let input = supplied
+            .next()
+            .and_then(|value| self.expression_type(value));
+        builtin_result(name, input.as_deref(), supplied.next().is_none()).map(ValueType::from)
+    }
+
+    fn field(&mut self, receiver: &str, member: Token<'_>) -> Option<ValueType> {
+        let fields = self.records.0.get(receiver)?;
+        if let Some(ty) = fields.get(member.text()) {
+            return ty.clone();
+        }
+        self.checked.diagnostics.push(
+            Diagnostic::error(
+                "M2009",
+                format!("Type {receiver} has no member {}", member.text()),
+            )
+            .at(Span::new(self.source, member.range())),
+        );
+        None
+    }
+
+    fn member_call(&mut self, receiver: &str, member: Token<'_>) -> Option<ValueType> {
+        if let Some(element) = sequence_element(receiver) {
+            return match member.text() {
+                "copy" => Some(format!("list[{element}]").into()),
+                "append" if receiver.starts_with("list[") => Some("unit".into()),
+                _ => None,
+            };
+        }
+        let ty = self.field(receiver, member)?;
+        callable_result(&ty).map(ValueType::from)
+    }
+
+    pub(super) fn character_literal(&self, node: Node<'_>) -> Option<ValueType> {
+        let token = tokens(node)
+            .next()
+            .filter(|token| token.kind() == TokenKind::String)?;
+        let text = token.text();
+        let (body, raw) = text
+            .strip_prefix('r')
+            .map_or((text, false), |text| (text, true));
+        let quote = body.chars().next()?;
+        let marks = if body.starts_with(&quote.to_string().repeat(3)) {
+            3
+        } else {
+            1
+        };
+        let mut chars = body.get(marks..body.len().checked_sub(marks)?)?.chars();
+        let first = chars.next()?;
+        if first == '\\' && !raw && chars.next()? == 'u' {
+            let end = chars.find(|&character| character == '}');
+            end?;
+        }
+        chars.next().is_none().then(|| "char".into())
+    }
+}
+
+/// The result of a callable type, after its balanced parameter list.
+fn callable_result(ty: &str) -> Option<&str> {
+    let (prefix, signature) = ty.split_once("fn(")?;
+    if !matches!(
+        prefix,
+        "" | "read " | "write " | "owned " | "copy " | "ref "
+    ) && !prefix
+        .strip_prefix("extern \"")
+        .is_some_and(|abi| abi.ends_with("\" "))
+    {
+        return None;
+    }
+    let mut depth = 1;
+    for (index, ch) in signature.char_indices() {
+        if ch == '(' {
+            depth += 1;
+        } else if ch == ')' {
+            depth -= 1;
+            if depth == 0 {
+                return signature[index + 1..]
+                    .trim_start()
+                    .strip_prefix("->")
+                    .map(str::trim_start);
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn sequence_element(ty: &str) -> Option<&str> {
+    let (kind, args) = ty.split_once('[')?;
+    let args = args.strip_suffix(']')?;
+    match kind {
+        "list" | "buffer" | "slice" => Some(args),
+        "array" => {
+            let mut depth = 0;
+            for (index, character) in args.char_indices() {
+                match character {
+                    '[' | '(' => depth += 1,
+                    ']' | ')' => depth -= 1,
+                    ',' if depth == 0 => return Some(args[..index].trim_end()),
+                    _ => {}
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn index_result(receiver: &str, brackets: Node<'_>) -> Option<ValueType> {
+    let mut indices = nodes(brackets);
+    let index = indices.next()?;
+    if indices.next().is_some() {
+        return None;
+    }
+    let element = if receiver == "bytes" {
+        "u8"
+    } else {
+        sequence_element(receiver)?
+    };
+    if index.kind() == NodeKind::Range {
+        Some(format!("slice[{element}]").into())
+    } else {
+        Some(element.into())
+    }
+}
+
+fn builtin_result<'a>(name: &str, input: Option<&'a str>, one_argument: bool) -> Option<&'a str> {
+    match name {
+        "len" | "byte_len" | "numel" | "sizeof" | "alignof" => Some("i64"),
+        "print" | "assert" | "debug_assert" | "panic" | "drop" => Some("unit"),
+        "is_close" => Some("bool"),
+        "chars" => Some("list[char]"),
+        "graphemes" => Some("list[str]"),
+        "bytes_of" => Some("slice[u8]"),
+        "min" | "max" => input.map(|ty| sequence_element(ty).unwrap_or(ty)),
+        "sum" if one_argument => match sequence_element(input?)? {
+            "i8" | "i16" | "i32" | "i64" => Some("i64"),
+            "u8" | "u16" | "u32" | "u64" => Some("u64"),
+            "f8e4m3fn" | "f8e5m2" | "f16" | "bf16" | "f32" => Some("f32"),
+            ty @ ("i128" | "u128" | "f64") => Some(ty),
+            _ => None,
+        },
+        _ => None,
+    }
+}

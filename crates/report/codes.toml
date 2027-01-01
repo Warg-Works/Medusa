@@ -108,9 +108,17 @@ example = "Cannot infer the element type of values"
 meaning = "Two constraints require incompatible types."
 example = "Element of items has type bool, expected i64"
 
+[M2009]
+meaning = "A value does not have the named member."
+example = "Type Walk has no member speed"
+
 [M2013]
 meaning = "An explicit type conversion is invalid."
 example = "Cannot convert UserID directly to DeviceID"
+
+[M2021]
+meaning = "The visible value is not callable."
+example = "Cannot call sum because its type is f64"
 
 [M6001]
 meaning = "The native library and compiler disagree on a required version."

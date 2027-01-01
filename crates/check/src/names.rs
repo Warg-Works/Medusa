@@ -9,6 +9,8 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::Arc;
 use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
+mod members;
+
 /// The declarations for one visible file name, indexed by overload signature.
 struct Header<'a> {
     first: Token<'a>,
@@ -84,12 +86,14 @@ pub(super) fn check(
         &mut checked.diagnostics,
         syntax_errors,
     );
+    let records = members::Records::collect(&declarations, &headers, &types);
     for declaration in declarations {
         if declaration.kind() != NodeKind::Import {
             let mut body = Body {
                 source,
                 headers: &headers,
                 types: &types,
+                records: &records,
                 checked,
                 syntax_errors,
                 scopes: Vec::new(),
@@ -266,6 +270,7 @@ struct Body<'a, 'b> {
     source: &'b Arc<Source>,
     headers: &'b Headers<'a>,
     types: &'b TypeNames<'a>,
+    records: &'b members::Records<'a>,
     checked: &'b mut Checked,
     syntax_errors: &'b [u32],
     scopes: Vec<Scope<'a>>,
@@ -463,17 +468,13 @@ impl<'a> Body<'a, '_> {
         if iterable.kind() == NodeKind::Range {
             return Some("i64".into());
         }
-        let ty = self.expressions.get(&iterable.id())?;
+        let ty = self.expression_type(iterable)?;
         match ty.as_ref() {
             "str" => Some("char".into()),
             "bytes" => Some("u8".into()),
-            ty => {
-                let (container, args) = ty.split_once('[')?;
-                if !matches!(container, "list" | "slice" | "buffer" | "set") {
-                    return None;
-                }
-                Some(args.strip_suffix(']')?.into())
-            }
+            ty => members::sequence_element(ty)
+                .or_else(|| ty.strip_prefix("set[")?.strip_suffix(']'))
+                .map(ValueType::from),
         }
     }
 
@@ -610,6 +611,12 @@ impl<'a> Body<'a, '_> {
                 let ty = children
                     .next()
                     .and_then(|annotation| self.types.annotation(annotation));
+                if ty.as_deref() == Some("char")
+                    && let Some(value) = children.next()
+                    && let Some(ty) = self.character_literal(value)
+                {
+                    self.remember(value, ty);
+                }
                 if kind == BindingKind::Constant && !tokens(node).any(|token| token.text() == "=") {
                     self.checked.diagnostics.push(
                         Diagnostic::error(
@@ -627,7 +634,7 @@ impl<'a> Body<'a, '_> {
         let ty = match node.kind() {
             NodeKind::Chain => {
                 self.collect_list_evidence(node);
-                self.check_conversion(node)
+                self.check_postfix(node)
             }
             NodeKind::Paren | NodeKind::Prefix => nodes(node).next().and_then(|value| {
                 if let Some(&pending) = self.pending.get(&value.id()) {
@@ -636,6 +643,8 @@ impl<'a> Body<'a, '_> {
                 self.expression_type(value)
             }),
             NodeKind::Literal => literal_type(node),
+            NodeKind::List => self.list_literal(node),
+            NodeKind::Interpolated => Some("str".into()),
             _ => None,
         };
         if let Some(ty) = ty {
