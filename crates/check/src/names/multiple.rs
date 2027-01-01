@@ -2,7 +2,7 @@
 
 use super::{
     Body, calls::top_level, context::Expected, flow::BlockId, indexing::index_context,
-    members::sequence_element, nodes, words,
+    members::sequence_element, nodes, rules::Rule, words,
 };
 use crate::{inference::Pending, scalar::Known, types::ValueType};
 use report::{Diagnostic, Span};
@@ -14,6 +14,7 @@ pub(super) enum Part<'a> {
     Direct(Node<'a>),
     Item(Node<'a>),
     Projected(Option<ValueType>),
+    Later(&'static str),
 }
 
 /// Binding data from the already evaluated right-hand side.
@@ -46,16 +47,23 @@ impl<'a> Part<'a> {
                     later: body.later_module(node),
                 }
             }
-            Self::Projected(ty) => Value {
-                ty,
-                pending: None,
-                known: None,
-                converted: false,
-                failed: false,
-                empty_list: false,
-                site: None,
-                later: None,
-            },
+            part => {
+                let (ty, later) = match part {
+                    Self::Projected(ty) => (ty, None),
+                    Self::Later(module) => (None, Some(module)),
+                    _ => unreachable!("direct or item was handled above"),
+                };
+                Value {
+                    ty,
+                    pending: None,
+                    known: None,
+                    converted: false,
+                    failed: false,
+                    empty_list: false,
+                    site: None,
+                    later,
+                }
+            }
         }
     }
 }
@@ -271,8 +279,25 @@ fn unpack<'a>(
                 .take(count)
                 .collect();
         }
-        Part::Direct(node) | Part::Item(node) => (body.expression_type(node), node.range()),
+        Part::Direct(node) | Part::Item(node) => {
+            let ty = body.expression_type(node);
+            let later = body.later_module(node).or_else(|| {
+                match body.type_rule(ty.as_deref()?, true, |base| {
+                    super::collections::tuple_items(base).is_some()
+                        || destructurable_sequence(base).is_some()
+                }) {
+                    Rule::Later(module) => Some(module),
+                    _ => None,
+                }
+            });
+            if let Some(module) = later {
+                body.leave_to(node, module);
+                return (0..count).map(|_| Part::Later(module)).collect();
+            }
+            (ty, node.range())
+        }
         Part::Projected(ty) => (ty, place),
+        Part::Later(module) => return (0..count).map(|_| Part::Later(module)).collect(),
     };
     body.destructure_types(ty.as_deref(), count, place)
         .into_iter()
@@ -333,13 +358,17 @@ impl Body<'_, '_> {
                 types.resize(count, None);
             }
             types
-        } else if !ty.starts_with("buffer[")
-            && let Some(element) = sequence_element(ty)
-        {
+        } else if let Some(element) = destructurable_sequence(ty) {
             vec![Some(element.into()); count]
         } else {
             self.unpack_error(place, &format!("Cannot take apart a value of type {ty}"));
             vec![None; count]
         }
     }
+}
+
+fn destructurable_sequence(ty: &str) -> Option<&str> {
+    (!ty.starts_with("buffer["))
+        .then(|| sequence_element(ty))
+        .flatten()
 }

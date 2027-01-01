@@ -7,6 +7,7 @@ use super::{
     collections::{generated_item, tuple_items},
     members::sequence_element,
     nodes,
+    rules::Rule,
 };
 use crate::{has_syntax_error, numbers::integer_type, scalar::Known, types::ValueType};
 use report::{Diagnostic, Span};
@@ -44,13 +45,26 @@ impl IndexError {
     }
 }
 
-impl Body<'_, '_> {
+impl<'a> Body<'a, '_> {
     pub(super) fn check_index(
         &mut self,
+        chain: Node<'a>,
         receiver: &str,
         place: Range<u32>,
         brackets: Node<'_>,
     ) -> Option<ValueType> {
+        if let Rule::Later(module) = self.operator_rule("[]", receiver, Some(""), |base, _| {
+            indexed_sequence_element(base).is_some()
+                || tuple_items(base).is_some()
+                || dictionary(base).is_some()
+        }) {
+            self.leave_to(chain, module);
+            return None;
+        }
+        if self.type_view(receiver).wrapper.is_some() {
+            self.index_error(place, format!("Cannot index a value of type {receiver}"));
+            return None;
+        }
         match self.index_result(receiver, brackets) {
             Ok(ty) => ty,
             Err(error) => {
@@ -172,7 +186,7 @@ impl Body<'_, '_> {
         }
     }
 
-    pub(super) fn iterable_element(&mut self, iterable: Node<'_>) -> Result<Option<ValueType>, ()> {
+    pub(super) fn iterable_element(&mut self, iterable: Node<'a>) -> Result<Option<ValueType>, ()> {
         if self.failed.contains(&iterable.id()) {
             return Err(());
         }
@@ -182,22 +196,32 @@ impl Body<'_, '_> {
         let Some(ty) = self.expression_type(iterable) else {
             return Ok(None);
         };
-        let element = match ty.as_ref() {
-            "str" => Some("char"),
-            "bytes" => Some("u8"),
-            ty => sequence_element(ty)
-                .or_else(|| generated_item(ty))
-                .or_else(|| ty.strip_prefix("set[")?.strip_suffix(']'))
-                .or_else(|| dictionary(ty).map(|(key, _)| key)),
-        };
-        if element.is_none() && self.not_iterable(&ty) {
-            self.index_error(
-                iterable.range(),
-                format!("Cannot iterate a value of type {ty}"),
-            );
-            return Err(());
+        let rule = self.type_rule(&ty, true, |base| {
+            iterable_item(base).is_some() || self.component_iterates(base)
+        });
+        match rule {
+            Rule::Later(module) => {
+                self.leave_to(iterable, module);
+                Ok(None)
+            }
+            Rule::Local if self.component_iterates(&ty) => {
+                self.leave_to(iterable, "M10");
+                Ok(None)
+            }
+            Rule::Refused if self.not_iterable(&ty) || self.type_view(&ty).wrapper.is_some() => {
+                self.index_error(
+                    iterable.range(),
+                    format!("Cannot iterate a value of type {ty}"),
+                );
+                Err(())
+            }
+            _ => Ok(iterable_item(&ty).map(ValueType::from)),
         }
-        Ok(element.map(ValueType::from))
+    }
+
+    fn component_iterates(&self, ty: &str) -> bool {
+        self.types.is_component(ty)
+            && (self.records.has_method(ty, "iter") || self.records.has_method(ty, "next"))
     }
 
     fn not_iterable(&self, ty: &str) -> bool {
@@ -205,13 +229,24 @@ impl Body<'_, '_> {
             || matches!(ty, "bool" | "char" | "unit")
             || super::calls::callable_parts(ty).is_some()
             || self.records.has_type(ty)
-            || self.types.is_distinct(ty)
+            || self.types.is_nominal(ty)
     }
 
     fn index_error(&mut self, place: Range<u32>, message: String) {
         self.checked
             .diagnostics
             .push(Diagnostic::error("M2018", message).at(Span::new(self.source, place)));
+    }
+}
+
+fn iterable_item(ty: &str) -> Option<&str> {
+    match ty {
+        "str" => Some("char"),
+        "bytes" => Some("u8"),
+        ty => sequence_element(ty)
+            .or_else(|| generated_item(ty))
+            .or_else(|| ty.strip_prefix("set[")?.strip_suffix(']'))
+            .or_else(|| dictionary(ty).map(|(key, _)| key)),
     }
 }
 

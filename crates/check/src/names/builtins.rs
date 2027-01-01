@@ -21,6 +21,13 @@ pub(super) enum Kind {
 }
 
 impl Kind {
+    pub(super) fn takes_tensor(self) -> bool {
+        matches!(
+            self,
+            Self::Integer | Self::Numeric | Self::Sized | Self::Collection
+        )
+    }
+
     pub(super) fn accepts(self, ty: &str) -> bool {
         match self {
             Self::Any => true,

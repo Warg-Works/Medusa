@@ -9,7 +9,7 @@ use crate::{
     conversion::{Mode, literal_cast, needs_mode, value_cast},
     numbers::{float_max, integer_type},
     scalar::{Integer, Known},
-    types::ValueType,
+    types::{TypeNames, ValueType},
 };
 use report::{Diagnostic, Span};
 use syntax::{Node, NodeKind};
@@ -97,6 +97,10 @@ impl<'a> Body<'a, '_> {
         } else {
             Mode::Plain
         };
+        if let Some(module) = self.later_module(argument) {
+            self.leave_to(site.arguments, module);
+            return None;
+        }
         let mut from = self.expression_type(argument)?;
         let base = self
             .types
@@ -109,28 +113,17 @@ impl<'a> Body<'a, '_> {
             from = "char".into();
             self.remember(argument, from.clone());
         }
-        let nominal = self.types.is_distinct(&to);
         let distinct_source = self.types.is_distinct(&from);
-        let rule = if (nominal && (from == to || from == base))
-            || (distinct_source && self.types.distinct_base(&from) == Some(&to))
-            || (from.as_ref() == "char" && base.as_ref() == "char")
-        {
-            Some(Rule::Identity)
-        } else if distinct_source {
-            None
-        } else if ((to_integer || to_float) && numeric(&from))
-            || (to_integer && from.as_ref() == "char")
-        {
-            Some(Rule::Number)
-        } else if base.as_ref() == "char" && integer_type(&from).is_some() {
-            Some(Rule::CodePoint)
-        } else if base.as_ref() == "char" && from.as_ref() == "str" {
-            Some(Rule::TextScalar)
-        } else {
-            None
-        };
+        let eligibility = self.type_rule(&from, true, |source| {
+            conversion_rule(self.types, source, &to, &base).is_some()
+        });
+        if let super::rules::Rule::Later(module) = eligibility {
+            self.leave_to(site.arguments, module);
+            return None;
+        }
+        let rule = conversion_rule(self.types, &from, &to, &base);
         let Some(rule) = rule else {
-            if distinct_source && nominal {
+            if distinct_source && self.types.is_distinct(&to) {
                 self.checked.diagnostics.push(
                     Diagnostic::error("M2013", format!("Cannot convert {from} directly to {to}"))
                         .at(Span::new(self.source, site.callee.range()))
@@ -143,6 +136,10 @@ impl<'a> Body<'a, '_> {
                 format!("Cannot convert {from} directly to {to}"),
             );
         };
+        if self.types.refinement_base(&to).is_some() {
+            self.leave_to(site.arguments, "M6");
+            return None;
+        }
         if site.exact {
             return Some(format!("result[{to}, ConversionError]").into());
         }
@@ -204,6 +201,26 @@ impl<'a> Body<'a, '_> {
         self.checked
             .diagnostics
             .push(Diagnostic::error("M2013", message).at(Span::new(self.source, callee.range())));
+        None
+    }
+}
+
+fn conversion_rule(types: &TypeNames<'_>, from: &str, to: &str, base: &str) -> Option<Rule> {
+    let integer = integer_type(base).is_some();
+    if (types.is_distinct(to) && (from == to || from == base))
+        || types.distinct_base(from) == Some(to)
+        || (from == "char" && base == "char")
+    {
+        Some(Rule::Identity)
+    } else if types.is_distinct(from) {
+        None
+    } else if (numeric(base) && numeric(from)) || (integer && from == "char") {
+        Some(Rule::Number)
+    } else if base == "char" && integer_type(from).is_some() {
+        Some(Rule::CodePoint)
+    } else if base == "char" && from == "str" {
+        Some(Rule::TextScalar)
+    } else {
         None
     }
 }

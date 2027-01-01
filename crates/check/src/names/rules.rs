@@ -102,7 +102,7 @@ impl<'a> Body<'a, '_> {
                 break match name {
                     "ptr" => Some("M7"),
                     "shared" | "weak" | "cell" => Some("M11"),
-                    "atomic" | "mutex" => Some("M14"),
+                    "atomic" | "mutex" | "rwlock" => Some("M14"),
                     _ if ty.starts_with("dyn ") => Some("M10"),
                     _ => self
                         .local(name)

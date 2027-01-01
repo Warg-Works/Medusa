@@ -265,7 +265,7 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     pub(super) fn check_arguments(&mut self, call: BoundCall<'a, 'b>) {
-        self.check_matched(call.matches);
+        self.check_matched(call.matches, None);
     }
 
     pub(super) fn check_late_arguments(&mut self, call: BoundCall<'a, 'b>) {
@@ -290,7 +290,7 @@ impl<'a, 'b> Body<'a, 'b> {
         let errors = self.checked.diagnostics.len();
         let parameters: Vec<_> = parameters.iter().copied().map(Formal::Builtin).collect();
         let matches = self.bind_arguments(name.text(), name.range(), arguments, &parameters);
-        self.check_matched(matches);
+        self.check_matched(matches, Some(arguments));
         let valid = self.checked.diagnostics.len() == errors;
         if !valid {
             self.failed.insert(arguments.id());
@@ -298,7 +298,7 @@ impl<'a, 'b> Body<'a, 'b> {
         valid
     }
 
-    fn check_matched(&mut self, matches: Vec<Matched<'a, 'b>>) {
+    fn check_matched(&mut self, matches: Vec<Matched<'a, 'b>>, arguments: Option<Node<'a>>) {
         for matched in matches {
             let pending = if let Some(ty) = matched.input.ty() {
                 self.contract_input(matched.value, ty, matched.input.origin().map(Token::range))
@@ -307,23 +307,47 @@ impl<'a, 'b> Body<'a, 'b> {
             };
             if let Some(pending) = pending {
                 self.defer([pending], move |body| {
-                    body.check_input(matched);
+                    body.check_input(matched, arguments);
                     None
                 });
             } else {
-                self.check_input(matched);
+                self.check_input(matched, arguments);
             }
         }
     }
 
-    fn check_input(&mut self, Matched { value, input, .. }: Matched<'a, 'b>) {
+    fn check_input(
+        &mut self,
+        Matched { value, input, .. }: Matched<'a, 'b>,
+        arguments: Option<Node<'a>>,
+    ) {
         if self.failed.contains(&value.id()) {
             return;
         }
         let actual = match &input {
-            Input::Named(Formal::Builtin(parameter)) => self
-                .expression_type(value)
-                .filter(|ty| !parameter.kind.accepts(ty)),
+            Input::Named(Formal::Builtin(parameter)) => {
+                if let Some(module) = self.later_module(value) {
+                    if let Some(arguments) = arguments {
+                        self.leave_to(arguments, module);
+                    }
+                    return;
+                }
+                let Some(ty) = self.expression_type(value) else {
+                    return;
+                };
+                match self.type_rule(&ty, parameter.kind.takes_tensor(), |base| {
+                    parameter.kind.accepts(base)
+                }) {
+                    super::rules::Rule::Local => None,
+                    super::rules::Rule::Refused => Some(ty),
+                    super::rules::Rule::Later(module) => {
+                        if let Some(arguments) = arguments {
+                            self.leave_to(arguments, module);
+                        }
+                        None
+                    }
+                }
+            }
             _ => {
                 let Some(expected) = input.ty() else { return };
                 self.type_for_contract(value, expected)

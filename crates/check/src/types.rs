@@ -15,6 +15,7 @@ pub(super) struct TypeNames<'a> {
     distinct: HashMap<&'a str, Option<ValueType>>,
     refinements: HashSet<&'a str>,
     nominals: HashSet<&'a str>,
+    component_traits: HashMap<&'a str, Vec<ValueType>>,
     file_names: HashSet<&'a str>,
 }
 
@@ -45,6 +46,7 @@ impl<'a> TypeNames<'a> {
             distinct: HashMap::new(),
             refinements: HashSet::new(),
             nominals: HashSet::new(),
+            component_traits: HashMap::new(),
             file_names: declarations
                 .iter()
                 .flat_map(|&node| {
@@ -122,6 +124,23 @@ impl<'a> TypeNames<'a> {
         for (name, base) in bases {
             let base = types.annotation(base);
             types.distinct.insert(name, base);
+        }
+        for &component in declarations
+            .iter()
+            .filter(|node| node.kind() == NodeKind::Component)
+        {
+            if let Some(name) = declaration_name(component) {
+                let traits = nodes(component)
+                    .filter(|node| {
+                        !matches!(
+                            node.kind(),
+                            NodeKind::Attribute | NodeKind::Generics | NodeKind::Suite
+                        )
+                    })
+                    .filter_map(|node| types.annotation(node))
+                    .collect();
+                types.component_traits.entry(name.text()).or_insert(traits);
+            }
         }
         types
     }
@@ -305,6 +324,16 @@ impl<'a> TypeNames<'a> {
 
     pub(super) fn is_nominal(&self, name: &str) -> bool {
         self.nominals.contains(name)
+    }
+
+    pub(super) fn is_component(&self, name: &str) -> bool {
+        self.component_traits.contains_key(name)
+    }
+
+    pub(super) fn implements(&self, component: &str, name: &str) -> bool {
+        self.component_traits
+            .get(component)
+            .is_some_and(|traits| traits.iter().any(|ty| ty.as_ref() == name))
     }
 }
 

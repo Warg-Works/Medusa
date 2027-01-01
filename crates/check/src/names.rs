@@ -1831,6 +1831,7 @@ pub(super) fn builtin(name: &str) -> bool {
             | "cell"
             | "atomic"
             | "mutex"
+            | "rwlock"
             | "array"
             | "tuple"
             | "list"
