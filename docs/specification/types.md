@@ -99,7 +99,7 @@ Check generic bodies against declared bounds and `where` constraints. Reject unb
 
 #### 2.10 Inference
 
-Solve constraints within a lexical body. Later uses may determine an unresolved type. For example, `numbers = []` followed by `numbers.append(1)` infers `list[int]`. Reject unresolved or conflicting constraints with source locations. Respect explicit contracts. Resolve types, access, effects and placement in that order. Iterate recursive access summaries to a fixed point. Cost estimates cannot resolve source ambiguity.
+Solve constraints within a lexical body. Later uses may determine an unresolved type. For example, `numbers = []` followed by `numbers.append(1)` infers `list[int]`, also where the empty list is a part of a tuple, a dictionary or another value. A number has a default and is never unresolved (1.2.3). Reject unresolved or conflicting constraints with source locations. Respect explicit contracts. Resolve types, access, effects and placement in that order. Iterate recursive access summaries to a fixed point. Cost estimates cannot resolve source ambiguity.
 
 #### 2.11 Initialization
 

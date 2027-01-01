@@ -5,12 +5,16 @@ use super::{
     arithmetic::{arithmetic_input, common_type, numeric},
     indexing::dictionary,
     members::sequence_element,
-    rules::{Rule, option_inner},
+    rules::Rule,
 };
 use crate::states::TypeState;
-use crate::{inference::Pending, numbers::integer_type, scalar::Known};
+use crate::{
+    inference::Pending,
+    scalar::Known,
+    types::{TypeNames, ValueType, integer_layout as integer_type},
+};
 use report::{Diagnostic, Span};
-use syntax::{Element, Node, NodeKind, Token};
+use syntax::{Element, Node, Token};
 
 /// The token range also covers the second word in `not in` and `is not`.
 #[derive(Clone, Copy)]
@@ -96,16 +100,20 @@ impl<'a> Comparison<'a> {
             return;
         }
         let pending = body.defer(std::mem::take(&mut self.waiting), move |body| {
-            if matches!(body.type_state(expression), TypeState::Later(_)) {
-                return None;
-            }
-            Some("bool".into())
+            body.run_value_check(expression, |_| Some(ValueType::BOOL))
         });
         body.remember_pending(expression, pending);
     }
 }
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn ordering_rule(&self, op: &str, a: &ValueType, b: &ValueType) -> Rule {
+        self.operator_rule(op, a, Some(b), |a, b| {
+            let b = b.expect("ordering has two operands");
+            (numeric(a) && numeric(b)) || (a == b && matches!(*a, ValueType::STR | ValueType::CHAR))
+        })
+    }
+
     fn check_comparison_pair(
         &mut self,
         expression: Node<'a>,
@@ -113,7 +121,34 @@ impl<'a> Body<'a, '_> {
         left: Node<'a>,
         right: Node<'a>,
     ) -> (bool, Option<Pending>) {
+        if self.has_failure(left) || self.has_failure(right) {
+            return (false, None);
+        }
         let membership = matches!(operator.first.text(), "in" | "not");
+        if matches!(operator.first.text(), "==" | "!=") {
+            match (self.type_state(left), self.type_state(right)) {
+                (TypeState::Known(ty), TypeState::Open(_)) => {
+                    self.apply_list_context(right, &ty, Some(left.range()));
+                }
+                (TypeState::Open(_), TypeState::Known(ty)) => {
+                    self.apply_list_context(left, &ty, Some(right.range()));
+                }
+                _ => {}
+            }
+        }
+        if !membership && self.reject_list_comparison(expression, operator.first, left, right) {
+            return (false, None);
+        }
+        if membership
+            && [left, right]
+                .into_iter()
+                .any(|value| self.open_list_shape(value).is_some())
+        {
+            self.check_membership(expression, operator, left, right);
+            if self.has_failure(expression) {
+                return (false, None);
+            }
+        }
         let inputs = self.open_inputs([left, right]);
         if inputs.is_empty() {
             if membership {
@@ -128,15 +163,71 @@ impl<'a> Body<'a, '_> {
         self.literals.hold(left);
         self.literals.hold(right);
         let pending = self.defer(inputs, move |body| {
-            if membership {
-                body.check_membership(expression, operator, left, right)?;
-                Some("bool".into())
-            } else {
-                body.comparison_pair(expression, operator.first, left, right);
-                (!matches!(body.type_state(expression), TypeState::Later(_))).then(|| "bool".into())
-            }
+            body.run_value_check(expression, |body| {
+                if membership {
+                    body.check_membership(expression, operator, left, right)?;
+                } else {
+                    body.comparison_pair(expression, operator.first, left, right);
+                }
+                Some(ValueType::BOOL)
+            })
         });
         (false, Some(pending))
+    }
+
+    fn reject_list_comparison(
+        &mut self,
+        expression: Node<'a>,
+        operator: Token<'a>,
+        left: Node<'a>,
+        right: Node<'a>,
+    ) -> bool {
+        let values = [left, right];
+        if values
+            .iter()
+            .all(|&value| self.open_list_shape(value).is_none())
+        {
+            return false;
+        }
+        let [Some(a), Some(b)] = values.map(|value| self.known_or_list_shape(value)) else {
+            return false;
+        };
+        let op = operator.text();
+        let incompatible = match op {
+            "<" | ">" | "<=" | ">=" => self.ordering_rule(op, &a, &b) == Rule::Refused,
+            "==" | "!=" => {
+                self.operator_rule(op, &a, Some(&b), |a, b| {
+                    let b = b.expect("comparison operand");
+                    (numeric(a) && numeric(b)) || self.types.same(*a, *b)
+                }) == Rule::Refused
+                    && [a, b]
+                        .iter()
+                        .any(|ty| numeric(ty) || matches!(*ty, ValueType::BOOL | ValueType::CHAR))
+            }
+            _ => false,
+        };
+        if !incompatible {
+            return false;
+        }
+        let expected =
+            if self.type_view(&a).wrapper.is_some() || self.type_view(&b).wrapper.is_some() {
+                "compatible comparable operands"
+            } else if a == ValueType::BOOL || b == ValueType::BOOL {
+                "compatible operands (bool supports only == and !=)"
+            } else if numeric(&a) || numeric(&b) {
+                "compatible numeric operands"
+            } else if a == ValueType::CHAR || b == ValueType::CHAR {
+                "two char operands"
+            } else if !matches!(op, "==" | "!=") {
+                "compatible ordered operands"
+            } else {
+                // Element types might still make equality possible.
+                return false;
+            };
+        self.report_list_operands(values);
+        self.value_operator_type_error(operator, expected, (left, a), (right, b));
+        self.mark_failed(expression);
+        true
     }
 
     fn check_membership(
@@ -154,55 +245,64 @@ impl<'a> Body<'a, '_> {
             self.hold_peer_literals([left, right], module);
             return None;
         }
-        if right.kind() == NodeKind::Range {
-            self.leave_to(expression, "M11");
-            return None;
-        }
-        let TypeState::Known(container) = self.type_state(right) else {
-            return None;
-        };
+        let container = self.known_or_list_shape(right)?;
         let actual = match self.type_rule(&container, true, |base| {
-            base == "str" || membership_item(base).is_some()
+            *base == ValueType::STR || membership_item(self.types, base).is_some()
         }) {
             Rule::Later(module) => {
                 self.leave_to(expression, module);
                 return None;
             }
-            Rule::Local if container.as_ref() == "str" => {
+            Rule::Local if container == ValueType::STR => {
                 self.leave_to(expression, "M8");
                 return None;
             }
             Rule::Local => {
-                let item = membership_item(&container).expect("known membership type");
-                let actual = self.type_with_peer(left, item, true)?;
-                if actual.as_ref() == item
-                    || (integer_type(&actual).is_some() && integer_type(item).is_some())
+                let item = membership_item(self.types, &container).expect("known membership type");
+                let actual = if let Some((_, shape)) = self.open_list_shape(left) {
+                    shape
+                } else {
+                    self.type_with_peer(left, &item, true)?
+                };
+                if self.types.same(actual, item)
+                    || ((self.types.has_open_part(actual) || self.types.has_open_part(item))
+                        && self.types.parts_can_match(actual, item))
+                    || (integer_type(&actual).is_some() && integer_type(&item).is_some())
                     || (numeric(&actual)
-                        && numeric(item)
-                        && common_type(arithmetic_input(&actual), arithmetic_input(item)).is_some())
+                        && numeric(&item)
+                        && common_type(&arithmetic_input(&actual), &arithmetic_input(&item))
+                            .is_some())
                 {
                     return Some(());
                 }
                 actual
             }
-            Rule::Refused => {
-                let TypeState::Known(ty) = self.type_state(left) else {
-                    return None;
-                };
-                ty
-            }
+            Rule::Refused => self.known_or_list_shape(left)?,
         };
+        self.report_list_operands([left, right]);
         let name = if operator.first.text() == "not" {
             "not in"
         } else {
             "in"
         };
-        self.checked.diagnostics.push(
-            Diagnostic::error(
-                "M2014",
-                format!("{name} requires an element and a compatible container, found {actual} and {container}"),
-            )
-            .at(Span::new(self.source, operator.first.range().start..operator.end)),
+        let place = operator.first.range().start..operator.end;
+        self.value_error(
+            expression,
+            [
+                self.message_type(left, actual),
+                self.message_type(right, container),
+            ],
+            move |body, [actual, container]| {
+                Diagnostic::error(
+                    "M2014",
+                    format!(
+                        "{name} requires an element and a compatible container, found {} and {}",
+                        body.types.display(&actual),
+                        body.types.display(&container)
+                    ),
+                )
+                .at(Span::new(body.source, place))
+            },
         );
         None
     }
@@ -231,10 +331,10 @@ impl<'a> Body<'a, '_> {
         });
         // `None` can be an operand of an absence test before it has a value type.
         if identity
-            && [a.as_deref(), b.as_deref()]
+            && [a.as_ref(), b.as_ref()]
                 .into_iter()
                 .flatten()
-                .any(|ty| option_inner(ty).is_some())
+                .any(|ty| self.types.is_option(ty))
         {
             self.leave_to(expression, "M6");
             return false;
@@ -242,16 +342,20 @@ impl<'a> Body<'a, '_> {
         let (Some(a), Some(b)) = (a, b) else {
             return false;
         };
-        match self.operator_rule(op, &a, Some(&b), |a, b| {
-            let b = b.expect("comparison operand");
-            if identity || (numeric(a) && numeric(b)) {
-                true
-            } else if (self.types.is_nominal(a) || self.types.is_nominal(b)) && !equality {
-                false
-            } else {
-                a == b && (a != "bool" || equality)
-            }
-        }) {
+        if equality && self.different_applications(&a, &b) {
+            self.leave_to(expression, "M7");
+            return false;
+        }
+        let ordering = !equality && !identity;
+        let rule = if ordering {
+            self.ordering_rule(op, &a, &b)
+        } else {
+            self.operator_rule(op, &a, Some(&b), |a, b| {
+                let b = b.expect("comparison operand");
+                identity || (numeric(a) && numeric(b)) || self.types.same(*a, *b)
+            })
+        };
+        match rule {
             Rule::Later(module) => {
                 self.leave_to(expression, module);
                 self.hold_peer_literals([left, right], module);
@@ -260,16 +364,24 @@ impl<'a> Body<'a, '_> {
             Rule::Refused
                 if !identity
                     && (self.type_view(&a).wrapper.is_some()
-                        || self.type_view(&b).wrapper.is_some()
-                        || (!equality
-                            && (self.types.is_nominal(&a) || self.types.is_nominal(&b)))) =>
+                        || self.type_view(&b).wrapper.is_some()) =>
             {
                 self.operator_type_error(operator, "compatible comparable operands", &a, &b);
+                self.mark_failed(expression);
                 return false;
             }
             _ => {}
         }
         if identity {
+            return false;
+        }
+        if equality
+            && !self.types.same(a, b)
+            && self.types.list_element(&a).is_some()
+            && self.types.list_element(&b).is_some()
+        {
+            self.operator_type_error(operator, "lists of the same type", &a, &b);
+            self.mark_failed(expression);
             return false;
         }
         let Some(peer) = self.peer_type([left, right]) else {
@@ -285,11 +397,11 @@ impl<'a> Body<'a, '_> {
             return true;
         }
         if numeric(&a) && numeric(&b) {
-            if common_type(arithmetic_input(&a), arithmetic_input(&b)).is_some() {
+            if common_type(&arithmetic_input(&a), &arithmetic_input(&b)).is_some() {
                 return true;
             }
             self.promotion_error("Comparing", operator, Some(left), right, &a, &b);
-        } else if a.as_ref() == "bool" || b.as_ref() == "bool" {
+        } else if a == ValueType::BOOL || b == ValueType::BOOL {
             if a == b && matches!(op, "==" | "!=") {
                 return true;
             }
@@ -301,19 +413,27 @@ impl<'a> Body<'a, '_> {
             );
         } else if numeric(&a) != numeric(&b) {
             self.operator_type_error(operator, "compatible numeric operands", &a, &b);
-        } else if a.as_ref() == "char" || b.as_ref() == "char" {
+        } else if a == ValueType::CHAR || b == ValueType::CHAR {
             if a == b {
                 return true;
             }
             self.operator_type_error(operator, "two char operands", &a, &b);
+        } else if ordering {
+            if self.ordering_rule(op, &a, &b) == Rule::Local {
+                return true;
+            }
+            self.operator_type_error(operator, "compatible ordered operands", &a, &b);
+        } else {
+            return false;
         }
+        self.mark_failed(expression);
         false
     }
 }
 
-fn membership_item(ty: &str) -> Option<&str> {
-    sequence_element(ty)
-        .or_else(|| dictionary(ty).map(|(key, _)| key))
-        .or_else(|| ty.strip_prefix("set[")?.strip_suffix(']'))
-        .or((ty == "bytes").then_some("u8"))
+fn membership_item(types: &TypeNames<'_>, ty: &ValueType) -> Option<ValueType> {
+    sequence_element(types, ty)
+        .or_else(|| dictionary(types, ty).map(|(key, _)| key))
+        .or_else(|| types.applied_part(ty, "set", 0))
+        .or_else(|| (*ty == ValueType::BYTES).then_some(ValueType::U8))
 }

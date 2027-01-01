@@ -1,10 +1,15 @@
 //! Evaluate assignment values before unpacking and writing targets left to right.
 
 use super::{
-    Body, context::Expected, flow::BlockId, indexing::index_context, members::sequence_element,
-    nodes, rules::Rule, words,
+    Body, callable_origins::CallableValue, context::Expected, deferred::MessageType, flow::BlockId,
+    indexing::index_context, members::sequence_element, nodes, rules::Rule, words,
 };
-use crate::{inference::Pending, scalar::Known, states::TypeState, types::ValueType};
+use crate::{
+    inference::Pending,
+    scalar::Known,
+    states::{Stop, TypeState},
+    types::{TypeNames, ValueType},
+};
 use report::{Diagnostic, Span};
 use std::{collections::HashSet, ops::Range};
 use syntax::{Element, Node, NodeKind};
@@ -21,15 +26,17 @@ pub(super) struct Value {
     pub(super) ty: Option<ValueType>,
     pub(super) pending: Option<Pending>,
     pub(super) known: Option<Known>,
+    pub(super) callable: Option<CallableValue>,
     pub(super) converted: bool,
     pub(super) failed: bool,
+    pub(super) never: bool,
     pub(super) empty_list: bool,
     pub(super) site: Option<Range<u32>>,
     pub(super) later: Option<&'static str>,
 }
 
 impl<'a> Part<'a> {
-    pub(super) fn value(self, body: &mut Body<'a, '_>, expected: Option<&str>) -> Value {
+    pub(super) fn value(self, body: &mut Body<'a, '_>, expected: Option<&ValueType>) -> Value {
         let direct = matches!(self, Self::Direct(_));
         match self {
             Self::Direct(node) | Self::Item(node) => {
@@ -38,9 +45,9 @@ impl<'a> Part<'a> {
                 let failed = body.has_failure(node);
                 let converted = conversion.is_some();
                 let ty = if failed {
-                    conversion.cloned()
+                    conversion.copied()
                 } else {
-                    body.type_for_contract(node, expected.unwrap_or(""))
+                    body.type_with_contract(node, expected).ok()
                 };
                 Value {
                     ty,
@@ -49,8 +56,10 @@ impl<'a> Part<'a> {
                         _ => None,
                     },
                     known: body.known_value(node),
+                    callable: body.callable_origins.at(node),
                     converted,
                     failed,
+                    never: body.never(node),
                     empty_list: node.kind() == NodeKind::List && nodes(node).next().is_none(),
                     site: Some(node.range()),
                     later: match body.type_state(node) {
@@ -60,10 +69,11 @@ impl<'a> Part<'a> {
                 }
             }
             Self::Projected(state) => {
+                let never = matches!(state, TypeState::Never);
                 let (ty, pending, failed, later) = match state.resolve(&body.inference) {
                     TypeState::Known(ty) => (Some(ty), None, false, None),
                     TypeState::Open(input) => (None, Some(input), false, None),
-                    TypeState::Failed => (None, None, true, None),
+                    TypeState::Failed(_) => (None, None, true, None),
                     TypeState::Later(module) => (None, None, false, Some(module)),
                     _ => (None, None, false, None),
                 };
@@ -71,8 +81,10 @@ impl<'a> Part<'a> {
                     ty,
                     pending,
                     known: None,
+                    callable: None,
                     converted: false,
                     failed,
+                    never,
                     empty_list: false,
                     site: None,
                     later,
@@ -161,7 +173,7 @@ impl<'a> Multiple<'a> {
                     TypeState::Known(ty) => Some(ty),
                     _ => None,
                 };
-                let value = part.value(body, expected.as_deref());
+                let value = part.value(body, expected.as_ref());
                 self.write(body, target, value);
             }
         }
@@ -171,7 +183,7 @@ impl<'a> Multiple<'a> {
         while let Some(Write { target, part }) = self.writes.as_mut()?.pop() {
             if target.kind() == NodeKind::Name {
                 let expected = place_type(body, target);
-                let value = part.value(body, expected.as_deref());
+                let value = part.value(body, expected.as_ref());
                 self.write(body, target, value);
             } else {
                 self.place = Some(Write { target, part });
@@ -185,7 +197,7 @@ impl<'a> Multiple<'a> {
         if value.site.is_none()
             && let (Some(actual), Some(expected)) = (value.ty.as_ref(), place_type(body, target))
         {
-            value.ty = Some(body.fit_type(target, actual.clone(), &expected, false));
+            value.ty = Some(body.fit_type(target, *actual, &expected, false));
         }
         let name = (target.kind() == NodeKind::Name)
             .then(|| words(target).next())
@@ -214,14 +226,15 @@ impl<'a> Multiple<'a> {
         {
             let mut inputs = body.open_inputs([target]);
             inputs.push(input);
-            body.defer(inputs, move |body| {
-                let actual = body.inference.known(input)?;
+            body.defer_effect(inputs, move |body| {
+                let Some(actual) = body.inference.known(input) else {
+                    return;
+                };
                 let TypeState::Known(expected) = body.type_state(target) else {
-                    return None;
+                    return;
                 };
                 let actual = body.fit_type(target, actual, &expected, false);
                 body.write_place(target, Some(actual));
-                None
             });
         } else if !value.failed {
             body.write_place(target, value.ty);
@@ -249,7 +262,7 @@ impl<'a> Multiple<'a> {
                 .copied()
                 .map(Part::Direct)
                 .chain(std::iter::repeat_with(|| {
-                    Part::Projected(TypeState::Failed)
+                    Part::Projected(TypeState::UNCLASSIFIED_FAILURE)
                 }))
                 .take(self.targets.len())
                 .collect::<Vec<_>>();
@@ -312,6 +325,7 @@ fn unpack<'a>(
         Part::Direct(node) | Part::Item(node) if node.kind() == NodeKind::Tuple => {
             let mut values: Vec<_> = nodes(node).collect();
             if values.len() != count {
+                body.report_list_operands(values.iter().copied());
                 let extra = values
                     .get(count)
                     .or_else(|| targets.get(values.len()))
@@ -323,7 +337,7 @@ fn unpack<'a>(
                 .into_iter()
                 .map(Part::Item)
                 .chain(std::iter::repeat_with(|| {
-                    Part::Projected(TypeState::Failed)
+                    Part::Projected(TypeState::UNCLASSIFIED_FAILURE)
                 }))
                 .take(count)
                 .collect();
@@ -362,7 +376,7 @@ fn place_type(body: &Body<'_, '_>, target: Node<'_>) -> Option<ValueType> {
             let mut ty = place_type(body, parts.next()?)?;
             for part in parts {
                 ty = match part.kind() {
-                    NodeKind::Brackets => index_context(&ty, part)?,
+                    NodeKind::Brackets => index_context(body.types, &ty, part)?,
                     NodeKind::Member => body.place_field_type(&ty, words(part).next()?.text())?,
                     _ => return None,
                 };
@@ -380,11 +394,15 @@ impl<'a> Body<'a, '_> {
             .push(Diagnostic::error("M2034", message).at(Span::new(self.source, place)));
     }
 
-    fn destructure_rule(&self, ty: &str) -> Rule {
-        self.type_rule(ty, true, |base| {
-            super::collections::tuple_items(base).is_some()
-                || destructurable_sequence(base).is_some()
+    fn destructure_rule(&self, ty: &ValueType) -> Rule {
+        self.receiver_rule(ty, |base| {
+            self.types.is_interned_tuple(base)
+                || destructurable_sequence(self.types, base).is_some()
         })
+    }
+
+    fn destructure_tuple(&self, ty: &ValueType) -> Option<Vec<ValueType>> {
+        self.types.tuple_parts(ty)
     }
 
     pub(super) fn project_parts(
@@ -395,50 +413,79 @@ impl<'a> Body<'a, '_> {
     ) -> Vec<TypeState> {
         match state.resolve(&self.inference) {
             TypeState::Known(ty) => {
-                if let Rule::Later(module) = self.destructure_rule(&ty) {
-                    vec![TypeState::Later(module); count]
-                } else if let Some(types) = self.destructure_types(&ty, count, place) {
-                    types.into_iter().map(TypeState::Known).collect()
-                } else {
-                    vec![TypeState::Failed; count]
+                match self.destructure_types(MessageType::at(ty, None), count, place) {
+                    Ok(types) => types.into_iter().map(TypeState::Known).collect(),
+                    Err(stop) => vec![TypeState::checked(Err(stop)); count],
                 }
             }
-            TypeState::Open(input) => self
-                .defer_parts(input, count, move |body| {
-                    let ty = body.inference.known(input)?;
-                    body.destructure_types(&ty, count, place)
+            TypeState::Open(input) => {
+                if let Some(crate::inference::Shape::Tuple(parts)) = self.inference.shape(input) {
+                    if parts.len() == count {
+                        return parts.clone();
+                    }
+                    self.inference.report_type_error(input);
+                    self.unpack_error(place, "The number of tuple items must match its targets");
+                    return vec![TypeState::UNCLASSIFIED_FAILURE; count];
+                }
+                if let Some(ty) = self.inference.partial_type(input)
+                    && self.destructure_rule(&ty) == Rule::Refused
+                {
+                    self.inference.report_type_error(input);
+                    let stop = self
+                        .destructure_types(MessageType::at(ty, Some(input)), count, place)
+                        .expect_err("refused destructuring");
+                    return vec![TypeState::checked(Err(stop)); count];
+                }
+                self.defer_parts(input, count, move |body| {
+                    let ty = body.inference.known(input).ok_or(Stop::Missing)?;
+                    body.destructure_types(MessageType::at(ty, None), count, place)
                 })
                 .into_iter()
                 .map(TypeState::Open)
-                .collect(),
+                .collect()
+            }
             other => vec![other; count],
         }
     }
 
     fn destructure_types(
         &mut self,
-        ty: &str,
+        message_type: MessageType,
         count: usize,
         place: Range<u32>,
-    ) -> Option<Vec<ValueType>> {
-        if let Some(items) = super::collections::tuple_items(ty) {
-            let types: Vec<_> = items.map(ValueType::from).collect();
+    ) -> Result<Vec<ValueType>, Stop> {
+        let ty = &message_type.fallback;
+        if self.types.has_packed_items(*ty) {
+            return Err(Stop::Later("M7"));
+        }
+        if let Rule::Later(module) = self.destructure_rule(ty) {
+            return Err(Stop::Later(module));
+        }
+        if let Some(types) = self.destructure_tuple(ty) {
             if types.len() != count {
                 self.unpack_error(place, "The number of tuple items must match its targets");
-                return None;
+                return Err(Stop::UNCLASSIFIED_FAILURE);
             }
-            Some(types)
-        } else if let Some(element) = destructurable_sequence(ty) {
-            Some(vec![element.into(); count])
+            Ok(types)
+        } else if let Some(element) = destructurable_sequence(self.types, ty) {
+            Ok(vec![element; count])
         } else {
-            self.unpack_error(place, &format!("Cannot take apart a value of type {ty}"));
-            None
+            self.type_message([message_type], move |body, [ty]| {
+                body.unpack_error(
+                    place,
+                    &format!(
+                        "Cannot take apart a value of type {}",
+                        body.types.display(&ty)
+                    ),
+                );
+            });
+            Err(Stop::UNCLASSIFIED_FAILURE)
         }
     }
 }
 
-fn destructurable_sequence(ty: &str) -> Option<&str> {
-    (!ty.starts_with("buffer["))
-        .then(|| sequence_element(ty))
+fn destructurable_sequence(types: &TypeNames<'_>, ty: &ValueType) -> Option<ValueType> {
+    (!types.has_head(ty, "buffer"))
+        .then(|| sequence_element(types, ty))
         .flatten()
 }

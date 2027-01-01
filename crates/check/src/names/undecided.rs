@@ -5,6 +5,34 @@ use crate::{Undecided, states::TypeState};
 use syntax::{Node, NodeKind};
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn has_optional_peers(
+        &self,
+        values: impl Iterator<Item = Node<'a>> + Clone,
+    ) -> bool {
+        !values.clone().any(|value| self.has_failure(value))
+            && values.clone().any(|value| self.bare_none(value))
+            && values.clone().any(|value| {
+                matches!(
+                    self.type_state(value),
+                    TypeState::Known(_) | TypeState::Open(_)
+                )
+            })
+    }
+
+    /// A bare `None` alongside a typed peer may introduce an option at their join.
+    pub(super) fn defer_optional_peers(
+        &mut self,
+        owner: Node<'a>,
+        values: impl Iterator<Item = Node<'a>> + Clone,
+    ) -> bool {
+        if !self.has_optional_peers(values.clone()) {
+            return false;
+        }
+        self.hold_peer_literals(values, "M6");
+        self.leave_to(owner, "M6");
+        true
+    }
+
     /// The state of the first of these values that a later module types, or no
     /// value when none does.
     pub(super) fn first_later(&self, values: impl IntoIterator<Item = Node<'a>>) -> TypeState {
@@ -18,7 +46,7 @@ impl<'a> Body<'a, '_> {
     pub(super) fn leave_to(&mut self, node: Node<'_>, module: &'static str) {
         if !matches!(
             self.states.at(node),
-            TypeState::Failed | TypeState::Never | TypeState::Later(_)
+            TypeState::Failed(_) | TypeState::Never | TypeState::Later(_)
         ) {
             self.states.set(node, TypeState::Later(module));
         }

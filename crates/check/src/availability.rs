@@ -2,7 +2,7 @@
 
 use crate::{
     has_syntax_error,
-    names::{nodes, tokens, words},
+    names::{import_names, nodes, tokens, words},
 };
 use report::{Diagnostic, Source, Span};
 use std::{ops::Range, sync::Arc};
@@ -27,8 +27,8 @@ pub(super) fn check(
     errors: &[u32],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let mut pending = vec![(root, false)];
-    while let Some((node, in_type)) = pending.pop() {
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
         if node.kind() == NodeKind::Error {
             continue;
         }
@@ -43,39 +43,37 @@ pub(super) fn check(
                     && names.next().is_none()
             });
         if node.kind() != NodeKind::Attribute
-            && let Some(later) = later_form(node, in_type)
+            && let Some(later) = later_form(node)
             && !has_syntax_error_at(&later.place, errors)
         {
             diagnostics.push(unsupported(source, later));
         }
-        let mut token = "";
-        for part in node.children() {
-            match part {
-                Element::Token(t) => token = t.text(),
-                Element::Node(child) if child.kind() == NodeKind::Attribute => {
-                    if !has_syntax_error(child, errors)
-                        && let Some(diagnostic) = attribute(source, child, allows_budget)
-                    {
-                        diagnostics.push(diagnostic);
-                    }
+        if node.kind() == NodeKind::Import
+            && words(node).next().is_some_and(|word| word.text() == "from")
+            && nodes(node).any(|part| part.kind() == NodeKind::Path && part.text() == "std")
+        {
+            for name in import_names(node) {
+                if let Some(cause) = library_cause(name.text())
+                    && !has_syntax_error_at(&name.range(), errors)
+                {
+                    diagnostics.push(unsupported(
+                        source,
+                        Later {
+                            place: name.range(),
+                            spelling: name.text(),
+                            cause,
+                        },
+                    ));
                 }
-                Element::Node(child) => {
-                    let ty = in_type
-                        || match node.kind() {
-                            NodeKind::Alias | NodeKind::Type => matches!(token, ":" | "="),
-                            NodeKind::Parameter
-                            | NodeKind::Constant
-                            | NodeKind::Field
-                            | NodeKind::Binding
-                            | NodeKind::Generic => token == ":",
-                            NodeKind::Function => token == "->",
-                            NodeKind::Enum => token == "as",
-                            NodeKind::FunctionType => true,
-                            _ => false,
-                        };
-                    pending.push((child, ty));
-                    token = "";
-                }
+            }
+        }
+        for child in nodes(node) {
+            if child.kind() != NodeKind::Attribute {
+                pending.push(child);
+            } else if !has_syntax_error(child, errors)
+                && let Some(diagnostic) = attribute(source, child, allows_budget)
+            {
+                diagnostics.push(diagnostic);
             }
         }
     }
@@ -94,6 +92,36 @@ fn unsupported(source: &Arc<Source>, later: Later<'_>) -> Diagnostic {
     )
     .at(Span::new(source, later.place))
     .with_cause(later.cause)
+}
+
+pub(super) fn later_type(
+    source: &Arc<Source>,
+    node: Node<'_>,
+    placement: bool,
+) -> Option<Diagnostic> {
+    let cause = if placement {
+        PLACEMENT
+    } else if matches!(node.text(), "f8e5m2" | "f8e4m3fn") {
+        FP8
+    } else {
+        return None;
+    };
+    Some(unsupported(
+        source,
+        Later {
+            place: node.range(),
+            spelling: node.text(),
+            cause,
+        },
+    ))
+}
+
+/// These named tensor options describe placement, not value-name references.
+pub(super) fn tensor_option(node: Node<'_>) -> bool {
+    node.kind() == NodeKind::Argument
+        && words(node)
+            .next()
+            .is_some_and(|name| matches!(name.text(), "device" | "layout"))
 }
 
 fn attribute_path(node: Node<'_>) -> Option<Node<'_>> {
@@ -156,11 +184,20 @@ fn device_budget(attribute: Node<'_>) -> bool {
         })
 }
 
-fn later_form(node: Node<'_>, in_type: bool) -> Option<Later<'_>> {
+fn later_form(node: Node<'_>) -> Option<Later<'_>> {
     use NodeKind::*;
     let (place, spelling, cause) = match node.kind() {
-        Name if in_type && matches!(node.text(), "f8e5m2" | "f8e4m3fn") => {
-            (node.range(), node.text(), FP8)
+        Prefix
+            if tokens(node)
+                .next()
+                .is_some_and(|word| word.text() == "comptime") =>
+        {
+            let word = tokens(node).next()?;
+            (
+                word.range(),
+                word.text(),
+                "Compile-time expressions are planned for milestone F.",
+            )
         }
         Function | FunctionType | Impl => {
             let word = words(node).next()?;
@@ -246,7 +283,11 @@ fn library(path: Node<'_>) -> Option<&'static str> {
     if names.next()?.text() != "std" {
         return None;
     }
-    Some(match names.next()?.text() {
+    library_cause(names.next()?.text())
+}
+
+fn library_cause(name: &str) -> Option<&'static str> {
+    Some(match name {
         "syntax" | "eval" => "Compiler libraries are planned for milestone F.",
         "ffi" | "service" | "grad" | "data" | "random" | "linalg" => {
             "This library is planned for milestone C."

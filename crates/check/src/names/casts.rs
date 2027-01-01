@@ -5,12 +5,12 @@ use super::{
     members::{one_scalar, string_literal},
     nodes, words,
 };
-use crate::states::TypeState;
+use crate::states::{CheckResult, Stop};
 use crate::{
     conversion::{Mode, literal_cast, needs_mode, value_cast},
-    numbers::{float_max, integer_type},
+    numbers::float_max,
     scalar::{Integer, Known},
-    types::{TypeNames, ValueType},
+    types::{TypeNames, ValueType, builtin_name, integer_layout as integer_type},
 };
 use report::{Diagnostic, Span};
 use syntax::{Node, NodeKind};
@@ -53,6 +53,17 @@ fn cast_prefix(node: Node<'_>) -> Option<CastSite<'_>> {
 }
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn open_conversion_refused(&self, site: &CastSite<'a>, to: ValueType) -> bool {
+        let Some(source) = nodes(site.arguments)
+            .next()
+            .and_then(|value| self.open_list_shape(value))
+        else {
+            return false;
+        };
+        let base = self.types.distinct_base(&to).unwrap_or(to);
+        !self.types.parts_can_match(source.1, base) && !self.types.parts_can_match(source.1, to)
+    }
+
     pub(super) fn visible_cast(&self, node: Node<'a>) -> Option<(CastSite<'a>, ValueType)> {
         if node.kind() != NodeKind::Chain {
             return None;
@@ -72,16 +83,29 @@ impl<'a> Body<'a, '_> {
         site: CastSite<'a>,
         to: ValueType,
         reachable: bool,
-    ) -> Option<ValueType> {
+    ) -> CheckResult {
+        let target = if self.types.is_alias(site.callee.text()) {
+            site.callee.text().into()
+        } else {
+            self.types.display(&to)
+        };
         let mut supplied = nodes(site.arguments);
         let argument = match supplied.next() {
             Some(argument) if argument.kind() != NodeKind::Argument => argument,
-            _ => return self.cast_error(site.callee, format!("Conversion to {to} needs a value")),
+            _ => {
+                return self
+                    .cast_error(site.callee, format!("Conversion to {target} needs a value"));
+            }
         };
         self.literals.for_conversion(argument);
-        if self.has_failure(argument) {
-            return None;
-        }
+        let mut from = if let Some((_, shape)) = self.open_list_shape(argument)
+            && self.open_conversion_refused(&site, to)
+        {
+            self.report_list_operands([argument]);
+            shape
+        } else {
+            self.type_state(argument).answer()?
+        };
         let mode = if let Some(option) = supplied.next() {
             let mode = words(option)
                 .next()
@@ -92,59 +116,57 @@ impl<'a> Body<'a, '_> {
             let Some(mode) = mode.filter(|_| {
                 !site.exact && option.kind() == NodeKind::Argument && supplied.next().is_none()
             }) else {
-                return self.cast_error(site.callee, format!("Invalid conversion mode for {to}"));
+                return self
+                    .cast_error(site.callee, format!("Invalid conversion mode for {target}"));
             };
             mode
         } else {
             Mode::Plain
         };
-        if let TypeState::Later(module) = self.type_state(argument) {
-            self.leave_to(site.arguments, module);
-            return None;
-        }
-        let TypeState::Known(mut from) = self.type_state(argument) else {
-            return None;
-        };
-        let base = self
-            .types
-            .distinct_base(&to)
-            .map_or_else(|| to.clone(), ValueType::from);
+        let base = self.types.distinct_base(&to).unwrap_or(to);
         let to_integer = integer_type(&base).is_some();
-        let to_float = float_max(&base).is_some();
+        let base_name = builtin_name(&base);
+        let to_float = float_max(base_name).is_some();
         let text = string_literal(argument);
-        if from.as_ref() == "str" && to_integer && text.and_then(one_scalar).is_some() {
-            from = "char".into();
-            self.remember(argument, from.clone());
+        if from == ValueType::STR && to_integer && text.and_then(one_scalar).is_some() {
+            from = ValueType::CHAR;
+            self.remember(argument, from);
         }
         let distinct_source = self.types.is_distinct(&from);
         let eligibility = self.type_rule(&from, true, |source| {
             conversion_rule(self.types, source, &to, &base).is_some()
         });
         if let super::rules::Rule::Later(module) = eligibility {
-            self.leave_to(site.arguments, module);
-            return None;
+            return Err(Stop::Later(module));
         }
         let rule = conversion_rule(self.types, &from, &to, &base);
         let Some(rule) = rule else {
-            if distinct_source && self.types.is_distinct(&to) {
-                self.checked.diagnostics.push(
-                    Diagnostic::error("M2013", format!("Cannot convert {from} directly to {to}"))
-                        .at(Span::new(self.source, site.callee.range()))
-                        .with_help("Convert through the base type first."),
+            let via_base = distinct_source && self.types.is_distinct(&to);
+            let place = site.callee.range();
+            self.type_message([self.message_type(argument, from)], move |body, [from]| {
+                let mut error = Diagnostic::error(
+                    "M2013",
+                    format!(
+                        "Cannot convert {} directly to {target}",
+                        body.types.display(&from)
+                    ),
                 );
-                return None;
-            }
-            return self.cast_error(
-                site.callee,
-                format!("Cannot convert {from} directly to {to}"),
-            );
+                if via_base {
+                    error = error.with_help("Convert through the base type first.");
+                }
+                body.checked
+                    .diagnostics
+                    .push(error.at(Span::new(body.source, place)));
+            });
+            return Err(Stop::UNCLASSIFIED_FAILURE);
         };
         if self.types.refinement_base(&to).is_some() {
-            self.leave_to(site.arguments, "M6");
-            return None;
+            return Err(Stop::Later("M6"));
         }
         if site.exact {
-            return Some(format!("result[{to}, ConversionError]").into());
+            return Ok(self
+                .types
+                .apply("result", [to, self.types.named("ConversionError")]));
         }
         if (mode == Mode::Wrap && (!to_integer || integer_type(&from).is_none()))
             || (matches!(mode, Mode::Floor | Mode::Ceil | Mode::Truncate) && !to_integer)
@@ -153,15 +175,24 @@ impl<'a> Body<'a, '_> {
         {
             return self.cast_error(
                 site.callee,
-                format!("Conversion mode cannot convert {from} to {to}"),
+                format!(
+                    "Conversion mode cannot convert {} to {target}",
+                    self.types.display(&from)
+                ),
             );
         }
         let literal = self.literals.number(argument);
         let value = self.known_value(argument);
-        if rule == Rule::Number && mode == Mode::Plain && needs_mode(literal, value, &from, &base) {
+        if rule == Rule::Number
+            && mode == Mode::Plain
+            && needs_mode(literal, value, builtin_name(&from), base_name)
+        {
             return self.cast_error(
                 site.callee,
-                format!("Conversion from {from} to {to} requires a rounding mode"),
+                format!(
+                    "Conversion from {} to {target} requires a rounding mode",
+                    self.types.display(&from)
+                ),
             );
         }
         let checked = match rule {
@@ -169,10 +200,12 @@ impl<'a> Body<'a, '_> {
                 if let Some(node) = result {
                     self.remember_value(node, value);
                 }
-                return Some(to);
+                return Ok(to);
             }
-            Rule::Number if let Some(literal) = literal => Some(literal_cast(literal, mode, &base)),
-            Rule::Number => value.map(|value| value_cast(value, mode, &base)),
+            Rule::Number if let Some(literal) = literal => {
+                Some(literal_cast(literal, mode, base_name))
+            }
+            Rule::Number => value.map(|value| value_cast(value, mode, base_name)),
             Rule::CodePoint if let Some(literal) = literal => Some(
                 literal
                     .integer_magnitude()
@@ -188,48 +221,58 @@ impl<'a> Body<'a, '_> {
             if reachable && converted.is_none() {
                 return self.cast_error(
                     site.callee,
-                    format!("Value is not representable in {to} under this conversion from {from}"),
+                    format!(
+                        "Value is not representable in {target} under this conversion from {}",
+                        self.types.display(&from)
+                    ),
                 );
             }
             if let Some(node) = result {
                 self.remember_value(node, converted);
             }
-        } else if reachable && from != base {
-            self.guard_operation(site.callee.range(), to.clone());
+        } else if reachable && !self.types.same(from, base) {
+            self.guard_operation(site.callee.range(), to);
         }
-        Some(to)
+        Ok(to)
     }
 
-    fn cast_error(&mut self, callee: Node<'_>, message: String) -> Option<ValueType> {
+    fn cast_error(&mut self, callee: Node<'_>, message: String) -> CheckResult {
         self.checked
             .diagnostics
             .push(Diagnostic::error("M2013", message).at(Span::new(self.source, callee.range())));
-        None
+        Err(Stop::UNCLASSIFIED_FAILURE)
     }
 }
 
-fn conversion_rule(types: &TypeNames<'_>, from: &str, to: &str, base: &str) -> Option<Rule> {
+fn conversion_rule(
+    types: &TypeNames<'_>,
+    from: &ValueType,
+    to: &ValueType,
+    base: &ValueType,
+) -> Option<Rule> {
     let integer = integer_type(base).is_some();
-    if (types.is_distinct(to) && (from == to || from == base))
-        || types.distinct_base(from) == Some(to)
-        || (from == "char" && base == "char")
+    if (types.is_distinct(to) && (types.same(*from, *to) || types.same(*from, *base)))
+        || types
+            .distinct_base(from)
+            .is_some_and(|base| types.same(base, *to))
+        || (*from == ValueType::CHAR && *base == ValueType::CHAR)
     {
         Some(Rule::Identity)
     } else if types.is_distinct(from) {
         None
-    } else if (numeric(base) && numeric(from)) || (integer && from == "char") {
+    } else if (numeric(base) && numeric(from)) || (integer && *from == ValueType::CHAR) {
         Some(Rule::Number)
-    } else if base == "char" && integer_type(from).is_some() {
+    } else if *base == ValueType::CHAR && integer_type(from).is_some() {
         Some(Rule::CodePoint)
-    } else if base == "char" && from == "str" {
+    } else if *base == ValueType::CHAR && *from == ValueType::STR {
         Some(Rule::TextScalar)
     } else {
         None
     }
 }
 
-fn numeric(ty: &str) -> bool {
-    integer_type(ty).is_some() || float_max(ty).is_some()
+fn numeric(ty: &ValueType) -> bool {
+    integer_type(ty).is_some() || float_max(builtin_name(ty)).is_some()
 }
 
 fn code_point(value: Integer) -> Option<Known> {

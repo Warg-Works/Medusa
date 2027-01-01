@@ -1,8 +1,8 @@
 //! Decide which type rules this checker owns and which need a later module.
 
-use super::{Body, calls::top_level, child, members::string_literal, nodes, signatures::Signature};
+use super::{Body, child, members::string_literal, nodes, signatures::Signature};
 use crate::states::TypeState;
-use crate::types::{TypeNames, ValueType};
+use crate::types::{RuleParts, TypeNames, ValueType};
 use std::collections::{HashMap, HashSet};
 use syntax::{Node, NodeKind};
 
@@ -15,8 +15,9 @@ pub(super) enum Rule {
 }
 
 /// An option or refinement uses its underlying type to decide eligibility.
-pub(super) struct TypeView<'t> {
-    pub(super) base: &'t str,
+pub(super) struct TypeView {
+    base: ValueType,
+    generic_nominal: bool,
     pub(super) wrapper: Option<&'static str>,
     pub(super) later: Option<&'static str>,
 }
@@ -66,9 +67,11 @@ impl<'a> Operators<'a> {
                     .iter()
                     .filter_map(|parameter| parameter.ty.as_ref())
                 {
-                    if types.is_nominal(ty) {
+                    if types.with_name(ty, |name| types.is_nominal(name)) == Some(true)
+                        || types.generic_nominal_head(ty).is_some()
+                    {
                         operators
-                            .entry(ty.clone())
+                            .entry(types.canonical(*ty))
                             .or_default()
                             .insert((op, signature.parameters.len()));
                     }
@@ -78,119 +81,166 @@ impl<'a> Operators<'a> {
         Self(operators)
     }
 
-    pub(super) fn declares(&self, ty: &str, op: &str, arity: usize) -> bool {
+    pub(super) fn declares(&self, ty: &ValueType, op: &str, arity: usize) -> bool {
         self.0.get(ty).is_some_and(|ops| ops.contains(&(op, arity)))
     }
 }
 
 impl<'a> Body<'a, '_> {
-    pub(super) fn place_rule(&self, actual: &str, expected: &str, literal: bool) -> Rule {
-        let mut pairs = vec![(actual, expected, None)];
+    pub(super) fn place_rule(
+        &self,
+        actual: &ValueType,
+        expected: &ValueType,
+        literal: bool,
+    ) -> Rule {
+        if self.types.same(*actual, *expected) {
+            return Rule::Local;
+        }
+        let mut pairs = vec![(*actual, *expected, None)];
         let mut seen = HashSet::new();
         while let Some((actual, expected, wrapper)) = pairs.pop() {
-            if actual == expected {
+            if self.types.same(actual, expected) {
                 return wrapper.map_or(Rule::Local, Rule::Later);
             }
-            if !seen.insert((actual, expected)) {
+            if !seen.insert((self.types.canonical(actual), self.types.canonical(expected))) {
                 continue;
             }
-            let to_generic = self.generic_type(expected);
-            if to_generic || self.generic_type(actual) {
+            if self.types.applied_generic_alias(&actual)
+                || self.types.applied_generic_alias(&expected)
+            {
+                return Rule::Later("M7");
+            }
+            let to_generic = self.generic_type(&expected);
+            if to_generic || self.generic_type(&actual) {
                 if literal && to_generic {
                     return Rule::Later(wrapper.unwrap_or("M7"));
                 }
                 continue;
             }
-            let to_option = option_inner(expected);
-            let from_option = option_inner(actual);
-            if let (Some(from), Some(to)) = (from_option, to_option) {
-                pairs.push((from, to, Some("M6")));
+            let from = self.types.rule_parts(&actual);
+            let to = self.types.rule_parts(&expected);
+            if let (RuleParts::Option(from), RuleParts::Option(to)) = (&from, &to) {
+                pairs.push((*from, *to, Some("M6")));
                 continue;
             }
-            if let Some(inner) = to_option {
-                if actual == "None" {
+            if let RuleParts::Option(inner) = &to {
+                if actual == ValueType::NONE {
                     return Rule::Later("M6");
                 }
-                pairs.push((actual, inner, Some("M6")));
+                pairs.push((actual, *inner, Some("M6")));
             }
-            if let Some(inner) = from_option {
-                pairs.push((inner, expected, Some("M6")));
+            if let RuleParts::Option(inner) = &from {
+                pairs.push((*inner, expected, Some("M6")));
             }
-            let from_base = self.types.refinement_base(actual);
-            let to_base = self.types.refinement_base(expected);
+            let from_base = self.types.refinement_base(&actual);
+            let to_base = self.types.refinement_base(&expected);
             if let Some(base) = from_base {
                 pairs.push((base, expected, Some("M6")));
             }
             if let Some(base) = to_base {
                 pairs.push((actual, base, Some("M6")));
             }
-            let from = union_members(actual);
-            let to = union_members(expected);
-            let union = from.is_some() || to.is_some();
-            match (from, to) {
-                (Some(from), None) => {
-                    pairs.extend(from.map(|member| (member, expected, Some("M6"))))
-                }
-                (None, Some(to)) => pairs.extend(to.map(|member| (actual, member, Some("M6")))),
+            let wrapped =
+                |parts: &RuleParts| matches!(parts, RuleParts::Option(_) | RuleParts::Union(_));
+            match (&from, &to) {
+                (RuleParts::Union(_), RuleParts::Union(_)) => return Rule::Later("M6"),
+                (RuleParts::Union(from), _) => pairs.extend(
+                    from.iter()
+                        .copied()
+                        .map(|member| (member, expected, Some("M6"))),
+                ),
+                (_, RuleParts::Union(to)) => pairs.extend(
+                    to.iter()
+                        .copied()
+                        .map(|member| (actual, member, Some("M6"))),
+                ),
                 _ => {}
             }
-            if union
-                || from_option.is_some()
-                || to_option.is_some()
-                || from_base.is_some()
-                || to_base.is_some()
-            {
+            if wrapped(&from) || wrapped(&to) || from_base.is_some() || to_base.is_some() {
                 continue;
             }
-            if let Some(interface) = expected.strip_prefix("dyn ")
-                && self.types.is_component(actual)
+            if self.flexible_signature(&actual).is_some()
+                && super::calls::callable_result(self.types, &expected).is_some()
             {
-                if self.types.implements(actual, interface) {
+                return Rule::Later(wrapper.unwrap_or("M10"));
+            }
+            let record = self
+                .types
+                .generic_nominal_head(&actual)
+                .map_or(actual, |name| self.types.named(&name));
+            if self.records.inherits(&record, &expected) {
+                return Rule::Later(wrapper.unwrap_or("M6"));
+            }
+            if let RuleParts::Dyn(interface) = to
+                && self.types.is_component(&actual)
+            {
+                if self.types.implements(&actual, &interface) {
                     return Rule::Later(wrapper.unwrap_or("M10"));
                 }
                 continue;
             }
+            if self.different_applications(&actual, &expected) {
+                return Rule::Later(wrapper.unwrap_or("M7"));
+            }
             if let Some(module) = self
-                .type_view(actual)
+                .type_view(&actual)
                 .later
-                .or_else(|| self.type_view(expected).later)
+                .or_else(|| self.type_view(&expected).later)
             {
                 return Rule::Later(wrapper.unwrap_or(module));
             }
-            if tensor(actual) && tensor(expected) {
+            if tensor(self.types, &actual) && tensor(self.types, &expected) {
                 return Rule::Later(wrapper.unwrap_or("M12"));
             }
         }
         Rule::Refused
     }
 
-    fn generic_type(&self, ty: &str) -> bool {
-        let name = ty.split('.').next().unwrap_or(ty);
-        self.local(name)
+    fn generic_type(&self, ty: &ValueType) -> bool {
+        let Some(name) = self.types.root_name(ty, false) else {
+            return false;
+        };
+        self.local(&name)
             .is_some_and(|binding| matches!(binding.state, TypeState::Later("M7")))
     }
 
-    pub(super) fn type_view<'t>(&'t self, mut ty: &'t str) -> TypeView<'t> {
+    pub(super) fn different_applications(&self, a: &ValueType, b: &ValueType) -> bool {
+        !self.types.same(*a, *b)
+            && self.types.generic_nominal_head(a).is_some_and(|name| {
+                self.types.generic_nominal_head(b).as_deref() == Some(name.as_ref())
+            })
+    }
+
+    pub(super) fn type_view(&self, ty: &ValueType) -> TypeView {
+        let mut ty = *ty;
         let mut wrapper = None;
         let mut seen = HashSet::new();
         let later = loop {
-            if top_level(ty, '|').nth(1).is_some() {
-                break Some("M6");
+            match self.types.rule_parts(&ty) {
+                RuleParts::Union(_) => break Some("M6"),
+                RuleParts::Option(inner) => {
+                    ty = inner;
+                    wrapper = Some("M6");
+                    continue;
+                }
+                RuleParts::Dyn(_) => break Some("M10"),
+                RuleParts::Plain => {}
             }
-            if let Some(inner) = option_inner(ty) {
-                ty = inner;
-            } else if let Some(base) = self.types.refinement_base(ty) {
+            if let Some(base) = self.types.refinement_base(&ty) {
                 if !seen.insert(ty) {
                     break Some("M6");
                 }
                 ty = base;
             } else {
-                let name = ty.split(['[', '.']).next().unwrap_or(ty);
+                let root = self.types.root_name(&ty, true);
+                let name = root.as_deref().unwrap_or("");
                 break match name {
+                    _ if self.types.applied_generic_alias(&ty) => Some("M7"),
+                    _ if self.types.generic_nominal_head(&ty).is_some() => None,
+                    _ if self.types.is_declared_application(&ty) => Some("M7"),
                     "ptr" => Some("M7"),
                     "shared" | "weak" | "cell" => Some("M11"),
                     "atomic" | "mutex" | "rwlock" => Some("M14"),
-                    _ if ty.starts_with("dyn ") => Some("M10"),
                     _ => match self.local(name).map(|binding| &binding.state) {
                         Some(TypeState::Later(module)) => Some(*module),
                         _ => self.headers.get(name).and_then(|header| header.later),
@@ -201,6 +251,7 @@ impl<'a> Body<'a, '_> {
         };
         TypeView {
             base: ty,
+            generic_nominal: self.types.generic_nominal_head(&ty).is_some(),
             wrapper,
             later,
         }
@@ -209,17 +260,39 @@ impl<'a> Body<'a, '_> {
     /// Local eligibility is shared by plain types and the bases of wrapped types.
     pub(super) fn type_rule(
         &self,
-        ty: &str,
+        ty: &ValueType,
         tensors: bool,
-        accepts: impl FnOnce(&str) -> bool,
+        accepts: impl FnOnce(&ValueType) -> bool,
     ) -> Rule {
         let ty = self.type_view(ty);
+        self.require_type(ty, tensors, accepts)
+    }
+
+    /// An operation on the receiver itself can need its generic members or layout.
+    pub(super) fn receiver_rule(
+        &self,
+        ty: &ValueType,
+        accepts: impl FnOnce(&ValueType) -> bool,
+    ) -> Rule {
+        let mut ty = self.type_view(ty);
+        if ty.generic_nominal {
+            ty.later = Some("M7");
+        }
+        self.require_type(ty, true, accepts)
+    }
+
+    fn require_type(
+        &self,
+        ty: TypeView,
+        tensors: bool,
+        accepts: impl FnOnce(&ValueType) -> bool,
+    ) -> Rule {
         if let Some(module) = ty
             .later
-            .or_else(|| (tensors && tensor(ty.base)).then_some("M12"))
+            .or_else(|| (tensors && tensor(self.types, &ty.base)).then_some("M12"))
         {
             Rule::Later(ty.wrapper.unwrap_or(module))
-        } else if accepts(ty.base) {
+        } else if accepts(&ty.base) {
             ty.wrapper.map_or(Rule::Local, Rule::Later)
         } else {
             Rule::Refused
@@ -229,28 +302,38 @@ impl<'a> Body<'a, '_> {
     pub(super) fn operator_rule(
         &self,
         op: &str,
-        a: &str,
-        b: Option<&str>,
-        accepts: impl FnOnce(&str, Option<&str>) -> bool,
+        a: &ValueType,
+        b: Option<&ValueType>,
+        accepts: impl FnOnce(&ValueType, Option<&ValueType>) -> bool,
     ) -> Rule {
         let a = self.type_view(a);
         let b = b.map(|ty| self.type_view(ty));
         let operands = std::iter::once(&a).chain(b.as_ref());
         let tensors = !matches!(op, "not" | "and" | "or");
         let overloadable = tensors && !matches!(op, "is" | "in" | "not in");
-        let arity = 1 + usize::from(b.is_some());
+        // The index rule classifies the receiver; the index is checked separately.
+        let arity = if op == "[]" {
+            2
+        } else {
+            1 + usize::from(b.is_some())
+        };
         for ty in operands {
             if let Some(module) = ty
                 .later
-                .or_else(|| (tensors && tensor(ty.base)).then_some("M12"))
+                .or_else(|| (tensors && tensor(self.types, &ty.base)).then_some("M12"))
                 .or_else(|| {
-                    (overloadable && self.operators.declares(ty.base, op, arity)).then_some("M10")
+                    (overloadable
+                        && self
+                            .operators
+                            .declares(&self.types.canonical(ty.base), op, arity))
+                    .then_some("M10")
                 })
+                .or_else(|| (op == "[]" && ty.generic_nominal).then_some("M7"))
             {
                 return Rule::Later(ty.wrapper.unwrap_or(module));
             }
         }
-        if accepts(a.base, b.as_ref().map(|ty| ty.base)) {
+        if accepts(&a.base, b.as_ref().map(|ty| &ty.base)) {
             a.wrapper
                 .or_else(|| b.and_then(|ty| ty.wrapper))
                 .map_or(Rule::Local, Rule::Later)
@@ -260,40 +343,55 @@ impl<'a> Body<'a, '_> {
     }
 }
 
-pub(super) fn literal_base<'t>(types: &'t TypeNames<'_>, mut ty: &'t str) -> &'t str {
+pub(super) fn literal_base(types: &TypeNames<'_>, ty: &ValueType) -> ValueType {
+    let mut ty = *ty;
     let mut seen = HashSet::new();
     loop {
-        if union_members(ty).is_some() {
-            return ty;
-        }
-        if let Some(inner) = option_inner(ty) {
-            ty = inner;
-        } else if let Some(base) = types.refinement_base(ty).filter(|_| seen.insert(ty)) {
-            ty = base;
-        } else {
-            return ty;
+        match types.rule_parts(&ty) {
+            RuleParts::Union(_) => return ty,
+            RuleParts::Option(inner) => ty = inner,
+            _ => match types.refinement_base(&ty) {
+                Some(base) if seen.insert(ty) => ty = base,
+                _ => return ty,
+            },
         }
     }
 }
 
-fn union_members(ty: &str) -> Option<impl Iterator<Item = &str>> {
-    let mut members = top_level(ty, '|');
-    Some(
-        [members.next()?, members.next()?]
-            .into_iter()
-            .chain(members)
-            .map(str::trim),
-    )
+impl TypeNames<'_> {
+    pub(super) fn is_option(&self, ty: &ValueType) -> bool {
+        matches!(self.rule_parts(ty), RuleParts::Option(_))
+    }
+
+    pub(super) fn is_union(&self, ty: &ValueType) -> bool {
+        matches!(self.rule_parts(ty), RuleParts::Union(_))
+    }
+
+    /// The innermost contracts that may type a literal before the enclosing placement.
+    pub(super) fn literal_targets(&self, ty: &ValueType) -> Vec<ValueType> {
+        let mut stack = vec![*ty];
+        let mut leaves = Vec::new();
+        let mut seen = HashSet::new();
+        while let Some(ty) = stack.pop() {
+            if !seen.insert(self.canonical(ty)) {
+                continue;
+            }
+            match self.rule_parts(&ty) {
+                RuleParts::Option(inner) => stack.push(inner),
+                RuleParts::Union(members) => stack.extend(members.into_iter().rev()),
+                _ => match self.refinement_base(&ty) {
+                    Some(base) => stack.push(base),
+                    None => leaves.push(ty),
+                },
+            }
+        }
+        leaves
+    }
 }
 
-pub(super) fn option_inner(ty: &str) -> Option<&str> {
-    ty.strip_suffix('?')
-        .or_else(|| ty.strip_prefix("option[")?.strip_suffix(']'))
-}
-
-fn tensor(ty: &str) -> bool {
+fn tensor(types: &TypeNames<'_>, ty: &ValueType) -> bool {
     matches!(
-        ty.split_once('[').map(|(name, _)| name),
+        types.application_head(ty).as_deref(),
         Some("tensor" | "vec" | "matrix")
     )
 }

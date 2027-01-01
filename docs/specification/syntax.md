@@ -58,7 +58,7 @@ Parse decimal numbers and `0x`, `0b`, `0o` integers exactly. Allow underscores o
 
 1. A numeric conversion receives the exact mathematical value of a direct literal argument (1.2.5).
 2. Otherwise use an expected scalar type. In arithmetic a typed operand supplies context to an untyped literal of the same kind or to an integer literal paired with a float. An integer literal must fit exactly. A floating literal rounds once to the expected floating format, nearest with ties to even. Reject overflow and implicit float-to-integer conversion. A literal also takes the type of a typed value that it must agree with, within the same limits: the other side of a comparison, the other arm of a conditional expression, the other items of a list or set, the other values of `break` in one loop, and the other argument of `min` or `max`. An integer literal that does not fit the integer it is compared with falls under rule 3, because integers compare by mathematical value (1.2.6).
-3. Without a determining context, default integers to `int` and floats to `float`. An enclosing result annotation cannot turn two integer literals into floating operands of `/`.
+3. Without a determining context in the statement that holds the literal, default integers to `int` and floats to `float`. A later use does not change that type ([D-41](decisions/D-41.md)). An enclosing result annotation cannot turn two integer literals into floating operands of `/`.
 
 ##### 1.2.4 Integer overflow
 
@@ -173,7 +173,7 @@ Branch-local bindings expire at block exit. Loop targets and pattern bindings sc
 
 `to` excludes the endpoint. `to+` includes it when reached. `0 to 100` yields 0 through 99. `100 to+ 0 step -1` yields 100 through 0. With equal endpoints only the inclusive form yields a value.
 
-Evaluate integer bounds and step once. A typed bound gives its type to an untyped literal bound, so `0 to count` yields `i32` values for an `i32` count. Then promote bounds to their common integer type. The step is a signed displacement, default +1. Reject a known zero step and trap on a dynamic zero. A step pointing away gives an empty range. Compare the mathematical next value to the endpoint before incrementing to prevent wraparound. Open bounds require a slice. Use `linspace` for floating progressions.
+Evaluate integer bounds and step once. A typed bound gives its type to an untyped literal bound, so `0 to count` yields `i32` values for an `i32` count. Then promote bounds to their common integer type. The step is a signed displacement, default +1. It may have any integer type, and a literal step does not take its type from the bounds ([D-42](decisions/D-42.md)). Reject a known zero step and trap on a dynamic zero. A step pointing away gives an empty range. Compare the mathematical next value to the endpoint before incrementing to prevent wraparound. Open bounds require a slice. Use `linspace` for floating progressions.
 
 #### 1.8 Pattern matching
 

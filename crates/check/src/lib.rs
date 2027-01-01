@@ -14,6 +14,9 @@ mod numbers;
 mod scalar;
 mod states;
 mod types;
+pub use types::TypeId;
+
+const CHECKER_GAP: &str = "M9002";
 
 /// Types of source occurrences, separate from intermediate expression types.
 #[derive(Default)]
@@ -30,6 +33,9 @@ impl Occurrences {
 pub struct Recorded {
     pub range: Range<u32>,
     pub kind: &'static str,
+    /// The type to compare when reading operations from this checked file.
+    pub id: Option<TypeId>,
+    /// A bounded spelling for people; different IDs can have the same spelling.
     pub ty: Option<String>,
 }
 
@@ -47,21 +53,29 @@ pub struct Checked {
     undecided: Vec<Undecided>,
     /// Source-located control flow and operations for each checked body.
     bodies: Vec<(Range<u32>, names::Graph)>,
+    types: types::Table,
 }
 
 impl Checked {
+    /// Whether checking failed inside Medusa rather than only rejecting the source.
+    pub fn has_internal_fault(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|error| error.code == CHECKER_GAP)
+    }
+
     /// Return operations in graph order across the checked bodies.
     pub fn operations(&self) -> Vec<Recorded> {
         self.bodies
             .iter()
-            .flat_map(|(_, graph)| graph.recorded())
+            .flat_map(|(_, graph)| graph.recorded(&self.types))
             .collect()
     }
 
     /// Return the canonical type of the name or literal covering this byte.
     pub fn type_at(&self, offset: u32) -> Option<&str> {
         let (_, (end, ty)) = self.occurrences.0.range(..=offset).next_back()?;
-        (offset < *end).then_some(ty.as_ref())
+        (offset < *end).then(|| self.types.display(*ty).as_ref())
     }
 
     /// Return the source places that still need a later type-checking module.
@@ -108,6 +122,7 @@ pub fn check(source: &Arc<Source>, parsed: &Parsed) -> Checked {
         occurrences: Occurrences::default(),
         undecided: Vec::new(),
         bodies: Vec::new(),
+        types: types::Table::default(),
     };
     availability::check(source, root, &syntax_errors, &mut checked.diagnostics);
     names::check(source, root, &mut checked, &syntax_errors);

@@ -1,14 +1,24 @@
 //! Select a lossless common scalar type without widening either source binding.
 
-use super::{Body, bits::integer_bits, nodes, rules::Rule, tokens, words};
+use super::{Body, bits::integer_bits, flow::BlockId, nodes, rules::Rule, tokens, words};
 use crate::states::TypeState;
 use crate::{
-    numbers::integer_type,
+    inference::Pending,
     scalar::{Integer, Known},
-    types::ValueType,
+    types::{ValueType, integer_layout as integer_type},
 };
 use report::{Diagnostic, Span};
 use syntax::{Element, Node, NodeKind, Token};
+
+/// An arithmetic prefix whose check must run even if an operand stays open.
+pub(super) struct WaitingPrefix<'a> {
+    node: Node<'a>,
+    peer: Option<Node<'a>>,
+    expected: Option<ValueType>,
+    output: Pending,
+    block: BlockId,
+    reachable: bool,
+}
 
 impl<'a> Body<'a, '_> {
     /// The integer arithmetic policies are built-ins only when the name is visible.
@@ -50,13 +60,18 @@ impl<'a> Body<'a, '_> {
                     self.checked.diagnostics.push(
                         Diagnostic::error(
                             "M2011",
-                            format!("{method} needs a common integer type for {a_ty} and {b_ty}"),
+                            format!(
+                                "{method} needs a common integer type for {} and {}",
+                                self.types.display(&a_ty),
+                                self.types.display(&b_ty)
+                            ),
                         )
                         .at(Span::new(self.source, name_token.range())),
                     );
+                    self.mark_failed(node);
                     return None;
                 };
-                common.into()
+                common
             }
         } else {
             let TypeState::Known(ty) = self.type_state(a) else {
@@ -65,7 +80,10 @@ impl<'a> Body<'a, '_> {
             ty
         };
         if name == "checked" {
-            return Some(format!("result[{common}, ArithmeticError]").into());
+            return Some(
+                self.types
+                    .apply("result", [common, self.types.named("ArithmeticError")]),
+            );
         }
         if parts.next().is_none() {
             let lhs = self.known_value(a);
@@ -104,10 +122,123 @@ impl<'a> Body<'a, '_> {
         Some((a_ty, b_ty))
     }
 
-    pub(super) fn arithmetic_type(
+    pub(super) fn check_arithmetic(
         &mut self,
         node: Node<'a>,
-        expected: Option<&str>,
+        expected: Option<ValueType>,
+        reachable: bool,
+    ) -> Option<ValueType> {
+        let mut operands = nodes(node);
+        if let (Some(left), Some(right), Some(operator)) =
+            (operands.next(), operands.next(), tokens(node).next())
+            && self.reject_list_binary(node, operator, left, right)
+        {
+            return None;
+        }
+        if tokens(node).all(|token| arithmetic_action(token.text()).is_some())
+            && let Some((index, first_open)) = nodes(node)
+                .enumerate()
+                .find(|&(_, node)| matches!(self.type_state(node), TypeState::Open(_)))
+        {
+            let peer = (index >= 2
+                && nodes(node)
+                    .take(index)
+                    .all(|operand| self.literals.untyped(operand).is_some()))
+            .then_some(first_open);
+            let late_expected = expected;
+            self.defer_value(node, nodes(node), move |body| {
+                body.run_value_check(node, |body| {
+                    body.arithmetic_with_peer(node, peer, late_expected.as_ref(), reachable)
+                })
+            });
+            if index >= 2
+                && let TypeState::Open(output) = self.states.at(node)
+            {
+                self.arithmetic_prefixes.push(WaitingPrefix {
+                    node,
+                    peer,
+                    expected,
+                    output,
+                    block: self.block,
+                    reachable,
+                });
+            }
+            for operand in nodes(node) {
+                self.literals.hold(operand);
+            }
+            return None;
+        }
+        self.arithmetic_type(node, expected.as_ref(), reachable)
+    }
+
+    pub(super) fn reject_list_binary(
+        &mut self,
+        expression: Node<'a>,
+        operator: Token<'a>,
+        left: Node<'a>,
+        right: Node<'a>,
+    ) -> bool {
+        let op = operator.text().trim_end_matches('=');
+        if (self.open_list_shape(left).is_none() && self.open_list_shape(right).is_none())
+            || arithmetic_action(op).is_none()
+        {
+            return false;
+        }
+        let [Some(a), Some(b)] = [left, right].map(|value| self.known_or_list_shape(value)) else {
+            return false;
+        };
+        if self.operator_rule(op, &a, Some(&b), |a, b| {
+            binary_requirement(op, a, b.expect("binary operand")).is_none()
+        }) != Rule::Refused
+        {
+            return false;
+        }
+        let Some(expected) = binary_requirement(op, &a, &b) else {
+            return false;
+        };
+        self.report_list_operands([left, right]);
+        self.value_operator_type_error(operator, expected, (left, a), (right, b));
+        self.mark_failed(expression);
+        true
+    }
+
+    pub(super) fn check_unsettled_prefixes(&mut self) {
+        let block = self.block;
+        for prefix in std::mem::take(&mut self.arithmetic_prefixes) {
+            if !matches!(self.type_state(prefix.node), TypeState::Open(_)) {
+                continue;
+            }
+            self.block = prefix.block;
+            self.late_slot = Some(prefix.output);
+            self.arithmetic_with_peer(
+                prefix.node,
+                prefix.peer,
+                prefix.expected.as_ref(),
+                prefix.reachable,
+            );
+            self.late_slot = None;
+        }
+        self.block = block;
+    }
+
+    fn arithmetic_with_peer(
+        &mut self,
+        node: Node<'a>,
+        peer: Option<Node<'a>>,
+        expected: Option<&ValueType>,
+        reachable: bool,
+    ) -> Option<ValueType> {
+        let peer = peer.and_then(|peer| match self.type_state(peer) {
+            TypeState::Known(ty) if numeric(&ty) => Some(ty),
+            _ => None,
+        });
+        self.arithmetic_type(node, peer.as_ref().or(expected), reachable)
+    }
+
+    fn arithmetic_type(
+        &mut self,
+        node: Node<'a>,
+        expected: Option<&ValueType>,
         reachable: bool,
     ) -> Option<ValueType> {
         let mut elements = node.children();
@@ -138,16 +269,14 @@ impl<'a> Body<'a, '_> {
                 || !numeric(&ty)
                 || !numeric(&right_ty)
             {
-                ty = self
-                    .binary_result(
-                        node,
-                        operator,
-                        first_pair.then_some(left),
-                        right,
-                        &ty,
-                        &right_ty,
-                    )?
-                    .into();
+                ty = self.binary_result(
+                    node,
+                    operator,
+                    first_pair.then_some(left),
+                    right,
+                    &ty,
+                    &right_ty,
+                )?;
                 first_pair = false;
                 known = None;
                 left = right;
@@ -172,10 +301,10 @@ impl<'a> Body<'a, '_> {
             } else if !right_literal {
                 Some(arithmetic_input(&right_ty))
             } else {
-                expected.or_else(|| float(&right_ty).map(|_| right_ty.as_ref()))
+                expected.or_else(|| float(&right_ty).map(|_| right_ty))
             };
             if left_literal {
-                if !self.contextualize_operand(left, &ty, left_context) {
+                if !self.contextualize_operand(left, &ty, left_context.as_ref()) {
                     return None;
                 }
                 let TypeState::Known(settled) = self.type_state(left) else {
@@ -187,12 +316,12 @@ impl<'a> Body<'a, '_> {
                 let left_context = arithmetic_input(&ty);
                 let context = if preserve_base {
                     None
-                } else if left_literal && expected.is_some_and(|ty| float(ty).is_some()) {
+                } else if left_literal && expected.is_some_and(|ty| float(&ty).is_some()) {
                     expected
                 } else {
                     Some(left_context)
                 };
-                if !self.contextualize_operand(right, &right_ty, context) {
+                if !self.contextualize_operand(right, &right_ty, context.as_ref()) {
                     return None;
                 }
             }
@@ -211,12 +340,22 @@ impl<'a> Body<'a, '_> {
                 known = self.known_value(first);
             }
             if !value_failed {
-                let errors = self.checked.diagnostics.len();
-                known =
-                    self.binary_value(known, self.known_value(right), common, operator, reachable);
-                value_failed = self.checked.diagnostics.len() != errors;
+                match self.binary_value(
+                    known,
+                    self.known_value(right),
+                    &common,
+                    operator,
+                    reachable,
+                ) {
+                    Ok(result) => known = result,
+                    Err(_) => {
+                        known = None;
+                        value_failed = true;
+                        self.mark_failed(node);
+                    }
+                }
             }
-            ty = common.into();
+            ty = common;
             first_pair = false;
             left = right;
         }
@@ -224,15 +363,15 @@ impl<'a> Body<'a, '_> {
         (!first_pair).then_some(ty)
     }
 
-    pub(super) fn binary_result<'t>(
+    pub(super) fn binary_result(
         &mut self,
         expression: Node<'a>,
         operator: Token<'_>,
         left: Option<Node<'a>>,
         right: Node<'a>,
-        a: &'t str,
-        b: &str,
-    ) -> Option<&'t str> {
+        a: &ValueType,
+        b: &ValueType,
+    ) -> Option<ValueType> {
         let op = operator.text().trim_end_matches('=');
         let action = arithmetic_action(op)?;
         if let Some(expected) = binary_requirement(op, a, b) {
@@ -246,18 +385,20 @@ impl<'a> Body<'a, '_> {
                 self.literals.hold(right);
             } else {
                 self.operator_type_error(operator, expected, a, b);
+                self.mark_failed(expression);
             }
             return None;
         }
-        if op == "+" && a == "str" && b == "str" {
-            return Some("str");
+        if op == "+" && *a == ValueType::STR && *b == ValueType::STR {
+            return Some(ValueType::STR);
         }
         let integers = integer_type(a).is_some() && integer_type(b).is_some();
         if matches!(op, "<<" | ">>") || (op == "**" && integers) {
-            return Some(a);
+            return Some(*a);
         }
-        common_type(arithmetic_input(a), arithmetic_input(b)).or_else(|| {
+        common_type(&arithmetic_input(a), &arithmetic_input(b)).or_else(|| {
             self.promotion_error(action, operator, left, right, a, b);
+            self.mark_failed(expression);
             None
         })
     }
@@ -266,10 +407,10 @@ impl<'a> Body<'a, '_> {
         &mut self,
         a: Option<Known>,
         b: Option<Known>,
-        ty: &str,
+        ty: &ValueType,
         operator: Token<'_>,
         reachable: bool,
-    ) -> Option<Known> {
+    ) -> Result<Option<Known>, crate::states::Stop> {
         let op = operator.text().trim_end_matches('=');
         if integer_bits(op) || op == "**" {
             self.known_bits(a, b, ty, operator, reachable)
@@ -281,8 +422,8 @@ impl<'a> Body<'a, '_> {
     fn contextualize_operand(
         &mut self,
         node: Node<'_>,
-        default: &str,
-        context: Option<&str>,
+        default: &ValueType,
+        context: Option<&ValueType>,
     ) -> bool {
         // A fractional literal is never implicitly converted to integer.
         let context = context.filter(|ty| float(default).is_none() || float(ty).is_some());
@@ -305,9 +446,10 @@ impl<'a> Body<'a, '_> {
         operator: Token<'_>,
         left: Option<Node<'a>>,
         right: Node<'a>,
-        a: &str,
-        b: &str,
+        a: &ValueType,
+        b: &ValueType,
     ) {
+        let (a, b) = (self.types.display(a), self.types.display(b));
         let mut error = Diagnostic::error(
             "M2011",
             format!("{action} {a} and {b} could lose precision"),
@@ -332,7 +474,7 @@ impl<'a> Body<'a, '_> {
 fn policy_value(
     policy: &str,
     method: &str,
-    ty: &str,
+    ty: &ValueType,
     a: Option<Known>,
     b: Option<Known>,
 ) -> Option<Known> {
@@ -367,13 +509,13 @@ fn policy_value(
     Some(Known::Integer(result))
 }
 
-fn binary_requirement(op: &str, a: &str, b: &str) -> Option<&'static str> {
+fn binary_requirement(op: &str, a: &ValueType, b: &ValueType) -> Option<&'static str> {
     let integers = integer_type(a).is_some() && integer_type(b).is_some();
     if op == "@" {
         Some("tensor, vector or matrix operands")
     } else if (integer_bits(op) || matches!(op, "//" | "%")) && !integers {
         Some("integer operands")
-    } else if op == "+" && a == "str" && b == "str" {
+    } else if op == "+" && *a == ValueType::STR && *b == ValueType::STR {
         None
     } else if !numeric(a) || !numeric(b) {
         Some(if op == "+" {
@@ -409,15 +551,15 @@ fn signed_prefix(node: Node<'_>) -> bool {
             .is_some_and(|token| matches!(token.text(), "+" | "-"))
 }
 
-pub(super) fn arithmetic_input(ty: &str) -> &str {
-    match ty {
-        "f8e4m3fn" | "f8e5m2" => "f32",
-        _ => ty,
+pub(super) fn arithmetic_input(ty: &ValueType) -> ValueType {
+    match *ty {
+        ValueType::F8E4M3FN | ValueType::F8E5M2 => ValueType::F32,
+        ty => ty,
     }
 }
 
-pub(super) fn numeric(ty: &str) -> bool {
-    integer_type(ty).is_some() || float(arithmetic_input(ty)).is_some()
+pub(super) fn numeric(ty: &ValueType) -> bool {
+    integer_type(ty).is_some() || float(&arithmetic_input(ty)).is_some()
 }
 
 /// The parts of a binary floating format needed to compare its value set.
@@ -435,12 +577,12 @@ impl FloatFormat {
     }
 }
 
-fn float(ty: &str) -> Option<FloatFormat> {
-    let (precision, max_exponent) = match ty {
-        "f16" => (11, 15),
-        "bf16" => (8, 127),
-        "f32" => (24, 127),
-        "f64" => (53, 1023),
+fn float(ty: &ValueType) -> Option<FloatFormat> {
+    let (precision, max_exponent) = match *ty {
+        ValueType::F16 => (11, 15),
+        ValueType::BF16 => (8, 127),
+        ValueType::F32 => (24, 127),
+        ValueType::F64 => (53, 1023),
         _ => return None,
     };
     Some(FloatFormat {
@@ -449,7 +591,7 @@ fn float(ty: &str) -> Option<FloatFormat> {
     })
 }
 
-pub(super) fn common_type(left: &str, right: &str) -> Option<&'static str> {
+pub(super) fn common_type(left: &ValueType, right: &ValueType) -> Option<ValueType> {
     if let (Some((a_signed, a_width)), Some((b_signed, b_width))) =
         (integer_type(left), integer_type(right))
     {
@@ -463,14 +605,33 @@ pub(super) fn common_type(left: &str, right: &str) -> Option<&'static str> {
                 width >= required && (width < 128 || a_width == 128 || b_width == 128)
             })?;
         return Some(if signed {
-            ["i8", "i16", "i32", "i64", "i128"][index]
+            [
+                ValueType::I8,
+                ValueType::I16,
+                ValueType::I32,
+                ValueType::I64,
+                ValueType::I128,
+            ][index]
         } else {
-            ["u8", "u16", "u32", "u64", "u128"][index]
+            [
+                ValueType::U8,
+                ValueType::U16,
+                ValueType::U32,
+                ValueType::U64,
+                ValueType::U128,
+            ][index]
         });
     }
     // f16 and bf16 are incomparable, but an already floating operand rules out
     // at least one of them. The remaining candidates are ordered by inclusion.
-    ["f16", "bf16", "f32", "f64"].into_iter().find(|candidate| {
+    [
+        ValueType::F16,
+        ValueType::BF16,
+        ValueType::F32,
+        ValueType::F64,
+    ]
+    .into_iter()
+    .find(|candidate| {
         let format = float(candidate).expect("a floating candidate");
         [left, right].into_iter().all(|operand| {
             if let Some(source) = float(operand) {

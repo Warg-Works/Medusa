@@ -6,7 +6,7 @@ use super::{
     flow::BlockId,
     nodes, tokens,
 };
-use crate::states::TypeState;
+use crate::states::{CheckResult, Stop, TypeState};
 use crate::{inference::Inference, types::ValueType};
 use report::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -34,6 +34,7 @@ struct LoopEdges<'a> {
     header: Option<BlockId>,
     rejected: HashMap<Slot<'a>, (Node<'a>, Binding<'a>)>,
     waiting: HashMap<Slot<'a>, Vec<BackEdge<'a>>>,
+    changed_callables: HashSet<Slot<'a>>,
     breaks: Vec<Node<'a>>,
     expected: Option<Expected>,
 }
@@ -166,6 +167,12 @@ impl<'a> Body<'a, '_> {
             .find(|&index| self.joins[index].loop_edges.is_some())
     }
 
+    pub(super) fn loop_carries_callable(&self, scope: usize) -> bool {
+        self.joins[self.first_join..]
+            .iter()
+            .any(|join| scope < join.scope_count && join.loop_edges.is_some())
+    }
+
     pub(super) fn break_context(&self) -> Option<Expected> {
         self.joins[self.loop_index(self.first_join)?]
             .loop_edges
@@ -220,6 +227,9 @@ impl<'a> Body<'a, '_> {
                     .or_else(|| inner.iter().find_map(|join| join.undo.get(&slot)))
                     .unwrap_or(entry);
                 let state = &self.scopes[scope][name];
+                if first.callable != state.callable {
+                    edges.changed_callables.insert(slot);
+                }
                 if types_disagree(&self.inference, first, state) {
                     edges.rejected.insert(slot, (node, state.clone()));
                 } else if waits_for_path_types(&self.inference, first, state) {
@@ -237,7 +247,9 @@ impl<'a> Body<'a, '_> {
         let join = self.joins.pop().expect("active type join");
         let node = join.node;
         let mut rejected = HashSet::new();
+        let mut changed_callables = HashSet::new();
         if let Some(edges) = join.loop_edges {
+            changed_callables = edges.changed_callables;
             let mut disagreements: Vec<_> = edges.rejected.into_iter().collect();
             disagreements.sort_unstable_by_key(|((scope, name), _)| (*scope, *name));
             for ((scope, name), (site, state)) in disagreements {
@@ -275,7 +287,7 @@ impl<'a> Body<'a, '_> {
                     })
                     .collect();
                 if !inputs.is_empty() {
-                    self.defer(inputs, move |body| {
+                    self.defer_effect(inputs, move |body| {
                         if let Some(edge) = edges.iter().find(|edge| {
                             types_disagree(&body.inference, &edge.header, &edge.incoming)
                         }) {
@@ -287,7 +299,6 @@ impl<'a> Body<'a, '_> {
                                 back_edge(edge.site),
                             );
                         }
-                        None
                     });
                 }
             }
@@ -296,12 +307,15 @@ impl<'a> Body<'a, '_> {
             }
         }
         self.join_exits(node, join.exits, join.paths, &rejected);
+        for (scope, name) in changed_callables {
+            self.clear_callable(scope, name);
+        }
         for (scope, name) in rejected {
             self.before_change(scope, name);
             self.scopes[scope]
                 .get_mut(name)
                 .expect("loop entry binding")
-                .state = TypeState::Failed;
+                .state = TypeState::UNCLASSIFIED_FAILURE;
         }
         self.graph.after(join.target)
     }
@@ -311,15 +325,37 @@ impl<'a> Body<'a, '_> {
             .iter()
             .filter_map(|&jump| nodes(jump).next())
             .collect();
+        if expected.is_none() && self.defer_optional_peers(node, values.iter().copied()) {
+            return;
+        }
+        if values.len() == breaks.len()
+            && let Some(list) = self.join_open_lists(&values)
+        {
+            self.remember_pending(node, list);
+            return;
+        }
         let inputs = self.open_inputs(values.iter().copied());
         if !inputs.is_empty() {
+            let shape = if values.len() == breaks.len() {
+                if let [value] = values.as_slice() {
+                    Some(crate::inference::Shape::Value(self.type_state(*value)))
+                } else {
+                    self.join_value_parts(&values)
+                }
+            } else {
+                None
+            };
             for value in values {
                 self.literals.hold(value);
             }
             let result = self.defer(inputs, move |body| body.break_type(node, breaks, expected));
+            if let Some(shape) = shape {
+                self.inference.remember_shape(result, shape);
+            }
             self.remember_pending(node, result);
-        } else if let Some(ty) = self.break_type(node, breaks, expected) {
-            self.remember(node, ty);
+        } else {
+            let answer = self.break_type(node, breaks, expected);
+            self.states.set(node, TypeState::checked(answer));
         }
     }
 
@@ -328,37 +364,38 @@ impl<'a> Body<'a, '_> {
         node: Node<'a>,
         breaks: Vec<Node<'a>>,
         expected: Option<Expected>,
-    ) -> Option<ValueType> {
-        let peer = expected.map(|expected| expected.ty).or_else(|| {
-            self.peer_type(
-                breaks
-                    .iter()
-                    .filter_map(|&jump| nodes(jump).next())
-                    .filter(|&value| !self.has_failure(value)),
-            )
-        });
+    ) -> CheckResult {
+        let values = || breaks.iter().filter_map(|&jump| nodes(jump).next());
+        if let Some(cause) = self.failed_operand(values()) {
+            return Err(Stop::Failed(cause));
+        }
+        let peer = expected
+            .map(|expected| expected.ty)
+            .or_else(|| self.peer_type(values()));
         let mut first = None;
         let mut conflict = None;
         for jump in breaks {
             let value = match nodes(jump).next() {
-                Some(value) if !self.has_failure(value) => self
-                    .type_with_peer(value, peer.as_deref().unwrap_or(""), false)
-                    .map(|ty| (value.range(), ty)),
-                Some(_) => None,
-                None => Some((join_place(jump), "unit".into())),
+                Some(value) => match self.type_with_optional_peer(value, peer.as_ref(), false) {
+                    Ok(ty) => Some((value.range(), ty)),
+                    Err(Stop::Never) => None,
+                    Err(stop) => return Err(stop),
+                },
+                None => Some((join_place(jump), ValueType::UNIT)),
             };
             if let Some((place, ty)) = value {
                 match &first {
                     None => first = Some((place, ty)),
-                    Some((_, first_ty)) if first_ty != &ty => {
+                    Some((_, first_ty)) if !self.types.same(*first_ty, ty) => {
                         conflict.get_or_insert((place, ty));
                     }
                     _ => {}
                 }
             }
         }
-        let (place, ty) = first?;
+        let (place, ty) = first.ok_or(Stop::Never)?;
         if let Some((other, other_ty)) = conflict {
+            let (ty, other_ty) = (self.types.display(&ty), self.types.display(&other_ty));
             self.checked.diagnostics.push(
                 Diagnostic::error(
                     "M2031",
@@ -371,9 +408,9 @@ impl<'a> Body<'a, '_> {
                     Span::new(self.source, other),
                 ),
             );
-            None
+            Err(Stop::UNCLASSIFIED_FAILURE)
         } else {
-            Some(ty)
+            Ok(ty)
         }
     }
 
@@ -404,7 +441,7 @@ impl<'a> Body<'a, '_> {
             }
             if let Some(other) = result.conflict {
                 self.join_error(node, name, &result.first, &other, "exit");
-                result.first.state = TypeState::Failed;
+                result.first.state = TypeState::UNCLASSIFIED_FAILURE;
             } else if !result.waiting.is_empty() {
                 let inputs: Vec<_> = std::iter::once(&result.first)
                     .chain(&result.waiting)
@@ -414,12 +451,12 @@ impl<'a> Body<'a, '_> {
                     })
                     .collect();
                 if inputs.is_empty() {
-                    if self
-                        .exit_type(node, name, &result.first, &result.waiting)
-                        .is_none()
-                    {
-                        result.first.state = TypeState::Failed;
-                    }
+                    result.first.state = TypeState::checked(self.exit_type(
+                        node,
+                        name,
+                        &result.first,
+                        &result.waiting,
+                    ));
                 } else {
                     let first = result.first.clone();
                     let pending = self.defer(inputs, move |body| {
@@ -439,18 +476,16 @@ impl<'a> Body<'a, '_> {
         name: &str,
         first: &Binding<'a>,
         others: &[Binding<'a>],
-    ) -> Option<ValueType> {
-        let TypeState::Known(ty) = first.state.resolve(&self.inference) else {
-            return None;
-        };
+    ) -> CheckResult {
+        let ty = first.state.resolve(&self.inference).answer()?;
         if let Some(other) = others
             .iter()
             .find(|other| types_disagree(&self.inference, first, other))
         {
             self.join_error(node, name, first, other, "exit");
-            return None;
+            return Err(Stop::UNCLASSIFIED_FAILURE);
         }
-        Some(ty)
+        Ok(ty)
     }
 
     fn join_error(
@@ -481,7 +516,13 @@ impl<'a> Body<'a, '_> {
             .collect::<Vec<_>>();
         origins.sort_by_key(|(place, _)| place.start);
         for (place, ty) in origins {
-            let spelling = if ty.as_ref() == "i64" { "int" } else { &ty };
+            let displayed;
+            let spelling = if ty == ValueType::I64 {
+                "int"
+            } else {
+                displayed = self.types.display(&ty);
+                &displayed
+            };
             error = error.with_related(
                 format!("{spelling} on this path"),
                 Span::new(self.source, place),
@@ -492,11 +533,15 @@ impl<'a> Body<'a, '_> {
 }
 
 fn compare_path<'a>(
-    inference: &Inference<'a>,
+    inference: &Inference<'a, '_>,
     agreement: &mut Agreement<'a>,
     incoming: Binding<'a>,
 ) {
     agreement.paths += 1;
+    let callable = agreement
+        .first
+        .callable
+        .filter(|_| agreement.first.callable == incoming.callable);
     if types_disagree(inference, &agreement.first, &incoming) {
         agreement.conflict.get_or_insert(incoming);
     } else if waits_for_path_types(inference, &agreement.first, &incoming) {
@@ -508,16 +553,17 @@ fn compare_path<'a>(
     {
         agreement.first = incoming;
     }
+    agreement.first.callable = callable;
 }
 
-fn types_disagree(inference: &Inference<'_>, a: &Binding<'_>, b: &Binding<'_>) -> bool {
+fn types_disagree(inference: &Inference<'_, '_>, a: &Binding<'_>, b: &Binding<'_>) -> bool {
     matches!(
         (a.state.resolve(inference), b.state.resolve(inference)),
-        (TypeState::Known(a), TypeState::Known(b)) if a != b
+        (TypeState::Known(a), TypeState::Known(b)) if !inference.same_known_type(a, b)
     )
 }
 
-fn waits_for_path_types(inference: &Inference<'_>, a: &Binding<'_>, b: &Binding<'_>) -> bool {
+fn waits_for_path_types(inference: &Inference<'_, '_>, a: &Binding<'_>, b: &Binding<'_>) -> bool {
     use TypeState::{Known, Open};
     match (a.state.resolve(inference), b.state.resolve(inference)) {
         (Open(first), Open(last)) => first != last,

@@ -3,16 +3,32 @@
 use super::{
     Body,
     flow::{BlockId, GraphEntry},
+    nodes,
 };
 use crate::{
     inference::{Pending, Ready},
-    states::TypeState,
+    states::{CheckResult, Failure, Stop, TypeState},
     types::ValueType,
 };
+use report::Diagnostic;
 use std::collections::HashSet;
 use syntax::Node;
 
-type Check<'a, 'b> = Box<dyn FnOnce(&mut Body<'a, 'b>) -> Option<ValueType> + 'b>;
+type Check<'a, 'b> = Box<dyn FnOnce(&mut Body<'a, 'b>) -> CheckResult + 'b>;
+pub(super) type TypeMessage<'a, 'b> = Box<dyn FnOnce(&mut Body<'a, 'b>) + 'b>;
+
+/// A rejected operand can keep gathering type evidence for the diagnostic.
+#[derive(Clone, Copy)]
+pub(super) struct MessageType {
+    pub(super) fallback: ValueType,
+    input: Option<Pending>,
+}
+
+impl MessageType {
+    pub(super) fn at(fallback: ValueType, input: Option<Pending>) -> Self {
+        Self { fallback, input }
+    }
+}
 
 /// One check scheduled once, with one notification per distinct unresolved input.
 pub(super) struct Deferred<'a, 'b> {
@@ -20,9 +36,93 @@ pub(super) struct Deferred<'a, 'b> {
     remaining: usize,
     block: BlockId,
     projections: Vec<Pending>,
+    observe_stops: bool,
 }
 
 impl<'a: 'b, 'b> Body<'a, 'b> {
+    pub(super) fn message_type(&self, node: Node<'_>, fallback: ValueType) -> MessageType {
+        let input = match self.states.at(node) {
+            TypeState::Open(input) if self.types.has_open_part(fallback) => Some(input),
+            _ => None,
+        };
+        MessageType::at(fallback, input)
+    }
+
+    /// Delay only the words of an error known now, not the operation or its failure state.
+    pub(super) fn type_message<const N: usize>(
+        &mut self,
+        types: [MessageType; N],
+        emit: impl FnOnce(&mut Self, [ValueType; N]) + 'b,
+    ) {
+        if types.iter().all(|ty| ty.input.is_none()) {
+            emit(self, types.map(|ty| ty.fallback));
+        } else {
+            self.type_messages.push(Box::new(move |body| {
+                emit(
+                    body,
+                    types.map(|ty| {
+                        ty.input
+                            .and_then(|input| body.inference.partial_type(input))
+                            .unwrap_or(ty.fallback)
+                    }),
+                );
+            }));
+        }
+    }
+
+    /// Fail a value now; the diagnostic must be written even if its type evidence fails.
+    pub(super) fn value_error<const N: usize>(
+        &mut self,
+        node: Node<'_>,
+        types: [MessageType; N],
+        diagnostic: impl FnOnce(&Self, [ValueType; N]) -> Diagnostic + 'b,
+    ) {
+        if types.iter().all(|ty| ty.input.is_none()) {
+            self.checked
+                .diagnostics
+                .push(diagnostic(self, types.map(|ty| ty.fallback)));
+            self.states.set(node, TypeState::Failed(Failure::Message));
+            return;
+        }
+        let id = self.pending_errors.len();
+        self.pending_errors.push(Some(node.range()));
+        self.states
+            .set(node, TypeState::Failed(Failure::Waiting(id)));
+        self.type_message(types, move |body, types| {
+            body.checked.diagnostics.push(diagnostic(body, types));
+            body.pending_errors[id] = None;
+        });
+    }
+
+    pub(super) fn finish_type_messages(&mut self) {
+        for emit in std::mem::take(&mut self.type_messages) {
+            emit(self);
+        }
+    }
+
+    pub(super) fn open_list_shape(&self, value: Node<'_>) -> Option<(Pending, ValueType)> {
+        let TypeState::Open(input) = self.type_state(value) else {
+            return None;
+        };
+        Some((input, self.inference.partial_type(input)?))
+    }
+
+    pub(super) fn known_or_list_shape(&self, value: Node<'_>) -> Option<ValueType> {
+        match self.type_state(value) {
+            TypeState::Known(ty) => Some(ty),
+            TypeState::Open(input) => self.inference.partial_type(input),
+            _ => None,
+        }
+    }
+
+    pub(super) fn report_list_operands(&mut self, values: impl IntoIterator<Item = Node<'a>>) {
+        for value in values {
+            if let Some((input, _)) = self.open_list_shape(value) {
+                self.inference.report_type_error(input);
+            }
+        }
+    }
+
     /// The unsettled inputs among these values, in their order.
     pub(super) fn open_inputs(&self, values: impl IntoIterator<Item = Node<'a>>) -> Vec<Pending> {
         values
@@ -37,7 +137,7 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
     pub(super) fn require(
         &mut self,
         nodes: impl IntoIterator<Item = Node<'a>>,
-        check: impl FnOnce(&mut Self) -> Option<ValueType> + 'b,
+        check: impl FnOnce(&mut Self) -> CheckResult + 'b,
     ) -> TypeState {
         let mut open = Vec::new();
         for node in nodes {
@@ -48,16 +148,46 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
             }
         }
         if open.is_empty() {
-            check(self).map_or(TypeState::NoValue, TypeState::Known)
+            TypeState::checked(check(self))
         } else {
             TypeState::Open(self.defer(open, check))
         }
     }
 
+    /// Schedule a check whose result is not used as the type of a value.
+    pub(super) fn defer_effect(
+        &mut self,
+        inputs: impl IntoIterator<Item = Pending>,
+        check: impl FnOnce(&mut Self) + 'b,
+    ) {
+        self.defer(inputs, move |body| {
+            check(body);
+            Err(Stop::NoValue)
+        });
+    }
+
     pub(super) fn defer(
         &mut self,
         inputs: impl IntoIterator<Item = Pending>,
-        check: impl FnOnce(&mut Self) -> Option<ValueType> + 'b,
+        check: impl FnOnce(&mut Self) -> CheckResult + 'b,
+    ) -> Pending {
+        self.schedule_check(inputs, false, check)
+    }
+
+    /// A replacement must observe failure as well as success to keep the old binding.
+    pub(super) fn after_checks(
+        &mut self,
+        inputs: impl IntoIterator<Item = Pending>,
+        check: impl FnOnce(&mut Self) -> CheckResult + 'b,
+    ) -> Pending {
+        self.schedule_check(inputs, true, check)
+    }
+
+    fn schedule_check(
+        &mut self,
+        inputs: impl IntoIterator<Item = Pending>,
+        observe_stops: bool,
+        check: impl FnOnce(&mut Self) -> CheckResult + 'b,
     ) -> Pending {
         let inputs: HashSet<_> = inputs.into_iter().collect();
         debug_assert!(!inputs.is_empty());
@@ -70,6 +200,7 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                 remaining: inputs.len(),
                 block: self.block,
                 projections: Vec::new(),
+                observe_stops,
             },
         );
         for input in inputs {
@@ -84,16 +215,25 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
         &mut self,
         input: Pending,
         count: usize,
-        check: impl FnOnce(&mut Self) -> Option<Vec<ValueType>> + 'b,
+        check: impl FnOnce(&mut Self) -> Result<Vec<ValueType>, Stop> + 'b,
     ) -> Vec<Pending> {
         let outputs: Vec<_> = (0..count).map(|_| self.inference.operation()).collect();
         let parts = outputs.clone();
         let operation = self.defer([input], move |body| {
-            let mut types = check(body).into_iter().flatten();
-            for part in parts {
-                body.inference.resolve(part, types.next());
+            match check(body) {
+                Ok(types) if types.len() == parts.len() => {
+                    for (part, ty) in parts.into_iter().zip(types) {
+                        body.inference.resolve_check(part, Ok(ty));
+                    }
+                }
+                result => {
+                    let stop = result.err().unwrap_or(Stop::Missing);
+                    for part in parts {
+                        body.inference.resolve_check(part, Err(stop));
+                    }
+                }
             }
-            None
+            Err(Stop::NoValue)
         });
         self.deferred
             .get_mut(&operation)
@@ -106,21 +246,36 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
         &mut self,
         node: Node<'a>,
         operands: impl IntoIterator<Item = Node<'a>>,
-        check: impl FnOnce(&mut Self) -> Option<ValueType> + 'b,
+        check: impl FnOnce(&mut Self) -> CheckResult + 'b,
     ) -> bool {
         let inputs = self.open_inputs(operands);
         if inputs.is_empty() {
             return false;
         }
-        let output = self.defer(inputs, move |body| {
-            let ty = check(body);
-            if ty.is_none() {
-                body.inherit_undecided(node);
-            }
-            ty
-        });
+        let output = self.defer(inputs, check);
         self.remember_pending(node, output);
         true
+    }
+
+    /// Read the state left by a check which records some outcomes at their source site.
+    pub(super) fn run_value_check(
+        &mut self,
+        node: Node<'a>,
+        check: impl FnOnce(&mut Self) -> Option<ValueType>,
+    ) -> CheckResult {
+        let result = check(self);
+        if let Some(cause) = self.failed_operand(nodes(node)) {
+            return Err(Stop::Failed(cause));
+        }
+        if result.is_none() {
+            self.inherit_undecided(node);
+        }
+        match self.states.at(node) {
+            state @ (TypeState::Failed(_) | TypeState::Never | TypeState::Later(_)) => {
+                state.answer()
+            }
+            _ => result.ok_or(Stop::Missing),
+        }
     }
 
     pub(super) fn settle_open_types(&mut self) {
@@ -133,21 +288,29 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                     argument,
                     site,
                 } => {
+                    if let Some(Stop::Later(module)) = self.inference.stopped(argument) {
+                        self.inference.list_may_need(receiver, module);
+                        continue;
+                    }
                     let ty = self.inference.known(argument);
                     let failed = self.inference.failed(argument);
-                    self.inference
-                        .constrain(receiver, site, ty, failed, self.source, self.checked);
+                    self.constrain_element(receiver, site, ty, failed);
                 }
                 Ready::Operation { input, output } => {
                     let Some(work) = self.deferred.get_mut(&output) else {
                         continue;
                     };
-                    if self.inference.failed(input) {
-                        let work = self.deferred.remove(&output).expect("failed check");
+                    let stop = self.inference.stopped(input).or_else(|| {
+                        self.inference
+                            .failed(input)
+                            .then_some(Stop::UNCLASSIFIED_FAILURE)
+                    });
+                    if let Some(stop) = stop.filter(|_| !work.observe_stops) {
+                        let work = self.deferred.remove(&output).expect("stopped check");
                         for part in work.projections {
-                            self.inference.resolve(part, None);
+                            self.inference.resolve_check(part, Err(stop));
                         }
-                        self.inference.resolve(output, None);
+                        self.inference.resolve_check(output, Err(stop));
                     } else {
                         work.remaining -= 1;
                         if work.remaining == 0 {
@@ -156,7 +319,7 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                             self.late_slot = Some(output);
                             let result = (work.check)(self);
                             self.late_slot = None;
-                            self.inference.resolve(output, result);
+                            self.inference.resolve_check(output, result);
                         }
                     }
                 }

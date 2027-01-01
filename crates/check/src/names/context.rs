@@ -2,12 +2,12 @@
 
 use super::{
     Body, annotated_value,
-    collections::{bracket_element, dictionary_generator, tuple_items},
+    collections::{bracket_element, dictionary_generator},
     indexing::dictionary,
     nodes, tokens, words,
 };
 use crate::states::TypeState;
-use crate::types::ValueType;
+use crate::types::{TypeNames, ValueType};
 use std::{collections::HashMap, ops::Range};
 use syntax::{Element, Node, NodeKind, Token};
 
@@ -42,7 +42,7 @@ impl Route {
             Self::One(id) if *id == node.id() => Some(expected.clone()),
             Self::All => Some(expected.clone()),
             Self::Except(id) if *id != node.id() => Some(expected.clone()),
-            Self::Items(types) => Some(expected.for_type(types.get(&node.id())?.clone())),
+            Self::Items(types) => Some(expected.for_type(*types.get(&node.id())?)),
             _ => None,
         }
     }
@@ -66,7 +66,7 @@ impl Expected {
         matches!(self.direct, Direct::Literal | Direct::Append)
     }
 
-    fn for_type(&self, ty: ValueType) -> Self {
+    pub(super) fn for_type(&self, ty: ValueType) -> Self {
         Self {
             ty,
             direct: Direct::Literal,
@@ -89,6 +89,12 @@ impl<'a> Body<'a, '_> {
         Some(match parent.kind() {
             Field | Constant | Parameter => {
                 let (annotation, value) = annotated_value(parent)?;
+                if !self
+                    .types
+                    .known_annotation(annotation, |name| self.local(name).is_some())
+                {
+                    return None;
+                }
                 (
                     Route::One(value.id()),
                     Expected::literal(self.types.annotation(annotation)?)
@@ -114,14 +120,14 @@ impl<'a> Body<'a, '_> {
                     "=" if binding.is_some() => Direct::Literal,
                     op => compound(op)?,
                 };
-                (
-                    Route::One(rhs.id()),
-                    Expected {
-                        ty,
-                        direct,
-                        origin: local.type_origin.or(local.origin).map(Token::range),
-                    },
-                )
+                let origin = match &local.state {
+                    TypeState::Open(input) if self.inference.shape(*input).is_some() => {
+                        self.inference.nested_evidence_place(*input)
+                    }
+                    _ => None,
+                }
+                .or_else(|| local.type_origin.or(local.origin).map(Token::range));
+                (Route::One(rhs.id()), Expected { ty, direct, origin })
             }
             Paren if nodes(parent).all(|node| node.kind() != Generator) => {
                 (Route::All, operand(inherited)?)
@@ -132,8 +138,8 @@ impl<'a> Body<'a, '_> {
                     .is_some_and(|token| token.text() == "~") =>
             {
                 let ty = propagated(inherited)?;
-                crate::numbers::integer_type(ty)?;
-                (Route::All, Expected::literal(ty.clone()))
+                crate::types::integer_layout(ty)?;
+                (Route::All, Expected::literal(*ty))
             }
             Prefix
                 if tokens(parent)
@@ -147,11 +153,11 @@ impl<'a> Body<'a, '_> {
             }
             Conditional => (
                 Route::Except(nodes(parent).nth(1)?.id()),
-                inherited?.for_type(propagated(inherited)?.clone()),
+                inherited?.for_type(*propagated(inherited)?),
             ),
             Match => (
                 Route::One(nodes(parent).find(|child| child.kind() == Suite)?.id()),
-                inherited?.for_type(propagated(inherited)?.clone()),
+                inherited?.for_type(*propagated(inherited)?),
             ),
             Suite if match_suite => (Route::All, inherited?.clone()),
             Arm if tokens(parent).any(|token| token.text() == "=>") => {
@@ -159,25 +165,26 @@ impl<'a> Body<'a, '_> {
             }
             List | Set => (
                 Route::All,
-                inherited?.for_type(bracket_element(parent.kind(), propagated(inherited)?)?.into()),
+                inherited?.for_type(bracket_element(
+                    self.types,
+                    parent.kind(),
+                    propagated(inherited)?,
+                )?),
             ),
-            Dict => (
-                Route::All,
-                inherited?.for_type(propagated(inherited)?.clone()),
-            ),
+            Dict => (Route::All, inherited?.for_type(*propagated(inherited)?)),
             Pair => {
                 if let Some(generator) = dictionary_generator(parent) {
                     (Route::One(generator.id()), inherited?.clone())
                 } else {
                     let mut parts = nodes(parent);
-                    return dictionary_context(parts.next()?, parts.next(), inherited);
+                    return dictionary_context(self.types, parts.next()?, parts.next(), inherited);
                 }
             }
             Tuple => {
-                let kinds = tuple_items(propagated(inherited)?)?;
+                let kinds = self.types.tuple_parts(propagated(inherited)?)?;
                 let items = nodes(parent)
                     .zip(kinds)
-                    .map(|(item, ty)| (item.id(), ty.into()))
+                    .map(|(item, ty)| (item.id(), ty))
                     .collect();
                 (Route::Items(items), inherited?.clone())
             }
@@ -189,21 +196,19 @@ impl<'a> Body<'a, '_> {
 }
 
 pub(super) fn dictionary_context(
+    types: &TypeNames<'_>,
     key: Node<'_>,
     value: Option<Node<'_>>,
     inherited: Option<&Expected>,
 ) -> Option<(Route, Expected)> {
-    let (key_type, value_type) = dictionary(propagated(inherited)?)?;
-    let types = HashMap::from([
-        (key.id(), key_type.into()),
-        (value?.id(), value_type.into()),
-    ]);
+    let (key_type, value_type) = dictionary(types, propagated(inherited)?)?;
+    let types = HashMap::from([(key.id(), key_type), (value?.id(), value_type)]);
     Some((Route::Items(types), inherited?.clone()))
 }
 
 fn operand(inherited: Option<&Expected>) -> Option<Expected> {
     Some(Expected {
-        ty: propagated(inherited)?.clone(),
+        ty: *propagated(inherited)?,
         direct: Direct::Operand,
         origin: inherited?.origin.clone(),
     })
@@ -240,7 +245,9 @@ pub(super) fn function_values(function: Node<'_>) -> (Option<Node<'_>>, Option<N
             Element::Token(token) => last_token = token.text(),
             Element::Node(node) => {
                 match last_token {
-                    "->" => result = Some(node),
+                    "->" if !matches!(node.kind(), NodeKind::Suite | NodeKind::Contract) => {
+                        result = Some(node);
+                    }
                     "=" => body = Some(node),
                     _ => {}
                 }
@@ -249,4 +256,12 @@ pub(super) fn function_values(function: Node<'_>) -> (Option<Node<'_>>, Option<N
         }
     }
     (result, body)
+}
+
+/// A written result is not the implicit unit result when the parser could not read it.
+pub(super) fn damaged_result(function: Node<'_>, result: Option<Node<'_>>, errors: &[u32]) -> bool {
+    tokens(function).any(|token| token.text() == "->")
+        && result.is_none_or(|node| {
+            node.kind() == NodeKind::Error || crate::has_syntax_error(node, errors)
+        })
 }

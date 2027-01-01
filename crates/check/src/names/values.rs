@@ -1,11 +1,10 @@
 //! Track compile-time scalar values and skip reporting failures on excluded paths.
 
 use super::{Body, comparison::Comparison, flow::BlockId, nodes, tokens};
-use crate::states::TypeState;
+use crate::states::{CheckResult, Stop, TypeState};
 use crate::{
-    numbers::integer_type,
     scalar::{Integer, Known},
-    types::ValueType,
+    types::{ValueType, builtin_name, integer_layout as integer_type},
 };
 use report::{Diagnostic, Span};
 use syntax::{Node, NodeKind, Token};
@@ -69,7 +68,7 @@ impl<'a> Path<'a> {
         child: Node<'a>,
     ) -> BlockId {
         use NodeKind::*;
-        let truth = |node| body.known_value(node).and_then(Known::boolean);
+        let truth = |node| body.condition_value(node);
         let from = match (parent.kind(), child.kind(), self.previous.replace(child)) {
             (Suite, Arm, _) if self.remaining_arms.is_some() => {
                 let left = self.remaining_arms.as_mut().expect("match suite");
@@ -204,6 +203,9 @@ impl<'a> Path<'a> {
             }
             comparison.postpone_result(body, node);
         }
+        if let Some(stop) = self.logical_stop {
+            body.remember_logic_truth(node, stop);
+        }
     }
 }
 
@@ -219,6 +221,47 @@ pub(super) fn logical(node: Node<'_>) -> Option<bool> {
 }
 
 impl<'a> Body<'a, '_> {
+    fn remember_logic_truth(&mut self, node: Node<'_>, stop: bool) {
+        let mut undecided = false;
+        for operand in nodes(node) {
+            match self.condition_value(operand) {
+                Some(value) if value == stop => {
+                    self.remember_value(node, Some(Known::Bool(stop)));
+                    return;
+                }
+                None => undecided = true,
+                _ => {}
+            }
+        }
+        if !undecided {
+            self.remember_value(node, Some(Known::Bool(!stop)));
+        }
+    }
+
+    /// Reachability can be known while the types of some operands are still open.
+    pub(super) fn condition_value(&self, mut node: Node<'_>) -> Option<bool> {
+        let mut invert = false;
+        loop {
+            if matches!(
+                self.type_state(node),
+                TypeState::Failed(_) | TypeState::Never
+            ) {
+                return None;
+            }
+            if let Some(value) = self.known.get(&node.id()).and_then(|value| value.boolean()) {
+                return Some(value ^ invert);
+            }
+            match node.kind() {
+                NodeKind::Paren => node = nodes(node).next()?,
+                NodeKind::Prefix if tokens(node).next()?.text() == "not" => {
+                    invert = !invert;
+                    node = nodes(node).next()?;
+                }
+                _ => return Some(self.known_value(node)?.boolean()? ^ invert),
+            }
+        }
+    }
+
     pub(super) fn always_traps(&self, node: Node<'_>) -> bool {
         let mut parts = nodes(node);
         let Some(callee) = parts.next().filter(|part| part.kind() == NodeKind::Name) else {
@@ -247,7 +290,7 @@ impl<'a> Body<'a, '_> {
             && if name == "panic" {
                 match self.type_state(value) {
                     crate::states::TypeState::Open(_) => true,
-                    crate::states::TypeState::Known(ty) => ty.as_ref() == "str",
+                    crate::states::TypeState::Known(ty) => ty == ValueType::STR,
                     _ => false,
                 }
             } else {
@@ -258,7 +301,7 @@ impl<'a> Body<'a, '_> {
     pub(super) fn known_value(&self, node: Node<'_>) -> Option<Known> {
         if matches!(
             self.type_state(node),
-            TypeState::Failed | TypeState::Never | TypeState::Later(_)
+            TypeState::Failed(_) | TypeState::Never | TypeState::Later(_)
         ) {
             return None;
         }
@@ -272,7 +315,7 @@ impl<'a> Body<'a, '_> {
                 _ => {}
             }
         }
-        if matches!(self.type_state(node), TypeState::Known(ty) if ty.as_ref() == "char")
+        if matches!(self.type_state(node), TypeState::Known(ValueType::CHAR))
             && let Some(value) =
                 super::members::string_literal(node).and_then(super::members::one_scalar)
         {
@@ -282,7 +325,7 @@ impl<'a> Body<'a, '_> {
         let TypeState::Known(ty) = self.type_state(node) else {
             return None;
         };
-        Known::number(number, &ty)
+        Known::number(number, builtin_name(&ty))
     }
 
     pub(super) fn remember_value(&mut self, node: Node<'_>, value: Option<Known>) {
@@ -295,19 +338,25 @@ impl<'a> Body<'a, '_> {
         &mut self,
         left: Option<Known>,
         right: Option<Known>,
-        ty: &str,
+        ty: &ValueType,
         operator: Token<'_>,
         reachable: bool,
-    ) -> Option<Known> {
+    ) -> Result<Option<Known>, crate::states::Stop> {
         let op = operator.text().trim_end_matches('=');
         if matches!(op, "//" | "%") {
             return self.integer_division(left, right, ty, operator, reachable);
         }
         if reachable && (left.is_none() || right.is_none()) && integer_type(ty).is_some() {
-            self.guard_operation(operator.range(), ty.into());
+            self.guard_operation(operator.range(), *ty);
         }
-        let value = left?.arithmetic(right?, op, ty);
-        self.operation_value(value, operator, reachable)
+        match left.zip(right) {
+            Some((left, right)) => self.operation_value(
+                left.arithmetic(right, op, builtin_name(ty)),
+                operator,
+                reachable,
+            ),
+            None => Ok(None),
+        }
     }
 
     fn operation_value(
@@ -315,18 +364,17 @@ impl<'a> Body<'a, '_> {
         value: Result<Option<Known>, String>,
         operator: Token<'_>,
         reachable: bool,
-    ) -> Option<Known> {
+    ) -> Result<Option<Known>, crate::states::Stop> {
         match value {
-            Ok(value) => value,
-            Err(message) => {
-                if reachable {
-                    self.checked.diagnostics.push(
-                        Diagnostic::error("M2012", message)
-                            .at(Span::new(self.source, operator.range())),
-                    );
-                }
-                None
+            Ok(value) => Ok(value),
+            Err(message) if reachable => {
+                self.checked.diagnostics.push(
+                    Diagnostic::error("M2012", message)
+                        .at(Span::new(self.source, operator.range())),
+                );
+                Err(Stop::UNCLASSIFIED_FAILURE)
             }
+            Err(_) => Ok(None),
         }
     }
 
@@ -335,141 +383,152 @@ impl<'a> Body<'a, '_> {
         node: Node<'a>,
         inner: Node<'_>,
         reachable: bool,
-    ) -> Option<ValueType> {
-        let TypeState::Known(ty) = self.type_state(inner) else {
-            return None;
+    ) -> CheckResult {
+        let ty = if list_rejecting_prefix(node)
+            && let Some((input, shape)) = self.open_list_shape(inner)
+        {
+            self.inference.report_type_error(input);
+            shape
+        } else {
+            self.type_state(inner).answer()?
         };
         // A literal wrapper can still take context from a containing operator.
         if self.literals.number(node).is_some() {
-            return Some(ty);
+            return Ok(ty);
         }
         let known = self.known_value(inner);
-        let value =
-            if node.kind() == NodeKind::Paren {
-                known
-            } else {
-                let operator = tokens(node).next()?;
-                let op = operator.text();
-                if matches!(op, "+" | "-" | "~" | "not")
-                    && let super::rules::Rule::Later(module) =
-                        self.operator_rule(op, &ty, None, |base, _| match op {
-                            "+" | "-" => super::arithmetic::numeric(base),
-                            "~" => integer_type(base).is_some(),
-                            "not" => base == "bool",
-                            _ => false,
-                        })
-                {
-                    self.leave_to(node, module);
-                    return None;
+        let value = if node.kind() == NodeKind::Paren {
+            known
+        } else {
+            let operator = tokens(node).next().ok_or(Stop::Missing)?;
+            let op = operator.text();
+            if matches!(op, "+" | "-" | "~" | "not")
+                && let super::rules::Rule::Later(module) =
+                    self.operator_rule(op, &ty, None, |base, _| match op {
+                        "+" | "-" => super::arithmetic::numeric(base),
+                        "~" => integer_type(base).is_some(),
+                        "not" => *base == ValueType::BOOL,
+                        _ => false,
+                    })
+            {
+                return Err(Stop::Later(module));
+            }
+            match op {
+                "+" | "-" => {
+                    if !super::arithmetic::numeric(&ty) {
+                        self.unary_type_error(operator, "a numeric operand", inner, ty);
+                        return Err(Stop::UNCLASSIFIED_FAILURE);
+                    }
+                    if operator.text() == "+" {
+                        self.remember_value(node, known);
+                        return Ok(ty);
+                    }
+                    if reachable && known.is_none() && integer_type(&ty).is_some() {
+                        self.guard_operation(operator.range(), ty);
+                    }
+                    if let Some(value) = known {
+                        self.operation_value(value.negate(builtin_name(&ty)), operator, reachable)?
+                    } else {
+                        None
+                    }
                 }
-                match op {
-                    "+" | "-" => {
-                        if !super::arithmetic::numeric(&ty) {
-                            self.checked.diagnostics.push(
-                                Diagnostic::error(
-                                    "M2014",
-                                    format!(
-                                        "{} requires a numeric operand, found {ty}",
-                                        operator.text()
-                                    ),
-                                )
-                                .at(Span::new(self.source, operator.range())),
-                            );
-                            return None;
-                        }
-                        if operator.text() == "+" {
-                            self.remember_value(node, known);
-                            return Some(ty);
-                        }
-                        if reachable && known.is_none() && integer_type(&ty).is_some() {
-                            self.guard_operation(operator.range(), ty.clone());
-                        }
-                        known.and_then(|value| {
-                            self.operation_value(value.negate(&ty), operator, reachable)
-                        })
+                "not" => {
+                    if ty != ValueType::BOOL && !self.has_failure(inner) {
+                        self.unary_type_error(operator, "bool", inner, ty);
+                        return Err(Stop::UNCLASSIFIED_FAILURE);
                     }
-                    "not" => {
-                        if ty.as_ref() != "bool" && !self.has_failure(inner) {
-                            self.boolean_error(operator, &ty);
-                            return None;
-                        }
-                        known
-                            .and_then(Known::boolean)
-                            .map(|value| Known::Bool(!value))
-                    }
-                    "~" => {
-                        let Some((signed, width)) = integer_type(&ty) else {
-                            self.checked.diagnostics.push(
-                                Diagnostic::error(
-                                    "M2014",
-                                    format!("~ requires an integer operand, found {ty}"),
-                                )
-                                .at(Span::new(self.source, operator.range())),
-                            );
-                            return None;
-                        };
-                        match known {
-                            Some(Known::Integer(value)) => Some(Known::Integer(
-                                Integer::from_bits(!value.bits(), signed, width),
-                            )),
-                            _ => None,
-                        }
-                    }
-                    "move" => return Some(ty),
-                    _ => None,
+                    known
+                        .and_then(Known::boolean)
+                        .map(|value| Known::Bool(!value))
                 }
-            };
+                "~" => {
+                    let Some((signed, width)) = integer_type(&ty) else {
+                        self.unary_type_error(operator, "an integer operand", inner, ty);
+                        return Err(Stop::UNCLASSIFIED_FAILURE);
+                    };
+                    match known {
+                        Some(Known::Integer(value)) => Some(Known::Integer(Integer::from_bits(
+                            !value.bits(),
+                            signed,
+                            width,
+                        ))),
+                        _ => None,
+                    }
+                }
+                "move" => return Ok(ty),
+                _ => None,
+            }
+        };
         self.remember_value(node, value);
-        Some(ty)
+        Ok(ty)
     }
 
-    pub(super) fn check_logic(&mut self, node: Node<'a>) -> Option<ValueType> {
-        let stop = logical(node)?;
-        let first = tokens(node).next()?;
+    pub(super) fn check_logic(&mut self, node: Node<'a>) -> CheckResult {
+        let first = tokens(node).next().ok_or(Stop::Missing)?;
         let mut operators = std::iter::once(first).chain(tokens(node));
-        let mut value = Some(!stop);
         let mut last = first;
         let mut later = None;
         for child in nodes(node) {
             last = operators.next().unwrap_or(last);
             let state = self.type_state(child);
-            if let TypeState::Known(ty) = &state
-                && ty.as_ref() != "bool"
+            if let Some(ty) = self.known_or_list_shape(child)
+                && ty != ValueType::BOOL
             {
-                match self.type_rule(ty, false, |base| base == "bool") {
+                match self.type_rule(&ty, false, |base| *base == ValueType::BOOL) {
                     super::rules::Rule::Later(module) => {
                         later.get_or_insert(module);
                     }
                     _ if !self.has_failure(child) => {
-                        self.boolean_error(last, ty);
-                        return None;
+                        self.report_list_operands([child]);
+                        self.unary_type_error(last, "bool", child, ty);
+                        return Err(Stop::UNCLASSIFIED_FAILURE);
                     }
                     _ => {}
                 }
             } else if let TypeState::Later(module) = state {
                 later.get_or_insert(module);
             }
-            if value == Some(!stop) {
-                value = self.known_value(child).and_then(Known::boolean);
-            }
         }
         if let Some(module) = later {
-            self.leave_to(node, module);
-            return None;
+            return Err(Stop::Later(module));
         }
-        self.remember_value(node, value.map(Known::Bool));
-        Some("bool".into())
+        if let Some(cause) = self.failed_operand(nodes(node)) {
+            return Err(Stop::Failed(cause));
+        }
+        if !self.known.contains_key(&node.id()) {
+            self.remember_logic_truth(node, logical(node).ok_or(Stop::Missing)?);
+        }
+        Ok(ValueType::BOOL)
     }
 
-    fn boolean_error(&mut self, operator: Token<'_>, ty: &str) {
-        self.checked.diagnostics.push(
-            Diagnostic::error(
-                "M2014",
-                format!("{} requires bool, found {ty}", operator.text()),
-            )
-            .at(Span::new(self.source, operator.range())),
-        );
+    fn unary_type_error(
+        &mut self,
+        operator: Token<'a>,
+        expected: &'static str,
+        value: Node<'_>,
+        ty: ValueType,
+    ) {
+        self.type_message([self.message_type(value, ty)], move |body, [ty]| {
+            body.checked.diagnostics.push(
+                Diagnostic::error(
+                    "M2014",
+                    format!(
+                        "{} requires {expected}, found {}",
+                        operator.text(),
+                        body.types.display(&ty)
+                    ),
+                )
+                .at(Span::new(body.source, operator.range())),
+            );
+        });
     }
+}
+
+pub(super) fn list_rejecting_prefix(node: Node<'_>) -> bool {
+    node.kind() == NodeKind::Prefix
+        && tokens(node)
+            .next()
+            .is_some_and(|op| matches!(op.text(), "+" | "-" | "~" | "not"))
 }
 
 pub(super) fn prefix_module(node: Node<'_>) -> Option<&'static str> {

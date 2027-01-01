@@ -3,13 +3,14 @@
 use super::{
     Body,
     context::{Direct, Expected, assignment, compound},
+    deferred::MessageType,
     flow::{OperationKind, OperationType},
     nodes, words,
 };
 use crate::{
     inference::Pending,
     scalar::Known,
-    states::{Site, TypeState},
+    states::{Site, Stop, TypeState},
     types::ValueType,
 };
 use report::{Diagnostic, Span};
@@ -24,27 +25,61 @@ pub(super) struct ConstantPlace<'a> {
     pub(super) pending: Option<Pending>,
 }
 
+/// The spelling of a replacement value, used only when the help is short.
+pub(super) struct ConstantUpdate<'a> {
+    operator: Token<'a>,
+    value: Node<'a>,
+}
+
+impl ConstantUpdate<'_> {
+    fn advice(self, name: &str) -> Option<String> {
+        let value = self.value.text();
+        if value.chars().take(61).count() > 60 || value.contains(['\r', '\n']) {
+            return None;
+        }
+        let op = self.operator.text().strip_suffix('=')?;
+        if op.is_empty() {
+            return Some(format!("Use a new variable for {value}."));
+        }
+        let needs_parens = match self.value.kind() {
+            NodeKind::Name | NodeKind::Literal | NodeKind::Interpolated | NodeKind::Paren => false,
+            NodeKind::Chain => nodes(self.value).nth(1).is_none(),
+            _ => true,
+        };
+        Some(if needs_parens {
+            format!("Use a new variable for {name} {op} ({value}).")
+        } else {
+            format!("Use a new variable for {name} {op} {value}.")
+        })
+    }
+}
+
 impl<'a> Body<'a, '_> {
     pub(super) fn initializer_value(
         &mut self,
         name: Token<'a>,
         value: Node<'a>,
-        expected: &str,
+        expected: &ValueType,
     ) -> Option<Known> {
         if self.has_failure(value) {
             return None;
         }
         if let Some(input) = self.contract_input(value, expected, Some(name.range())) {
-            let expected = ValueType::from(expected);
-            self.defer([input], move |body| {
+            let expected = *expected;
+            self.defer_effect([input], move |body| {
                 body.initializer_value(name, value, &expected);
-                None
             });
             return None;
         }
         let actual = self.type_for_contract(value, expected)?;
-        if actual.as_ref() != expected {
-            self.assignment_error(name.text(), name.range(), expected, &actual, Some(name));
+        if !self.types.same(actual, *expected) {
+            self.assignment_value_error(
+                name.text(),
+                name.range(),
+                MessageType::at(*expected, None),
+                self.message_type(value, actual),
+                Some(name),
+            );
             return None;
         }
         (!matches!(self.type_state(value), TypeState::Later(_)))
@@ -89,38 +124,48 @@ impl<'a> Body<'a, '_> {
             self.write_expression(target, value);
             return;
         };
+        if self.reject_list_binary(node, operator, target, value) {
+            return;
+        }
+        if let TypeState::Known(expected) = self.type_state(target)
+            && let TypeState::Open(input) = self.type_state(value)
+            && let Some(shape) = self.open_list_clash(input, &expected)
+        {
+            self.inference.report_type_error(input);
+            self.binary_result(node, operator, Some(target), value, &expected, &shape);
+            return;
+        }
         if !self.open_inputs([target, value]).is_empty() {
             self.literals.hold(value);
         }
         let applied = self.require([target, value], move |body| {
-            let TypeState::Known(expected) = body.type_state(target) else {
-                return None;
-            };
+            let expected = body.type_state(target).answer()?;
             body.select_literal(
                 value,
                 &Expected {
-                    ty: expected.clone(),
+                    ty: expected,
                     direct,
                     origin: None,
                 },
             );
-            let TypeState::Known(input) = body.type_state(value) else {
-                return None;
-            };
-            let result =
-                body.binary_result(node, operator, Some(target), value, &expected, &input)?;
-            let errors = body.checked.diagnostics.len();
-            body.binary_value(
+            let input = body.type_state(value).answer()?;
+            let result = body.run_value_check(node, |body| {
+                body.binary_result(node, operator, Some(target), value, &expected, &input)
+            })?;
+            let computed = body.binary_value(
                 body.known_value(target),
                 body.known_value(value),
-                result,
+                &result,
                 operator,
                 reachable,
             );
-            if body.checked.diagnostics.len() == errors {
-                body.write_place(target, Some(result.into()));
+            if computed.is_ok() {
+                body.write_place(target, Some(result));
+            } else {
+                body.mark_failed(node);
+                return Err(Stop::UNCLASSIFIED_FAILURE);
             }
-            None
+            Err(Stop::NoValue)
         });
         if let TypeState::Later(module) = applied {
             self.literals.hold(value);
@@ -129,16 +174,23 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn write_expression(&mut self, target: Node<'a>, value: Node<'a>) {
+        if let TypeState::Known(ty) = self.type_state(value) {
+            self.apply_list_context(target, &ty, Some(value.range()));
+        }
         if let TypeState::Open(pending) = self.type_state(target)
             && let Some(owner) = self.inference.element_owner(pending)
         {
             self.element_evidence(owner, value);
         }
-        if !self.open_inputs([target, value]).is_empty() {
+        let needs_value = match self.type_state(target) {
+            TypeState::Known(expected) => self.contract_input(value, &expected, None).is_some(),
+            _ => matches!(self.type_state(value), TypeState::Open(_)),
+        };
+        if needs_value || matches!(self.type_state(target), TypeState::Open(_)) {
             self.literals.hold(value);
             self.require([target, value], move |body| {
                 body.check_place_value(target, value);
-                None
+                Err(Stop::NoValue)
             });
         } else {
             self.check_place_value(target, value);
@@ -151,11 +203,15 @@ impl<'a> Body<'a, '_> {
         };
         self.literal_context(value, Some(&expected));
         if let Some(actual) = self.type_for_contract(value, &expected) {
-            self.write_place(target, Some(actual));
+            self.write_place_with_type(target, Some(self.message_type(value, actual)));
         }
     }
 
     pub(super) fn write_place(&mut self, target: Node<'a>, actual: Option<ValueType>) {
+        self.write_place_with_type(target, actual.map(|ty| MessageType::at(ty, None)));
+    }
+
+    fn write_place_with_type(&mut self, target: Node<'a>, actual: Option<MessageType>) {
         if self.has_failure(target) || self.never(target) {
             return;
         }
@@ -170,16 +226,29 @@ impl<'a> Body<'a, '_> {
         });
         if let Some(expected) = &expected
             && let Some(actual) = actual
-            && &actual != expected
+            && !self.types.same(actual.fallback, *expected)
         {
-            self.assignment_error(
+            self.assignment_value_error(
                 target.text(),
                 target.range(),
-                expected,
-                &actual,
+                MessageType::at(*expected, None),
+                actual,
                 self.origins.get(&target.id()).copied().or(origin),
             );
             return;
+        }
+        if target.kind() == NodeKind::Name
+            && let Some(origin) = origin
+        {
+            self.forget_default_source(origin);
+        }
+        if let Some(root) = place_root(target)
+            && let Some(scope) = self
+                .scopes
+                .iter()
+                .rposition(|scope| scope.contains_key(root.text()))
+        {
+            self.clear_callable(scope, root.text());
         }
         self.operation(
             OperationKind::Write,
@@ -189,14 +258,28 @@ impl<'a> Body<'a, '_> {
         );
     }
 
+    pub(super) fn assignment_value_error(
+        &mut self,
+        name: &'a str,
+        place: Range<u32>,
+        expected: MessageType,
+        actual: MessageType,
+        origin: Option<Token<'a>>,
+    ) {
+        self.type_message([expected, actual], move |body, [expected, actual]| {
+            body.assignment_error(name, place, &expected, &actual, origin);
+        });
+    }
+
     pub(super) fn assignment_error(
         &mut self,
         name: &str,
         place: Range<u32>,
-        expected: &str,
-        actual: &str,
+        expected: &ValueType,
+        actual: &ValueType,
         origin: Option<Token<'_>>,
     ) {
+        let (expected, actual) = (self.types.display(expected), self.types.display(actual));
         let mut error = Diagnostic::error(
             "M2030",
             format!("Cannot assign {actual} to {name} of type {expected}"),
@@ -215,10 +298,14 @@ impl<'a> Body<'a, '_> {
         use NodeKind::{List, Tuple};
         let mut syntax = assignment.children();
         let mut targets = Vec::new();
+        let mut operator = None;
         for part in syntax.by_ref() {
             match part {
                 Element::Node(target) => targets.push(target),
-                Element::Token(op) if op.text().ends_with('=') => break,
+                Element::Token(op) if op.text().ends_with('=') => {
+                    operator = Some(op);
+                    break;
+                }
                 _ => {}
             }
         }
@@ -226,6 +313,7 @@ impl<'a> Body<'a, '_> {
             Element::Node(rhs) => Some(rhs),
             _ => None,
         });
+        let update = operator.zip(rhs);
         let mut rejected = false;
         targets.reverse();
         while let Some(target) = targets.pop() {
@@ -236,7 +324,11 @@ impl<'a> Body<'a, '_> {
                 continue;
             }
             if let Some(place) = self.constant_place(target) {
-                self.constant_write(place, target.kind() == NodeKind::Name, rhs);
+                self.constant_write(
+                    place,
+                    target.kind() == NodeKind::Name,
+                    update.map(|(operator, value)| ConstantUpdate { operator, value }),
+                );
                 rejected = true;
             }
         }
@@ -265,7 +357,7 @@ impl<'a> Body<'a, '_> {
             pending,
         }: ConstantPlace<'a>,
         reassign: bool,
-        rhs: Option<Node<'a>>,
+        update: Option<ConstantUpdate<'a>>,
     ) {
         if let Some(pending) = pending {
             self.inference.report_type_error(pending);
@@ -280,8 +372,8 @@ impl<'a> Body<'a, '_> {
             .at(Span::new(self.source, base.range()))
             .with_related("declared", Span::new(self.source, origin.range()))
             .with_cause(format!("{name} is a constant."));
-        if reassign && let Some(value) = rhs {
-            error = error.with_help(format!("Use a new variable for {}.", value.text()));
+        if reassign && let Some(help) = update.and_then(|update| update.advice(name)) {
+            error = error.with_help(help);
         }
         self.checked.diagnostics.push(error);
     }

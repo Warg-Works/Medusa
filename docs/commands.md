@@ -33,6 +33,7 @@ One file for each call, at most 16 MiB. The extension is `.dusa` in lower case.
 | 0 | No errors, possibly warnings |
 | 1 | Errors in the source, or `fmt --check` found another layout |
 | 2 | Wrong command line, or a file that cannot be read or written |
+| 3 | An internal checker fault (`M9002`), even if there are also source errors |
 
 ### Reading an error
 
@@ -63,34 +64,39 @@ that explains it. All errors of a file are reported together.
 | `M2002` | A name that nothing declares | Correct the spelling or declare it |
 | `M2007` | A type cannot be inferred, as for `values = []` | Annotate it: `values: list[i32] = []` |
 | `M2011` | Combining two number types could lose precision | Convert one explicitly, such as `f64(a)` |
-| `M2018` | A value cannot be indexed or iterated, or an index or slice bound is invalid | Check the collection type and the required index type or bounds |
+| `M2018` | A value cannot be indexed or iterated, or an index, range bound, or step is invalid | Check the collection type, index, bounds, or step at the marked place |
+| `M2021` | The name or value is not callable | Check what the name refers to and whether the type has a constructor |
 | `M2027` | `break` or `continue` has no enclosing loop in the same function or closure | Move it inside that loop body, or return from the function or closure |
 | `M2030` | An assignment or initializer does not fit the destination type | Supply a value of the declared type, or explicitly convert it where allowed |
 | `M2031` | Branches or loop paths leave a variable with different types | Keep one type, or use two variables |
 | `M2034` | The number or shape of assignment values does not match the targets | Supply one value per target, or unpack a value of the right shape |
+| `M2035` | A type or a module stands where a value is needed, as in `h = int` | Make a value, such as `R(...)`, or name a variant, such as `E.A` |
+| `M2036` | A function, constant, variable, or module stands where a type is needed | Name a type |
 | `M8005` | A construct of a later release | The cause names the milestone |
+| `M9002` | Medusa could not check a value | Report the marked line and your Medusa version |
 
-### Known faults
+### Numbers without a type
 
-`check` is silent about some mistakes:
+If the statement gives a numeric literal no type, it defaults to `int` (the
+same as `i64`) for an integer or `float` for a floating-point literal. Later
+statements do not change that type. After `values = [1, 2, 3]`, returning
+`values[0]` from a function that returns `i32` does not fit. Give the list a
+type where you create it:
 
-- The name of a type used as a value, such as `h = int`, or `g(R)` for a record
-  `R`.
-- Some ordinary expressions are not checked at all, such as `set()`, or `w.n`
-  where `w` is a generic record `W[int]`. A [development
-  build](development.md) stops with a crash on them.
-- A wrong use of a list whose element type is not yet known can pass: after
-  `x = []`, both `_ = sum(x)` and `x.append("a")` are accepted.
-- The values given to a record are not checked: `P(x="a", z=1)` passes for a
-  record `P` whose only field is `x: int`.
+```text
+fn f() -> i32:
+    values: list[i32] = [1, 2, 3]
+    return values[0]
+```
 
-It also rejects some correct programs. Beside a list of type `list[int]?`, or of
-a union type, an empty list written `x = []` gives `M2008`. Write its type:
-`x: list[int] = []`.
+An empty list is different. A later line can say what goes into it, as in
+`x = []` followed by `x.append(1)`.
 
-A number written without a type can be taken as `i64` too early: with
-`values = [1, 2, 3]`, `return values[0]` from a function that returns `i32` is
-rejected. Write `values: list[i32] = [1, 2, 3]`.
+### What passes without a check
+
+`check` does not yet verify the field names and types supplied to a record
+constructor. For example, `P(x="a", z=1)` passes for a record `P` whose only
+field is `x: int`.
 
 ## `build` and `run`
 

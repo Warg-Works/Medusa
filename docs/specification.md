@@ -513,6 +513,9 @@ Decisions from D-33 on stand in files of their own:
 - [D-38](specification/decisions/D-38.md): Replaceable services are ordinary parameters
 - [D-39](specification/decisions/D-39.md): `medusa fmt` leaves read-only files alone
 - [D-40](specification/decisions/D-40.md): Values that must agree give a literal its type
+- [D-41](specification/decisions/D-41.md): A number takes its default at the end of its statement
+- [D-42](specification/decisions/D-42.md): A step may have any integer type
+- [D-43](specification/decisions/D-43.md): A gap in the checker is an internal fault, never a pass
 
 ### D-1 Infer routine facts, keep properties optional
 
@@ -1020,3 +1023,6 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2027-01-01 | Added D-40: a literal takes the type of a value that it must agree with, also outside of arithmetic (1.2.3). D-39 belongs to M23 and comes with it. | The quality check and the review of M3 |
 | 2027-01-01 | 1.N3 says when a comment is on its own line, where an added comma counts, that a line is measured with the bracket that breaks, that spaces at the end of a `#` comment go, and that `fmt` leaves the comma of `write(...)` in an index alone. 1.1 says what a level of nesting is. Appendix A says which `write (` in an index can hold a type. The grammar is unchanged. | The plan of M23, from the findings of M2 |
 | 2027-01-01 | Added D-39: `medusa fmt` reports a file that the user may not write and leaves it as it is (11.2). | The plan of M23 |
+| 2027-01-01 | Added D-41: a number without a context takes its default type at the end of its statement, and later uses do not change it (1.2.3, 2.10). An empty list can also be settled as a part of a tuple, a dictionary or another value (2.10). | Planning of M26: the two clauses left open which of them holds |
+| 2027-01-01 | Added D-42: the step of a range may have any integer type, and a literal step does not take its type from the bounds (1.7.1). | The quality check of M26: an older test and the plan read 1.7.1 differently |
+| 2027-01-01 | Added D-43: a value that `check` cannot decide is an internal fault with M9002 and exit status 3, in every build. Two planted faults test it. | The second review of M26: a released `medusa` passed wrong programs in silence |

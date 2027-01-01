@@ -1,14 +1,15 @@
 //! Collect function contracts and check parameter defaults at their declaration.
 
 use super::{
-    BindingKind, Body, annotated_value, child, context::function_values, file_function, nodes,
-    tokens, words,
+    BindingKind, Body, annotated_value, child,
+    context::{damaged_result, function_values},
+    file_function, nodes, tokens, words,
 };
-use crate::states::TypeState;
+use crate::states::{CheckResult, TypeState};
 use crate::{
     declarations::compile_time,
     has_syntax_error, intact_parameters,
-    types::{TypeNames, ValueType},
+    types::{TypeNames, TypePosition, ValueType, type_positions},
 };
 use report::{Diagnostic, Span};
 use std::{collections::HashSet, ops::Range};
@@ -86,27 +87,37 @@ impl<'a> Signature<'a> {
         }
         let parameter_names: HashSet<_> = entries.iter().map(|entry| entry.name.text()).collect();
         let known = |annotation| {
+            if type_positions(annotation, TypePosition::Type).any(|(node, position)| {
+                parameter_names.contains(node.text()) && position != TypePosition::Dimension
+            }) {
+                return false;
+            }
             types.known_annotation(annotation, |name| {
                 local(name) || parameter_names.contains(name)
             })
         };
         for entry in &mut entries {
-            if !known(entry.annotation) {
+            if entry.ty.is_none() || !known(entry.annotation) {
                 entry.ty = None;
                 entry.failed_type = true;
             }
         }
         let (result, _) = function_values(function);
         let bad_result = result.is_some_and(|node| !known(node));
-        let result = result.map_or_else(
-            || Some("unit".into()),
-            |node| (!bad_result).then(|| types.annotation(node)).flatten(),
-        );
-        let failed_type = bad_result || entries.iter().any(|entry| entry.failed_type);
+        let result = if damaged_result(function, result, errors) || bad_result {
+            None
+        } else {
+            result.map_or_else(|| Some(ValueType::UNIT), |node| types.annotation(node))
+        };
+        let failed_type = result.is_none()
+            || entries.iter().any(|entry| {
+                entry.failed_type
+                    || super::value_name(entry.name.text()) == super::ValueName::Invalid
+            });
         let callable_type = if generics.is_empty() {
             result
-                .as_deref()
-                .and_then(|result| callable_type(&entries, result))
+                .as_ref()
+                .and_then(|result| callable_type(types, &entries, result))
         } else {
             None
         };
@@ -141,25 +152,61 @@ impl<'a> Parameter<'a> {
     }
 }
 
-// Callable type annotations have positional inputs, with no labels or defaults.
-fn callable_type(parameters: &[Parameter<'_>], result: &str) -> Option<ValueType> {
-    let mut text = String::from("fn(");
+impl Signature<'_> {
+    pub(super) fn has_flexible_inputs(&self) -> bool {
+        flexible_inputs(&self.parameters)
+    }
+}
+
+fn flexible_inputs(parameters: &[Parameter<'_>]) -> bool {
+    parameters.iter().any(|parameter| {
+        parameter.default.is_some()
+            || matches!(parameter.passing, Passing::Variadic | Passing::NamedOnly)
+    })
+}
+
+// Keep the declaration's calling convention when a positional type cannot express it.
+fn callable_type(
+    types: &TypeNames<'_>,
+    parameters: &[Parameter<'_>],
+    result: &ValueType,
+) -> Option<ValueType> {
+    let flexible = flexible_inputs(parameters);
+    let mut inputs = Vec::with_capacity(parameters.len());
+    let mut named = false;
     for (index, parameter) in parameters.iter().enumerate() {
-        if matches!(parameter.passing, Passing::Variadic | Passing::NamedOnly) {
-            return None;
-        }
-        if index != 0 {
-            text.push_str(", ");
+        let ty = parameter.ty?;
+        let mut before = String::new();
+        if flexible {
+            if parameter.passing == Passing::NamedOnly && !named {
+                before.push_str("*, ");
+                named = true;
+            } else if parameter.passing == Passing::Variadic {
+                before.push('*');
+                named = true;
+            }
+            before.push_str(parameter.name.text());
+            before.push_str(": ");
         }
         if let Some(access) = parameter.access {
-            text.push_str(access.text());
-            text.push(' ');
+            before.push_str(access.text());
+            before.push(' ');
         }
-        text.push_str(parameter.ty.as_deref()?);
+        let default = flexible && parameter.default.is_some();
+        let slash = flexible
+            && parameter.passing == Passing::PositionalOnly
+            && parameters
+                .get(index + 1)
+                .is_none_or(|next| next.passing != Passing::PositionalOnly);
+        let after = match (default, slash) {
+            (true, true) => " = ..., /",
+            (true, false) => " = ...",
+            (false, true) => ", /",
+            (false, false) => "",
+        };
+        inputs.push(types.callable_input(ty, before, after));
     }
-    text.push_str(") -> ");
-    text.push_str(result);
-    Some(text.into())
+    Some(types.positional_callable(inputs, *result))
 }
 
 impl<'a> Body<'a, '_> {
@@ -188,26 +235,30 @@ impl<'a> Body<'a, '_> {
                 }
             }
             let ty = match parameter.passing {
-                Passing::Variadic => parameter
-                    .ty
-                    .as_ref()
-                    .map(|ty| format!("slice[{ty}]").into()),
-                _ => parameter.ty.clone(),
+                Passing::Variadic => parameter.ty.map(|ty| self.types.apply("slice", [ty])),
+                _ => parameter.ty,
             };
             self.declare(name, BindingKind::Fixed, ty);
             if parameter.failed_type
                 && let Some(binding) = self.declared_here(name)
             {
-                binding.state = crate::states::TypeState::Failed;
+                binding.state = TypeState::Failed(crate::states::Failure::Declaration);
             }
         }
     }
 
-    pub(super) fn impure_default(&mut self, node: Node<'a>) -> Option<usize> {
-        let (annotation, value) = annotated_value(node)?;
-        let name = words(node).last()?;
-        if has_syntax_error(node, self.syntax_errors) {
-            return Some(value.id());
+    pub(super) fn check_default(&mut self, node: Node<'a>) {
+        let Some((annotation, value)) = annotated_value(node) else {
+            return;
+        };
+        let Some(name) = words(node).last() else {
+            return;
+        };
+        if self.has_failure(annotation)
+            || self.has_failure(value)
+            || has_syntax_error(node, self.syntax_errors)
+        {
+            return;
         }
         let pure = compile_time(
             value,
@@ -225,41 +276,31 @@ impl<'a> Body<'a, '_> {
                         .is_some_and(|header| header.constant)
             },
         );
-        if pure {
-            return None;
-        }
-        self.mark_failed(value);
-        self.default_error(
-            name,
-            annotation,
-            value,
-            format!(
-                "Default for {} must be a pure compile-time expression",
-                name.text()
-            ),
-        );
-        Some(value.id())
-    }
-
-    pub(super) fn check_default(&mut self, node: Node<'a>) {
-        let Some((annotation, value)) = annotated_value(node) else {
-            return;
-        };
-        if self.has_failure(value) {
+        if !pure {
+            self.mark_failed(value);
+            self.default_error(
+                name,
+                annotation,
+                value,
+                format!(
+                    "Default for {} must be a pure compile-time expression",
+                    name.text()
+                ),
+            );
             return;
         }
-        if let (Some(name), Some(expected)) =
-            (words(node).last(), self.types.annotation(annotation))
+        if let Some(expected) = self.types.annotation(annotation)
             && let Some(actual) = self.type_for_contract(value, &expected)
-            && actual != expected
+            && !self.types.same(actual, expected)
         {
             self.default_error(
                 name,
                 annotation,
                 value,
                 format!(
-                    "Default for {} has type {actual}, expected {}",
+                    "Default for {} has type {}, expected {}",
                     name.text(),
+                    self.types.display(&actual),
                     annotation.text()
                 ),
             );
@@ -269,75 +310,172 @@ impl<'a> Body<'a, '_> {
     pub(super) fn apply_list_context(
         &mut self,
         node: Node<'_>,
-        expected: &str,
+        expected: &ValueType,
         origin: Option<Range<u32>>,
     ) {
-        if !self.has_failure(node)
-            && let Some(element) = super::list_element(expected)
-            && let TypeState::Open(pending) = self.type_state(node)
-        {
-            self.inference.give_element(
-                pending,
-                element.into(),
-                origin.unwrap_or_else(|| node.range()),
-            );
+        if let TypeState::Open(pending) = self.type_state(node) {
+            self.apply_open_context(pending, expected, origin.unwrap_or_else(|| node.range()));
         }
+    }
+
+    pub(super) fn apply_open_context(
+        &mut self,
+        input: crate::inference::Pending,
+        expected: &ValueType,
+        place: Range<u32>,
+    ) {
+        use crate::inference::Shape;
+        let mut work = vec![(input, *expected)];
+        let mut seen = HashSet::new();
+        while let Some((input, ty)) = work.pop() {
+            if !seen.insert((input, self.types.canonical(ty))) {
+                continue;
+            }
+            let wrapped = self.wrapped_list_contract(input, &ty);
+            if let Some(element) = self.types.list_element(wrapped.as_ref().unwrap_or(&ty)) {
+                if let Some(item) = self.inference.stored_element(input) {
+                    work.push((item, element));
+                } else if self.inference.shape(input).is_none() {
+                    self.inference.give_element(input, element, place.clone());
+                }
+            }
+            if let Some(shape) = self.inference.shape(input) {
+                match shape {
+                    Shape::Tuple(parts) => {
+                        let types = self.types.tuple_parts(&ty);
+                        if let Some(types) = types.filter(|types| types.len() == parts.len()) {
+                            work.extend(parts.iter().zip(types).filter_map(
+                                |(part, ty)| match part {
+                                    TypeState::Open(part) => Some((*part, ty)),
+                                    _ => None,
+                                },
+                            ));
+                        }
+                    }
+                    Shape::Dict(_, TypeState::Open(value)) => {
+                        if let Some((_, ty)) = super::indexing::dictionary(self.types, &ty) {
+                            work.push((*value, ty));
+                        }
+                    }
+                    Shape::Value(TypeState::Open(value)) => work.push((*value, ty)),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn wrapped_list_contracts(
+        &self,
+        input: crate::inference::Pending,
+        ty: &ValueType,
+    ) -> impl Iterator<Item = ValueType> {
+        let targets = if self.inference.is_open_list(input)
+            && (self.types.is_option(ty) || self.types.is_union(ty))
+        {
+            self.types.literal_targets(ty)
+        } else {
+            Vec::new()
+        };
+        targets.into_iter().filter(move |target| {
+            self.types.list_element(target).is_some()
+                && self
+                    .inference
+                    .partial_type(input)
+                    .is_none_or(|shape| self.types.parts_can_match(shape, *target))
+        })
+    }
+
+    /// Infer from a wrapper only when it supplies one possible list type.
+    fn wrapped_list_contract(
+        &self,
+        input: crate::inference::Pending,
+        ty: &ValueType,
+    ) -> Option<ValueType> {
+        let mut contracts = self.wrapped_list_contracts(input, ty);
+        let first = contracts.next()?;
+        contracts.next().is_none().then_some(first)
+    }
+
+    pub(super) fn open_list_clash(
+        &self,
+        input: crate::inference::Pending,
+        ty: &ValueType,
+    ) -> Option<ValueType> {
+        let shape = self.inference.partial_type(input)?;
+        (!self.types.parts_can_match(shape, *ty)
+            && self.place_rule(&shape, ty, false) == super::rules::Rule::Refused
+            && !self
+                .types
+                .literal_targets(ty)
+                .iter()
+                .any(|target| self.types.parts_can_match(shape, *target)))
+        .then_some(shape)
     }
 
     /// A contract can decide a whole open list, but never the result of indexing it.
     pub(super) fn contract_input(
         &mut self,
         node: Node<'_>,
-        expected: &str,
+        expected: &ValueType,
         origin: Option<Range<u32>>,
     ) -> Option<crate::inference::Pending> {
         self.apply_list_context(node, expected, origin);
         let TypeState::Open(pending) = self.type_state(node) else {
             return None;
         };
-        Some(pending).filter(|&pending| {
-            self.inference
-                .incompatible_list(pending, expected)
-                .is_none()
-        })
+        Some(pending).filter(|&pending| self.open_list_clash(pending, expected).is_none())
     }
 
     pub(super) fn type_for_contract(
         &mut self,
         node: Node<'a>,
-        expected: &str,
+        expected: &ValueType,
     ) -> Option<ValueType> {
+        self.type_with_contract(node, Some(expected)).ok()
+    }
+
+    pub(super) fn type_with_contract(
+        &mut self,
+        node: Node<'a>,
+        expected: Option<&ValueType>,
+    ) -> CheckResult {
         if self.has_failure(node) {
-            return None;
+            return self.type_state(node).answer();
         }
-        if super::rules::literal_base(self.types, expected) == "char"
-            && let Some(ty) = self.character_literal(node)
+        let Some(expected) = expected else {
+            return self.type_state(node).answer();
+        };
+        if let Some(ty) = self.character_literal(node)
+            && {
+                let targets = self.types.literal_targets(expected);
+                targets.contains(&ValueType::CHAR) && !targets.contains(&ValueType::STR)
+            }
         {
             self.remember(node, ty);
         }
         self.apply_list_context(node, expected, None);
         if let TypeState::Known(ty) = self.type_state(node) {
-            return Some(self.fit_type(
+            return Ok(self.fit_type(
                 node,
                 ty,
                 expected,
                 self.literals.number(node).is_some() || node.kind() == NodeKind::Literal,
             ));
         }
-        if !expected.is_empty() && self.bare_none(node) {
-            return Some(self.fit_type(node, "None".into(), expected, true));
+        if self.bare_none(node) {
+            return Ok(self.fit_type(node, ValueType::NONE, expected, true));
         }
         if let TypeState::Open(pending) = self.type_state(node)
-            && let Some(shape) = self.inference.incompatible_list(pending, expected)
+            && let Some(shape) = self.open_list_clash(pending, expected)
         {
             // The incompatible list shape is known, even though its element is not.
             self.inference.report_type_error(pending);
-            return Some(shape);
+            return Ok(shape);
         }
-        None
+        self.type_state(node).answer()
     }
 
-    fn bare_none(&self, mut node: Node<'_>) -> bool {
+    pub(super) fn bare_none(&self, mut node: Node<'_>) -> bool {
         while node.kind() == NodeKind::Paren {
             let Some(inner) = nodes(node).next() else {
                 return false;
@@ -353,16 +491,15 @@ impl<'a> Body<'a, '_> {
         &mut self,
         node: Node<'a>,
         actual: ValueType,
-        expected: &str,
+        expected: &ValueType,
         literal: bool,
     ) -> ValueType {
-        if !expected.is_empty()
-            && actual.as_ref() != expected
+        if !self.types.same(actual, *expected)
             && let super::rules::Rule::Later(module) = self.place_rule(&actual, expected, literal)
         {
             self.leave_to(node, module);
             self.literals.hold(node);
-            return expected.into();
+            return *expected;
         }
         actual
     }

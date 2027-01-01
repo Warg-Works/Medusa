@@ -3,44 +3,69 @@
 use super::{
     Body,
     arithmetic::numeric,
-    calls::top_level,
     context::{Direct, Expected},
+    deferred::MessageType,
     indexing::dictionary,
-    list_element, nodes,
+    nodes,
 };
 use crate::states::TypeState;
 use crate::{
-    numbers::{Number, integer_type},
-    types::{ValueType, scalar_type},
+    inference::{Pending, Shape},
+    types::{TypeNames, ValueType, builtin_name, integer_layout as integer_type, scalar_type},
 };
 use report::{Diagnostic, Span};
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 use syntax::{Node, NodeKind};
 
-/// A bracket literal that has no evidence for an element type yet.
-pub(super) const EMPTY_LIST: &str = "list[?]";
-
-pub(super) fn tuple_items(ty: &str) -> Option<impl Iterator<Item = &str>> {
-    let items = ty.strip_prefix("tuple[")?.strip_suffix(']')?;
-    Some(top_level(items, ',').map(str::trim))
+/// A clash known from the list's nesting; later evidence can improve its wording.
+struct ItemClash<'a> {
+    item: Node<'a>,
+    origin: Option<Range<u32>>,
+    wanted: ValueType,
+    found: ValueType,
+    open: Pending,
+    open_is_item: bool,
 }
 
-fn array_items(ty: &str) -> Option<(&str, &str)> {
-    let items = ty.strip_prefix("array[")?.strip_suffix(']')?;
-    let mut parts = top_level(items, ',');
-    Some((parts.next()?.trim(), parts.next()?.trim()))
+/// A candidate's expected types in the literal's source order.
+enum CollectionContract {
+    Element(ValueType),
+    Pair(ValueType, ValueType),
+    Tuple(Vec<ValueType>),
 }
 
-pub(super) fn bracket_element(kind: NodeKind, ty: &str) -> Option<&str> {
+impl CollectionContract {
+    fn item(&self, index: usize) -> ValueType {
+        match self {
+            Self::Element(item) => *item,
+            Self::Pair(key, value) => {
+                if index.is_multiple_of(2) {
+                    *key
+                } else {
+                    *value
+                }
+            }
+            Self::Tuple(items) => items[index],
+        }
+    }
+}
+
+pub(super) fn bracket_element(
+    types: &TypeNames<'_>,
+    kind: NodeKind,
+    ty: &ValueType,
+) -> Option<ValueType> {
     match kind {
-        NodeKind::List => list_element(ty).or_else(|| array_items(ty).map(|(element, _)| element)),
-        NodeKind::Set => ty.strip_prefix("set[")?.strip_suffix(']'),
+        NodeKind::List => types
+            .list_element(ty)
+            .or_else(|| types.applied_part(ty, "array", 0)),
+        NodeKind::Set => types.applied_part(ty, "set", 0),
         _ => None,
     }
 }
 
-pub(super) fn generated_item(ty: &str) -> Option<&str> {
-    ty.strip_prefix("generator[")?.strip_suffix(']')
+pub(super) fn generated_item(types: &TypeNames<'_>, ty: &ValueType) -> Option<ValueType> {
+    types.applied_part(ty, "generator", 0)
 }
 
 pub(super) fn dictionary_generator(pair: Node<'_>) -> Option<Node<'_>> {
@@ -64,6 +89,419 @@ pub(super) fn dictionary_operands(literal: Node<'_>) -> impl Iterator<Item = Nod
 }
 
 impl<'a> Body<'a, '_> {
+    /// An invalid operation does not require types for the anonymous literals it consumes.
+    pub(super) fn abandon_failed_literal_inputs(&mut self, node: Node<'a>) {
+        use NodeKind::*;
+        let mut work: Vec<_> = match node.kind() {
+            Dict => dictionary_operands(node).collect(),
+            Match => super::conditions::match_values(node).collect(),
+            Field | Constant | Parameter => {
+                let Some((annotation, value)) = super::annotated_value(node) else {
+                    return;
+                };
+                if !self.has_failure(annotation) {
+                    return;
+                }
+                vec![value]
+            }
+            Paren | Prefix | Binary | Comparison | Chain | Arguments | Argument | Brackets
+            | List | Set | Tuple | Conditional => nodes(node).collect(),
+            _ => return,
+        };
+        while let Some(value) = work.pop() {
+            if let TypeState::Open(input) = self.type_state(value) {
+                self.inference.abandon_anonymous_list(input);
+            } else if matches!(value.kind(), Arguments | Argument | Brackets) {
+                work.extend(nodes(value));
+            }
+        }
+    }
+
+    /// Join the item types of independently evaluated list values.
+    pub(super) fn join_open_lists(&mut self, values: &[Node<'a>]) -> Option<Pending> {
+        let (&first, rest) = values.split_first()?;
+        let pending = values
+            .iter()
+            .map(|&value| match self.type_state(value) {
+                TypeState::Open(input) if self.inference.is_open_list(input) => Some(input),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let input = *pending.first()?;
+        rest.iter()
+            .all(|&other| {
+                self.agree_value_parts(
+                    self.type_state(first),
+                    self.type_state(other),
+                    other.range(),
+                )
+            })
+            .then_some(input)
+    }
+
+    /// Choices share the element types of corresponding parts, not their bindings.
+    pub(super) fn join_value_parts(&mut self, values: &[Node<'a>]) -> Option<Shape> {
+        let (&first, rest) = values.split_first()?;
+        let state = self.type_state(first);
+        for &node in rest {
+            if !self.agree_value_parts(state.clone(), self.type_state(node), node.range()) {
+                return None;
+            }
+        }
+        values
+            .iter()
+            .find_map(|&value| match self.states.at(value) {
+                TypeState::Open(input) => self.inference.shape(input).cloned(),
+                _ => None,
+            })
+    }
+
+    pub(super) fn agree_value_parts(
+        &mut self,
+        first: TypeState,
+        other: TypeState,
+        place: Range<u32>,
+    ) -> bool {
+        let mut work = vec![(first, other)];
+        let mut related = HashSet::new();
+        let mut links = Vec::new();
+        let mut contracts = Vec::new();
+        while let Some((first, other)) = work.pop() {
+            match (
+                first.resolve(&self.inference),
+                other.resolve(&self.inference),
+            ) {
+                (TypeState::Open(a), TypeState::Open(b)) => {
+                    if self.inference.same_type(a, b) || !related.insert((a, b)) {
+                        continue;
+                    }
+                    if self.inference.is_open_list(a) && self.inference.is_open_list(b) {
+                        if let (Some(a), Some(b)) = (
+                            self.inference.element_shape(a),
+                            self.inference.element_shape(b),
+                        ) {
+                            work.push((TypeState::Open(a), TypeState::Open(b)));
+                        }
+                        links.push((a, b));
+                        continue;
+                    }
+                    match (self.inference.shape(a), self.inference.shape(b)) {
+                        (Some(Shape::Tuple(a)), Some(Shape::Tuple(b))) if a.len() == b.len() => {
+                            work.extend(a.iter().cloned().zip(b.iter().cloned()));
+                        }
+                        (Some(Shape::Dict(ka, a)), Some(Shape::Dict(kb, b)))
+                            if self.types.same(*ka, *kb) =>
+                        {
+                            work.push((a.clone(), b.clone()));
+                        }
+                        _ => return false,
+                    }
+                }
+                (TypeState::Open(input), TypeState::Known(ty))
+                | (TypeState::Known(ty), TypeState::Open(input)) => {
+                    if self.inference.is_open_list(input)
+                        && self.open_list_clash(input, &ty).is_none()
+                    {
+                        contracts.push((input, ty));
+                    } else {
+                        match self.inference.shape(input) {
+                            Some(Shape::Tuple(parts)) => {
+                                let Some(types) = self
+                                    .types
+                                    .tuple_parts(&ty)
+                                    .filter(|types| types.len() == parts.len())
+                                else {
+                                    return false;
+                                };
+                                work.extend(
+                                    parts
+                                        .iter()
+                                        .cloned()
+                                        .zip(types.into_iter().map(TypeState::Known)),
+                                );
+                            }
+                            Some(Shape::Dict(key, value)) => {
+                                let Some((_, item)) = dictionary(self.types, &ty)
+                                    .filter(|(other, _)| self.types.same(*key, *other))
+                                else {
+                                    return false;
+                                };
+                                work.push((value.clone(), TypeState::Known(item)));
+                            }
+                            _ => return false,
+                        }
+                    }
+                }
+                (TypeState::Known(a), TypeState::Known(b)) if self.types.same(a, b) => {}
+                _ => return false,
+            }
+        }
+        if !links
+            .into_iter()
+            .all(|(a, b)| self.inference.unify_lists(a, b))
+        {
+            return false;
+        }
+        for (input, ty) in contracts {
+            self.apply_open_context(input, &ty, place.clone());
+        }
+        true
+    }
+
+    pub(super) fn constrain_dictionary_values(
+        &mut self,
+        values: &[Node<'a>],
+        expected: Option<&Expected>,
+    ) {
+        let items = || values.iter().copied().skip(1).step_by(2);
+        let context = expected
+            .and_then(|expected| {
+                dictionary(self.types, &expected.ty)
+                    .map(|(_, value)| (value, expected.origin.clone()))
+            })
+            .or_else(|| {
+                items().find_map(|item| match self.type_state(item) {
+                    TypeState::Known(ty) => Some((ty, Some(item.range()))),
+                    _ => None,
+                })
+            });
+        if let Some((ty, origin)) = context {
+            for item in items() {
+                self.apply_list_context(item, &ty, origin.clone());
+            }
+        } else {
+            self.join_value_parts(&items().collect::<Vec<_>>());
+        }
+    }
+
+    pub(super) fn open_collection_shape(
+        &self,
+        literal: Node<'_>,
+        values: &[Node<'a>],
+    ) -> Option<Shape> {
+        if !values
+            .iter()
+            .any(|&value| matches!(self.type_state(value), TypeState::Open(_)))
+        {
+            return None;
+        }
+        match literal.kind() {
+            NodeKind::Tuple => Some(Shape::Tuple(
+                values.iter().map(|&node| self.type_state(node)).collect(),
+            )),
+            NodeKind::List | NodeKind::Set => Some(Shape::Items(
+                if literal.kind() == NodeKind::List {
+                    "list"
+                } else {
+                    "set"
+                },
+                values.iter().map(|&node| self.type_state(node)).collect(),
+            )),
+            NodeKind::Dict => {
+                let first = nodes(literal).next()?;
+                let (key, value) = if let Some(generator) = dictionary_generator(first) {
+                    (nodes(first).next()?, nodes(generator).next()?)
+                } else {
+                    (*values.first()?, *values.get(1)?)
+                };
+                let TypeState::Known(key) = self.type_state(key) else {
+                    return None;
+                };
+                Some(Shape::Dict(key, self.type_state(value)))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn open_generator_list(
+        &mut self,
+        literal: Node<'a>,
+        expected: Option<&Expected>,
+        values: &[Node<'a>],
+    ) -> bool {
+        if literal.kind() != NodeKind::List
+            || expected.is_some_and(|expected| self.types.list_element(&expected.ty).is_none())
+            || !matches!(values, [only] if only.kind() == NodeKind::Generator)
+        {
+            return false;
+        }
+        let generator = values[0];
+        let TypeState::Open(output) = self.type_state(generator) else {
+            return false;
+        };
+        let Some(Shape::Generator(TypeState::Open(item))) = self.inference.shape(output) else {
+            return false;
+        };
+        let item = *item;
+        if !self.inference.is_open_list(item) && self.inference.shape(item).is_none() {
+            return false;
+        }
+        let list = self.inference.list_literal(literal);
+        if !self.inference.nest(list, Some(item), generator) {
+            self.inference.depend(
+                list,
+                item,
+                nodes(generator).next().expect("generator value"),
+            );
+        }
+        self.remember_pending(literal, list);
+        true
+    }
+
+    /// Pass an enclosing option, refinement or union's item contracts to a literal.
+    pub(super) fn collection_context(
+        &self,
+        node: Node<'_>,
+        expected: &Expected,
+    ) -> Option<Expected> {
+        if !expected.constrains_list()
+            || !matches!(
+                node.kind(),
+                NodeKind::List | NodeKind::Set | NodeKind::Tuple | NodeKind::Dict
+            )
+        {
+            return None;
+        }
+        let targets = self.collection_targets(node, expected);
+        let mut candidates = targets.into_iter();
+        let first = candidates.next()?;
+        candidates
+            .next()
+            .is_none()
+            .then(|| expected.for_type(first))
+    }
+
+    fn collection_targets(&self, node: Node<'_>, expected: &Expected) -> Vec<ValueType> {
+        if !expected.constrains_list()
+            || !matches!(
+                node.kind(),
+                NodeKind::List | NodeKind::Set | NodeKind::Tuple | NodeKind::Dict
+            )
+        {
+            return Vec::new();
+        }
+        self.types
+            .literal_targets(&expected.ty)
+            .into_iter()
+            .filter(|ty| {
+                !self.types.same(*ty, expected.ty)
+                    && has_collection_shape(self.types, node.kind(), ty)
+            })
+            .collect()
+    }
+
+    pub(super) fn union_collection(
+        &mut self,
+        node: Node<'a>,
+        values: &[Node<'a>],
+        expected: &Expected,
+    ) -> Option<Option<ValueType>> {
+        let targets = self.collection_targets(node, expected);
+        if targets.len() < 2
+            || values.is_empty()
+            || values
+                .iter()
+                .any(|value| value.kind() == NodeKind::Generator)
+        {
+            return None;
+        }
+        let inputs = self.open_inputs(values.iter().copied());
+        if inputs.is_empty() {
+            return Some(self.choose_collection_type(node, values, targets, expected));
+        }
+        for &value in values {
+            self.literals.hold(value);
+        }
+        let expected = expected.clone();
+        let values = values.to_vec();
+        let output = self.defer(inputs, move |body| {
+            body.run_value_check(node, |body| {
+                body.choose_collection_type(node, &values, targets, &expected)
+            })
+        });
+        self.remember_pending(node, output);
+        Some(None)
+    }
+
+    fn choose_collection_type(
+        &mut self,
+        node: Node<'a>,
+        values: &[Node<'a>],
+        targets: Vec<ValueType>,
+        expected: &Expected,
+    ) -> Option<ValueType> {
+        use super::rules::Rule;
+        let mut viable: Vec<_> = targets
+            .iter()
+            .filter_map(|&ty| {
+                let contract = match node.kind() {
+                    NodeKind::Tuple => CollectionContract::Tuple(
+                        self.types
+                            .tuple_parts(&ty)
+                            .filter(|parts| parts.len() == values.len())?,
+                    ),
+                    NodeKind::Dict => {
+                        let (key, value) = dictionary(self.types, &ty)?;
+                        CollectionContract::Pair(key, value)
+                    }
+                    _ => {
+                        if self
+                            .types
+                            .applied_part(&ty, "array", 1)
+                            .and_then(|count| self.types.integer_argument(count))
+                            .is_some_and(|count| count != values.len() as u128)
+                        {
+                            return None;
+                        }
+                        CollectionContract::Element(bracket_element(self.types, node.kind(), &ty)?)
+                    }
+                };
+                Some((ty, contract))
+            })
+            .collect();
+        if viable.is_empty() {
+            return self.collection_literal(node, Some(&expected.for_type(*targets.first()?)));
+        }
+        for (index, &item) in values.iter().enumerate() {
+            let TypeState::Known(actual) = self.type_state(item) else {
+                return None;
+            };
+            viable.retain(|(_, contract)| {
+                let ty = contract.item(index);
+                self.literals.untyped(item).is_some_and(|number| {
+                    self.types
+                        .literal_targets(&ty)
+                        .iter()
+                        .any(|target| number.fits(builtin_name(target)) == Some(true))
+                }) || (self.character_literal(item).is_some()
+                    && self.types.literal_targets(&ty).contains(&ValueType::CHAR))
+                    || self.place_rule(&actual, &ty, false) != Rule::Refused
+            });
+            if viable.is_empty() {
+                let diagnostic = Diagnostic::error(
+                    "M2008",
+                    format!(
+                        "Element has type {}; no member of {} fits the literal",
+                        self.types.display(&actual),
+                        self.types.display(&expected.ty)
+                    ),
+                );
+                let origin = expected.origin.clone();
+                self.value_error(node, [], move |body, []| {
+                    body.at_item(item.range(), diagnostic, origin)
+                });
+                return None;
+            }
+        }
+        let ty = viable[0].0;
+        let expected = expected.for_type(ty);
+        if node.kind() == NodeKind::Dict {
+            self.dictionary_literal(node, Some(&expected))
+        } else {
+            self.collection_literal(node, Some(&expected))
+        }
+    }
+
     /// An unknown element type does not hide a clash in the number of list layers.
     pub(super) fn list_shape_conflict(
         &mut self,
@@ -71,36 +509,86 @@ impl<'a> Body<'a, '_> {
         expected: Option<&Expected>,
         items: &[Node<'a>],
     ) -> bool {
-        if literal.kind() != NodeKind::List
-            || expected.is_some_and(|expected| {
-                !matches!(expected.direct, Direct::Compound { .. })
-                    && bracket_element(literal.kind(), &expected.ty).is_some()
-            })
+        let expected =
+            expected.filter(|expected| !matches!(expected.direct, Direct::Compound { .. }));
+        let (start, step, supplied) = match literal.kind() {
+            NodeKind::List | NodeKind::Set => (
+                0,
+                1,
+                expected
+                    .and_then(|expected| bracket_element(self.types, literal.kind(), &expected.ty)),
+            ),
+            NodeKind::Dict => (
+                1,
+                2,
+                expected.and_then(|expected| {
+                    dictionary(self.types, &expected.ty).map(|(_, value)| value)
+                }),
+            ),
+            _ => return false,
+        };
+        if items
+            .iter()
+            .any(|&item| self.has_failure(item) || self.never(item))
         {
             return false;
         }
-        let Some((&first, rest)) = items.split_first() else {
+        let mut items = items.iter().copied().skip(start).step_by(step);
+        let Some(first) = items.next() else {
             return false;
         };
         let first_type = self.type_state(first);
-        let conflict = rest.iter().find_map(|&item| {
-            let (wanted, found) = match (&first_type, self.type_state(item)) {
-                (TypeState::Open(open), TypeState::Known(ty)) => {
-                    (self.inference.incompatible_list(*open, &ty)?, ty)
-                }
-                (TypeState::Known(ty), TypeState::Open(open)) => {
-                    (ty.clone(), self.inference.incompatible_list(open, ty)?)
-                }
-                _ => return None,
-            };
-            Some((item, wanted, found))
-        });
-        if let Some((item, wanted, found)) = conflict
-            && !items
-                .iter()
-                .any(|&item| self.has_failure(item) || self.never(item))
-        {
-            self.item_error(item, &wanted, &found, Some(first.range()));
+        let conflict = if let Some(ty) = supplied {
+            std::iter::once(first).chain(items).find_map(|item| {
+                let TypeState::Open(open) = self.type_state(item) else {
+                    return None;
+                };
+                Some(ItemClash {
+                    item,
+                    origin: expected.and_then(|expected| expected.origin.clone()),
+                    wanted: ty,
+                    found: self.open_list_clash(open, &ty)?,
+                    open,
+                    open_is_item: true,
+                })
+            })
+        } else {
+            items.find_map(|item| {
+                let (wanted, found, open, open_is_item) = match (&first_type, self.type_state(item))
+                {
+                    (TypeState::Open(open), TypeState::Known(ty)) => {
+                        (self.open_list_clash(*open, &ty)?, ty, *open, false)
+                    }
+                    (TypeState::Known(ty), TypeState::Open(open)) => {
+                        (*ty, self.open_list_clash(open, ty)?, open, true)
+                    }
+                    _ => return None,
+                };
+                Some(ItemClash {
+                    item,
+                    origin: Some(first.range()),
+                    wanted,
+                    found,
+                    open,
+                    open_is_item,
+                })
+            })
+        };
+        if let Some(conflict) = conflict {
+            self.inference.report_type_error(conflict.open);
+            let message_types = [
+                MessageType::at(
+                    conflict.wanted,
+                    (!conflict.open_is_item).then_some(conflict.open),
+                ),
+                MessageType::at(
+                    conflict.found,
+                    conflict.open_is_item.then_some(conflict.open),
+                ),
+            ];
+            self.value_error(literal, message_types, move |body, [wanted, found]| {
+                body.item_diagnostic(conflict.item.range(), wanted, found, conflict.origin)
+            });
             true
         } else {
             false
@@ -116,17 +604,20 @@ impl<'a> Body<'a, '_> {
         // No element type can make an empty list fit a scalar contract.
         if literal.kind() != NodeKind::List
             || expected.is_some_and(|expected| {
-                array_items(&expected.ty).is_some()
+                self.types.applied_part(&expected.ty, "array", 1).is_some()
                     || (items.is_empty()
                         && expected.constrains_list()
-                        && scalar_type(&expected.ty))
+                        && scalar_type(builtin_name(&expected.ty)))
             })
             || !items.iter().all(|&item| {
-                matches!(self.type_state(item), TypeState::Open(input) if self.inference.is_open_list(input))
+                matches!(self.type_state(item), TypeState::Open(input)
+                    if self.inference.is_open_list(input) || self.inference.shape(input).is_some())
             })
         {
             return false;
         }
+        // The items have one type but are still separate values.
+        self.join_value_parts(items);
         let list = self.inference.list_literal(literal);
         self.remember_pending(literal, list);
         for &item in items {
@@ -143,8 +634,16 @@ impl<'a> Body<'a, '_> {
     ) -> Option<ValueType> {
         let value = nodes(node).next()?;
         let items = key.into_iter().chain([value]);
-        if items.clone().any(|item| self.has_failure(item)) {
-            self.mark_failed(node);
+        if nodes(node)
+            .skip(1)
+            .chain(items.clone())
+            .any(|part| self.never(part))
+        {
+            self.states.set(node, TypeState::Never);
+            return None;
+        }
+        if let Some(cause) = self.failed_operand(items.clone()) {
+            self.states.set(node, TypeState::Failed(cause));
             return None;
         }
         if let TypeState::Later(module) = self.first_later(items.clone()) {
@@ -156,24 +655,41 @@ impl<'a> Body<'a, '_> {
             let item = if let Some(key) = key {
                 let contract = expected
                     .as_ref()
-                    .and_then(|expected| dictionary(&expected.ty));
+                    .and_then(|expected| dictionary(body.types, &expected.ty));
                 let origin = expected
                     .as_ref()
                     .and_then(|expected| expected.origin.clone());
-                let key_type =
-                    body.dictionary_item([key], contract.map(|(key, _)| key), origin.clone())?;
-                let value_type =
-                    body.dictionary_item([value], contract.map(|(_, value)| value), origin)?;
-                format!("tuple[{key_type}, {value_type}]").into()
+                let key_type = body.dictionary_item(
+                    node,
+                    [key],
+                    contract.as_ref().map(|(key, _)| key),
+                    origin.clone(),
+                )?;
+                let value_type = body.dictionary_item(
+                    node,
+                    [value],
+                    contract.as_ref().map(|(_, value)| value),
+                    origin,
+                )?;
+                body.types.apply("tuple", [key_type, value_type])
             } else {
                 let TypeState::Known(ty) = body.type_state(value) else {
                     return None;
                 };
                 ty
             };
-            Some(format!("generator[{item}]").into())
+            Some(body.types.apply("generator", [item]))
         };
-        if self.defer_value(node, items, result.clone()) {
+        let deferred = result.clone();
+        if self.defer_value(node, items, move |body| {
+            body.run_value_check(node, deferred)
+        }) {
+            if key.is_none()
+                && let TypeState::Open(output) = self.states.at(node)
+            {
+                self.inference
+                    .remember_shape(output, Shape::Generator(self.type_state(value)));
+            }
             None
         } else {
             result(self)
@@ -198,10 +714,9 @@ impl<'a> Body<'a, '_> {
             let TypeState::Known(ty) = self.type_state(generator) else {
                 return None;
             };
-            let pair = generated_item(&ty)?
-                .strip_prefix("tuple[")?
-                .strip_suffix(']')?;
-            return Some(format!("dict[{pair}]").into());
+            let item = generated_item(self.types, &ty)?;
+            let [key, value] = self.types.tuple_parts(&item)?.try_into().ok()?;
+            return Some(self.types.dictionary(key, value));
         }
         let parts: Vec<_> = pairs
             .filter_map(|pair| {
@@ -209,31 +724,39 @@ impl<'a> Body<'a, '_> {
                 Some((items.next()?, items.next()?))
             })
             .collect();
-        let contract = expected.and_then(|expected| dictionary(&expected.ty));
+        let contract = expected.and_then(|expected| dictionary(self.types, &expected.ty));
         let origin = expected.and_then(|expected| expected.origin.clone());
         let key = self.dictionary_item(
+            literal,
             parts.iter().map(|&(key, _)| key),
-            contract.map(|(key, _)| key),
+            contract.as_ref().map(|(key, _)| key),
             origin.clone(),
         )?;
+        if expected.is_none()
+            && self.defer_optional_peers(literal, parts.iter().map(|&(_, value)| value))
+        {
+            return None;
+        }
         let value = self.dictionary_item(
+            literal,
             parts.iter().map(|&(_, value)| value),
-            contract.map(|(_, value)| value),
+            contract.as_ref().map(|(_, value)| value),
             origin,
         )?;
-        Some(format!("dict[{key}, {value}]").into())
+        Some(self.types.dictionary(key, value))
     }
 
     fn dictionary_item(
         &mut self,
+        owner: Node<'_>,
         items: impl IntoIterator<IntoIter: Clone, Item = Node<'a>>,
-        expected: Option<&str>,
+        expected: Option<&ValueType>,
         origin: Option<Range<u32>>,
     ) -> Option<ValueType> {
         let items = items.into_iter();
         let first = items.clone().next()?;
         let (ty, origin) = if let Some(expected) = expected {
-            (expected.into(), origin.or_else(|| Some(first.range())))
+            (*expected, origin.or_else(|| Some(first.range())))
         } else {
             let (anchor, ty) = self.collection_anchor(first, items.clone().skip(1))?;
             (ty, Some(anchor.range()))
@@ -241,11 +764,14 @@ impl<'a> Body<'a, '_> {
         for item in items {
             if self.has_failure(item) || self.never(item) || !self.literal_context(item, Some(&ty))
             {
+                if let TypeState::Failed(cause) = self.type_state(item) {
+                    self.states.set(owner, TypeState::Failed(cause));
+                }
                 return None;
             }
             let actual = self.type_for_contract(item, &ty)?;
-            if actual != ty {
-                self.item_error(item, &ty, &actual, origin);
+            if !self.types.same(actual, ty) {
+                self.item_error(owner, item, &ty, &actual, origin);
                 return None;
             }
         }
@@ -265,7 +791,8 @@ impl<'a> Body<'a, '_> {
         if literal.kind() == NodeKind::Tuple {
             return self.tuple_literal(literal, expected);
         }
-        let supplied = expected.and_then(|expected| bracket_element(literal.kind(), &expected.ty));
+        let supplied =
+            expected.and_then(|expected| bracket_element(self.types, literal.kind(), &expected.ty));
         if let Some(generator) = nodes(literal)
             .next()
             .filter(|node| node.kind() == NodeKind::Generator)
@@ -273,70 +800,74 @@ impl<'a> Body<'a, '_> {
             let TypeState::Known(ty) = self.type_state(generator) else {
                 return None;
             };
-            let item = generated_item(&ty)?;
-            if let Some(supplied) = supplied
-                && item != supplied
+            let item = generated_item(self.types, &ty)?;
+            if let Some(supplied) = supplied.as_ref()
+                && !self.types.same(item, *supplied)
             {
                 self.item_error(
+                    literal,
                     nodes(generator).next()?,
                     supplied,
-                    item,
+                    &item,
                     expected.and_then(|expected| expected.origin.clone()),
                 );
                 return None;
             }
-            let kind = if literal.kind() == NodeKind::Set {
-                "set"
-            } else {
-                "list"
-            };
-            return Some(format!("{kind}[{item}]").into());
+            return Some(self.bracket_type(literal.kind(), item));
         }
         let mut items = nodes(literal);
         let anchor = items.next();
         let mut origin = expected.and_then(|expected| expected.origin.clone());
         let element = if let Some(ty) = supplied {
-            ValueType::from(ty)
+            ty
         } else if let Some(first) = anchor {
             let (anchor, first_ty) = self.collection_anchor(first, items)?;
             origin = Some(anchor.range());
+            self.remember_list_default(literal, anchor, &first_ty);
             first_ty
         } else {
-            return expected.map(|_| EMPTY_LIST.into());
+            return expected.map(|_| self.types.list(self.types.open_part()));
         };
         for item in nodes(literal) {
             if !self.literal_context(item, Some(&element)) {
                 return None;
             }
             let actual = self.type_for_contract(item, &element)?;
-            if actual != element {
-                self.item_error(item, &element, &actual, origin);
+            if !self.types.same(actual, element) {
+                self.item_error(literal, item, &element, &actual, origin);
                 return None;
             }
         }
+        if supplied.is_none()
+            && let TypeState::Later(module) = self.first_later(nodes(literal))
+        {
+            self.leave_to(literal, module);
+            return None;
+        }
         if let Some(expected) = expected
             && literal.kind() == NodeKind::List
-            && let Some((_, count)) = array_items(&expected.ty)
+            && let Some(count) = self.types.applied_part(&expected.ty, "array", 1)
         {
             let have = nodes(literal).count();
-            if let Some(count) = (Number {
-                text: count,
-                negative: false,
-            })
-            .integer_magnitude()
-                && count != have as u128
-            {
+            let Some(count) = self.types.integer_argument(count) else {
+                self.leave_to(literal, "M7");
+                return None;
+            };
+            if count != have as u128 {
                 self.length_error(literal, "Array", count, have);
                 return None;
             }
-            Some(expected.ty.clone())
+            Some(expected.ty)
         } else {
-            let kind = if literal.kind() == NodeKind::Set {
-                "set"
-            } else {
-                "list"
-            };
-            Some(format!("{kind}[{element}]").into())
+            Some(self.bracket_type(literal.kind(), element))
+        }
+    }
+
+    fn bracket_type(&self, kind: NodeKind, element: ValueType) -> ValueType {
+        if kind == NodeKind::Set {
+            self.types.apply("set", [element])
+        } else {
+            self.types.list(element)
         }
     }
 
@@ -375,58 +906,77 @@ impl<'a> Body<'a, '_> {
         literal: Node<'a>,
         expected: Option<&Expected>,
     ) -> Option<ValueType> {
-        let expected_items = expected.and_then(|expected| tuple_items(&expected.ty));
+        let expected_items = expected.and_then(|expected| self.types.tuple_parts(&expected.ty));
         let items: Vec<_> = nodes(literal).collect();
         let origin = expected.and_then(|expected| expected.origin.clone());
         if let Some(parts) = expected_items {
-            let parts: Vec<_> = parts.collect();
             if parts.len() != items.len() {
                 self.length_error(literal, "Tuple", parts.len() as u128, items.len());
                 return None;
             }
             let mut wrong = false;
             for (item, part) in items.into_iter().zip(parts) {
-                if let Some(actual) = self.type_for_contract(item, part)
-                    && actual.as_ref() != part
+                if let Some(actual) = self.type_for_contract(item, &part)
+                    && !self.types.same(actual, part)
                 {
-                    self.item_error(item, part, &actual, origin.clone());
+                    self.item_error(literal, item, &part, &actual, origin.clone());
                     wrong = true;
                 }
             }
-            return (!wrong).then(|| expected.expect("tuple annotation").ty.clone());
+            return (!wrong).then(|| expected.expect("tuple annotation").ty);
         }
         if items.is_empty() {
-            return Some("unit".into());
+            return Some(ValueType::UNIT);
         }
-        let mut ty = String::from("tuple[");
-        for (index, item) in items.into_iter().enumerate() {
+        let mut parts = Vec::with_capacity(items.len());
+        for item in items {
             if !self.literal_context(item, None) {
                 return None;
-            }
-            if index != 0 {
-                ty.push_str(", ");
             }
             let TypeState::Known(item_type) = self.type_state(item) else {
                 return None;
             };
-            ty.push_str(&item_type);
+            parts.push(item_type);
         }
-        ty.push(']');
-        Some(ty.into())
+        Some(self.types.apply("tuple", parts))
     }
 
     fn item_error(
         &mut self,
+        owner: Node<'_>,
         item: Node<'_>,
-        expected: &str,
-        actual: &str,
+        expected: &ValueType,
+        actual: &ValueType,
         origin: Option<Range<u32>>,
     ) {
-        let diagnostic = Diagnostic::error(
-            "M2008",
-            format!("Element has type {actual}, expected {expected}"),
+        let expected = *expected;
+        let place = item.range();
+        self.value_error(
+            owner,
+            [self.message_type(item, *actual)],
+            move |body, [actual]| body.item_diagnostic(place, expected, actual, origin),
         );
-        self.literal_item_error(item, diagnostic, origin);
+    }
+
+    fn item_diagnostic(
+        &self,
+        place: Range<u32>,
+        expected: ValueType,
+        actual: ValueType,
+        origin: Option<Range<u32>>,
+    ) -> Diagnostic {
+        self.at_item(
+            place,
+            Diagnostic::error(
+                "M2008",
+                format!(
+                    "Element has type {}, expected {}",
+                    self.types.display(&actual),
+                    self.types.display(&expected)
+                ),
+            ),
+            origin,
+        )
     }
 
     fn length_error(&mut self, item: Node<'_>, kind: &str, expected: u128, actual: usize) {
@@ -434,20 +984,32 @@ impl<'a> Body<'a, '_> {
             "M2008",
             format!("{kind} needs {expected} items, found {actual}"),
         );
-        self.literal_item_error(item, diagnostic, None);
+        let place = item.range();
+        self.value_error(item, [], move |body, []| {
+            body.at_item(place, diagnostic, None)
+        });
     }
 
-    fn literal_item_error(
-        &mut self,
-        item: Node<'_>,
+    fn at_item(
+        &self,
+        place: Range<u32>,
         diagnostic: Diagnostic,
         origin: Option<Range<u32>>,
-    ) {
-        let mut diagnostic = diagnostic.at(Span::new(self.source, item.range()));
+    ) -> Diagnostic {
+        let mut diagnostic = diagnostic.at(Span::new(self.source, place));
         if let Some(origin) = origin {
             diagnostic =
                 diagnostic.with_related("Element type set here", Span::new(self.source, origin));
         }
-        self.checked.diagnostics.push(diagnostic);
+        diagnostic
+    }
+}
+
+fn has_collection_shape(types: &TypeNames<'_>, kind: NodeKind, ty: &ValueType) -> bool {
+    match kind {
+        NodeKind::List | NodeKind::Set => bracket_element(types, kind, ty).is_some(),
+        NodeKind::Tuple => types.is_interned_tuple(ty),
+        NodeKind::Dict => dictionary(types, ty).is_some(),
+        _ => false,
     }
 }

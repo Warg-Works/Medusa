@@ -149,7 +149,7 @@ meaning = "An integer exponent is negative."
 example = "Integer exponent -1 must not be negative"
 
 [M2018]
-meaning = "A value cannot be indexed or iterated, or an index or slice bound is invalid."
+meaning = "A value cannot be indexed or iterated, or an index, range or slice is invalid."
 example = "Cannot iterate a value of type i64"
 
 [M2021]
@@ -200,6 +200,14 @@ example = "Conditional expression has arms of type i64 and bool"
 meaning = "Assignment targets do not match the number or shape of the supplied values."
 example = "Different numbers of assignment targets and values"
 
+[M2035]
+meaning = "A type or module name is used where an expression must produce a value."
+example = "int is a type, not a value"
+
+[M2036]
+meaning = "A function or constant is used where a type name is required."
+example = "f is a function, not a type"
+
 [M6001]
 meaning = "The native library and compiler disagree on a required version."
 example = "The native library has LLVM 22.1, but Medusa needs LLVM 23.1."
@@ -247,3 +255,7 @@ example = "Unknown attribute @vertx"
 [M9001]
 meaning = "The native compiler child process ended without a complete response."
 example = "The native compiler ended in function pick#0 during pass optimize."
+
+[M9002]
+meaning = "The checker could not determine the state of a value."
+example = "Medusa could not check this value"
