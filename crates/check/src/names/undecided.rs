@@ -5,6 +5,24 @@ use crate::{Undecided, states::TypeState};
 use syntax::{Node, NodeKind};
 
 impl<'a> Body<'a, '_> {
+    /// A bare `None` alongside a typed peer may introduce an option at their join.
+    pub(super) fn defer_optional_peers(
+        &mut self,
+        owner: Node<'a>,
+        values: impl Iterator<Item = Node<'a>> + Clone,
+    ) -> bool {
+        if !values.clone().any(|value| self.bare_none(value))
+            || !values
+                .clone()
+                .any(|value| matches!(self.type_state(value), TypeState::Known(_)))
+        {
+            return false;
+        }
+        self.hold_peer_literals(values, "M6");
+        self.leave_to(owner, "M6");
+        true
+    }
+
     /// The state of the first of these values that a later module types, or no
     /// value when none does.
     pub(super) fn first_later(&self, values: impl IntoIterator<Item = Node<'a>>) -> TypeState {

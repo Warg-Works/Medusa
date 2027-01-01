@@ -461,6 +461,10 @@ impl<'a, 'b> Body<'a, 'b> {
                     parent.path.completed(self, parent.node, node, Some(entry));
                     continue;
                 }
+                let expected = expected
+                    .as_ref()
+                    .and_then(|expected| self.collection_context(node, expected))
+                    .or(expected);
                 match node.kind() {
                     Name => {
                         let name = node.text();
@@ -1476,6 +1480,12 @@ impl<'a, 'b> Body<'a, 'b> {
             NodeKind::Dict => collections::dictionary_operands(node).collect(),
             _ => nodes(node).collect(),
         };
+        if expected.is_none()
+            && matches!(node.kind(), NodeKind::Match | NodeKind::List)
+            && self.defer_optional_peers(node, values.iter().copied())
+        {
+            return None;
+        }
         if matches!(
             node.kind(),
             NodeKind::Conditional | NodeKind::Match | NodeKind::List | NodeKind::Set

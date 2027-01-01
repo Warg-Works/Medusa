@@ -309,6 +309,31 @@ impl TypeNames<'_> {
     pub(super) fn is_option(&self, ty: &str) -> bool {
         matches!(self.parts_for_rule(ty), RuleParts::Option(_))
     }
+
+    pub(super) fn is_union(&self, ty: &str) -> bool {
+        matches!(self.parts_for_rule(ty), RuleParts::Union(_))
+    }
+
+    /// The innermost contracts that may type a literal before the enclosing placement.
+    pub(super) fn literal_targets(&self, ty: &str) -> Vec<ValueType> {
+        let mut stack = vec![ValueType::from(ty)];
+        let mut leaves = Vec::new();
+        let mut seen = HashSet::new();
+        while let Some(ty) = stack.pop() {
+            if !seen.insert(ty.clone()) {
+                continue;
+            }
+            match self.parts_for_rule(&ty) {
+                RuleParts::Option(inner) => stack.push(inner),
+                RuleParts::Union(members) => stack.extend(members.into_iter().rev()),
+                _ => match self.refinement_base(&ty) {
+                    Some(base) => stack.push(base.into()),
+                    None => leaves.push(ty),
+                },
+            }
+        }
+        leaves
+    }
 }
 
 fn union_members(ty: &str) -> Option<impl Iterator<Item = &str>> {

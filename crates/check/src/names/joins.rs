@@ -329,6 +329,11 @@ impl<'a> Body<'a, '_> {
         breaks: Vec<Node<'a>>,
         expected: Option<Expected>,
     ) -> Option<ValueType> {
+        if expected.is_none()
+            && self.defer_optional_peers(node, breaks.iter().filter_map(|&jump| nodes(jump).next()))
+        {
+            return None;
+        }
         let peer = expected.map(|expected| expected.ty).or_else(|| {
             self.peer_type(
                 breaks

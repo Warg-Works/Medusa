@@ -125,6 +125,9 @@ impl<'a> Body<'a, '_> {
         if !self.require_bool(test) || [first, last].iter().any(|&arm| self.has_failure(arm)) {
             return None;
         }
+        if expected.is_none() && self.defer_optional_peers(node, [first, last].into_iter()) {
+            return None;
+        }
         let expected = expected
             .filter(|expected| !matches!(expected.direct, super::context::Direct::Compound { .. }));
         let context = expected

@@ -310,8 +310,12 @@ impl<'a> Body<'a, '_> {
         if self.has_failure(node) {
             return None;
         }
-        if super::rules::literal_base(self.types, expected).as_ref() == "char"
-            && let Some(ty) = self.character_literal(node)
+        if let Some(ty) = self.character_literal(node)
+            && {
+                let targets = self.types.literal_targets(expected);
+                targets.iter().any(|ty| ty.as_ref() == "char")
+                    && !targets.iter().any(|ty| ty.as_ref() == "str")
+            }
         {
             self.remember(node, ty);
         }
@@ -337,7 +341,7 @@ impl<'a> Body<'a, '_> {
         None
     }
 
-    fn bare_none(&self, mut node: Node<'_>) -> bool {
+    pub(super) fn bare_none(&self, mut node: Node<'_>) -> bool {
         while node.kind() == NodeKind::Paren {
             let Some(inner) = nodes(node).next() else {
                 return false;

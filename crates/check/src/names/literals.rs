@@ -244,8 +244,20 @@ impl<'a> Body<'a, '_> {
         let number = site.number();
         let default = number.default_type();
         let ty = expected.as_deref().unwrap_or(default);
-        let Some(fits) = number.fits(ty) else {
-            return true;
+        let member =
+            (self.types.is_union(ty) && !self.types.applied_generic_alias(ty)).then(|| {
+                self.types
+                    .literal_targets(ty)
+                    .into_iter()
+                    .find(|member| number.fits(member) == Some(true))
+            });
+        let (ty, fits) = match &member {
+            Some(Some(member)) => (member.as_ref(), true),
+            Some(None) => (ty, false),
+            None => match number.fits(ty) {
+                Some(fits) => (ty, fits),
+                None => return true,
+            },
         };
         site.selected = true;
         let token_range = site.token.range();

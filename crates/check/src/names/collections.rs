@@ -64,6 +64,91 @@ pub(super) fn dictionary_operands(literal: Node<'_>) -> impl Iterator<Item = Nod
 }
 
 impl<'a> Body<'a, '_> {
+    /// Pass an enclosing option, refinement or union's item contracts to a literal.
+    pub(super) fn collection_context(
+        &self,
+        node: Node<'_>,
+        expected: &Expected,
+    ) -> Option<Expected> {
+        if !expected.constrains_list()
+            || !matches!(
+                node.kind(),
+                NodeKind::List | NodeKind::Set | NodeKind::Tuple | NodeKind::Dict
+            )
+        {
+            return None;
+        }
+        let candidates = self.types.literal_targets(&expected.ty);
+        let mut candidates = candidates
+            .into_iter()
+            .filter(|ty| ty != &expected.ty && has_collection_shape(node.kind(), ty));
+        let first = candidates.next()?;
+        let ty = match candidates.next() {
+            None => first,
+            Some(second) => std::iter::once(first.clone())
+                .chain([second])
+                .chain(candidates)
+                .find(|ty| self.collection_candidate_fits(node, ty.clone()))
+                .unwrap_or(first),
+        };
+        Some(expected.for_type(ty))
+    }
+
+    fn collection_candidate_fits(&self, node: Node<'_>, ty: ValueType) -> bool {
+        let mut stack = vec![(node, ty)];
+        while let Some((mut node, ty)) = stack.pop() {
+            while node.kind() == NodeKind::Paren {
+                let Some(inner) = nodes(node).next() else {
+                    break;
+                };
+                node = inner;
+            }
+            if let Some(number) = Number::from_literal(node) {
+                if !self
+                    .types
+                    .literal_targets(&ty)
+                    .iter()
+                    .any(|t| number.fits(t) == Some(true))
+                {
+                    return false;
+                }
+            } else if let Some(text) = super::members::string_literal(node) {
+                if !self.types.literal_targets(&ty).iter().any(|t| {
+                    t.as_ref() == "str"
+                        || (t.as_ref() == "char" && super::members::one_scalar(text).is_some())
+                }) {
+                    return false;
+                }
+            } else if let Some(item) = bracket_element(node.kind(), &ty) {
+                stack.extend(nodes(node).map(|node| (node, ValueType::from(item))));
+            } else if node.kind() == NodeKind::Tuple
+                && let Some(items) = tuple_items(&ty)
+            {
+                let items: Vec<_> = items.map(ValueType::from).collect();
+                if items.len() != nodes(node).count() {
+                    return false;
+                }
+                stack.extend(nodes(node).zip(items));
+            } else if node.kind() == NodeKind::Dict
+                && let Some((key, value)) = dictionary(&ty)
+            {
+                for pair in nodes(node) {
+                    let mut parts = nodes(pair);
+                    if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
+                        stack.extend([(a, key.into()), (b, value.into())]);
+                    }
+                }
+            } else if node.kind() == NodeKind::Name
+                && let Some(binding) = self.local(node.text())
+                && let TypeState::Known(actual) = &binding.state
+                && self.place_rule(actual, &ty, false) == super::rules::Rule::Refused
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     /// An unknown element type does not hide a clash in the number of list layers.
     pub(super) fn list_shape_conflict(
         &mut self,
@@ -449,5 +534,14 @@ impl<'a> Body<'a, '_> {
                 diagnostic.with_related("Element type set here", Span::new(self.source, origin));
         }
         self.checked.diagnostics.push(diagnostic);
+    }
+}
+
+fn has_collection_shape(kind: NodeKind, ty: &str) -> bool {
+    match kind {
+        NodeKind::List | NodeKind::Set => bracket_element(kind, ty).is_some(),
+        NodeKind::Tuple => tuple_items(ty).is_some(),
+        NodeKind::Dict => dictionary(ty).is_some(),
+        _ => false,
     }
 }

@@ -66,7 +66,7 @@ impl Expected {
         matches!(self.direct, Direct::Literal | Direct::Append)
     }
 
-    fn for_type(&self, ty: ValueType) -> Self {
+    pub(super) fn for_type(&self, ty: ValueType) -> Self {
         Self {
             ty,
             direct: Direct::Literal,
