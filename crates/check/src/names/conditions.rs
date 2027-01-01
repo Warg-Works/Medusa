@@ -38,7 +38,7 @@ impl<'a> Body<'a, '_> {
 
     pub(super) fn match_value_type(
         &mut self,
-        node: Node<'_>,
+        node: Node<'a>,
         expected: Option<&Expected>,
     ) -> Option<ValueType> {
         let values = || match_values(node);

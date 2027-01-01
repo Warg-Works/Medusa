@@ -83,6 +83,92 @@ impl<'a> Operators<'a> {
 }
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn place_rule(&self, actual: &str, expected: &str, literal: bool) -> Rule {
+        let mut pairs = vec![(actual, expected, None)];
+        let mut seen = HashSet::new();
+        while let Some((actual, expected, wrapper)) = pairs.pop() {
+            if actual == expected {
+                return wrapper.map_or(Rule::Local, Rule::Later);
+            }
+            if !seen.insert((actual, expected)) {
+                continue;
+            }
+            let to_generic = self.generic_type(expected);
+            if to_generic || self.generic_type(actual) {
+                if literal && to_generic {
+                    return Rule::Later(wrapper.unwrap_or("M7"));
+                }
+                continue;
+            }
+            let to_option = option_inner(expected);
+            let from_option = option_inner(actual);
+            if let (Some(from), Some(to)) = (from_option, to_option) {
+                pairs.push((from, to, Some("M6")));
+                continue;
+            }
+            if let Some(inner) = to_option {
+                if actual == "None" {
+                    return Rule::Later("M6");
+                }
+                pairs.push((actual, inner, Some("M6")));
+            }
+            if let Some(inner) = from_option {
+                pairs.push((inner, expected, Some("M6")));
+            }
+            let from_base = self.types.refinement_base(actual);
+            let to_base = self.types.refinement_base(expected);
+            if let Some(base) = from_base {
+                pairs.push((base, expected, Some("M6")));
+            }
+            if let Some(base) = to_base {
+                pairs.push((actual, base, Some("M6")));
+            }
+            let from = union_members(actual);
+            let to = union_members(expected);
+            let union = from.is_some() || to.is_some();
+            match (from, to) {
+                (Some(from), None) => {
+                    pairs.extend(from.map(|member| (member, expected, Some("M6"))))
+                }
+                (None, Some(to)) => pairs.extend(to.map(|member| (actual, member, Some("M6")))),
+                _ => {}
+            }
+            if union
+                || from_option.is_some()
+                || to_option.is_some()
+                || from_base.is_some()
+                || to_base.is_some()
+            {
+                continue;
+            }
+            if let Some(interface) = expected.strip_prefix("dyn ")
+                && self.types.is_component(actual)
+            {
+                if self.types.implements(actual, interface) {
+                    return Rule::Later(wrapper.unwrap_or("M10"));
+                }
+                continue;
+            }
+            if let Some(module) = self
+                .type_view(actual)
+                .later
+                .or_else(|| self.type_view(expected).later)
+            {
+                return Rule::Later(wrapper.unwrap_or(module));
+            }
+            if tensor(actual) && tensor(expected) {
+                return Rule::Later(wrapper.unwrap_or("M12"));
+            }
+        }
+        Rule::Refused
+    }
+
+    fn generic_type(&self, ty: &str) -> bool {
+        let name = ty.split('.').next().unwrap_or(ty);
+        self.local(name)
+            .is_some_and(|binding| binding.later == Some("M7"))
+    }
+
     pub(super) fn type_view<'t>(&'t self, mut ty: &'t str) -> TypeView<'t> {
         let mut wrapper = None;
         let mut seen = HashSet::new();
@@ -171,6 +257,32 @@ impl<'a> Body<'a, '_> {
             Rule::Refused
         }
     }
+}
+
+pub(super) fn literal_base<'t>(types: &'t TypeNames<'_>, mut ty: &'t str) -> &'t str {
+    let mut seen = HashSet::new();
+    loop {
+        if union_members(ty).is_some() {
+            return ty;
+        }
+        if let Some(inner) = option_inner(ty) {
+            ty = inner;
+        } else if let Some(base) = types.refinement_base(ty).filter(|_| seen.insert(ty)) {
+            ty = base;
+        } else {
+            return ty;
+        }
+    }
+}
+
+fn union_members(ty: &str) -> Option<impl Iterator<Item = &str>> {
+    let mut members = top_level(ty, '|');
+    Some(
+        [members.next()?, members.next()?]
+            .into_iter()
+            .chain(members)
+            .map(str::trim),
+    )
 }
 
 pub(super) fn option_inner(ty: &str) -> Option<&str> {

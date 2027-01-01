@@ -42,7 +42,10 @@ impl<'a> Body<'a, '_> {
             self.assignment_error(name.text(), name.range(), expected, &actual, Some(name));
             return None;
         }
-        self.known_value(value)
+        self.later_module(value)
+            .is_none()
+            .then(|| self.known_value(value))
+            .flatten()
     }
 
     pub(super) fn fixed_assignment_context(

@@ -300,17 +300,28 @@ impl<'a> Body<'a, '_> {
 
     pub(super) fn type_for_contract(
         &mut self,
-        node: Node<'_>,
+        node: Node<'a>,
         expected: &str,
     ) -> Option<ValueType> {
-        if expected == "char"
+        if self.failed.contains(&node.id()) {
+            return None;
+        }
+        if super::rules::literal_base(self.types, expected) == "char"
             && let Some(ty) = self.character_literal(node)
         {
             self.remember(node, ty);
         }
         self.apply_list_context(node, expected, None);
         if let Some(ty) = self.expression_type(node) {
-            return Some(ty);
+            return Some(self.fit_type(
+                node,
+                ty,
+                expected,
+                self.literals.number(node).is_some() || node.kind() == NodeKind::Literal,
+            ));
+        }
+        if !expected.is_empty() && self.bare_none(node) {
+            return Some(self.fit_type(node, "None".into(), expected, true));
         }
         if !expected.is_empty()
             && let Some(ty) = self.type_empty_items(node, expected)
@@ -325,6 +336,36 @@ impl<'a> Body<'a, '_> {
             return Some(shape);
         }
         None
+    }
+
+    fn bare_none(&self, mut node: Node<'_>) -> bool {
+        while node.kind() == NodeKind::Paren {
+            let Some(inner) = nodes(node).next() else {
+                return false;
+            };
+            node = inner;
+        }
+        node.kind() == NodeKind::Name
+            && node.text() == "None"
+            && !self.origins.contains_key(&node.id())
+    }
+
+    pub(super) fn fit_type(
+        &mut self,
+        node: Node<'a>,
+        actual: ValueType,
+        expected: &str,
+        literal: bool,
+    ) -> ValueType {
+        if !expected.is_empty()
+            && actual.as_ref() != expected
+            && let super::rules::Rule::Later(module) = self.place_rule(&actual, expected, literal)
+        {
+            self.leave_to(node, module);
+            self.literals.hold(node);
+            return expected.into();
+        }
+        actual
     }
 
     fn default_error(

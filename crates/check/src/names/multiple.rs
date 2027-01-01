@@ -34,7 +34,7 @@ impl<'a> Part<'a> {
         let direct = matches!(self, Self::Direct(_));
         match self {
             Self::Direct(node) | Self::Item(node) => {
-                body.literal_context(node, None);
+                body.literal_context(node, expected);
                 let ty = body.type_for_contract(node, expected.unwrap_or(""));
                 Value {
                     ty,
@@ -158,7 +158,12 @@ impl<'a> Multiple<'a> {
         None
     }
 
-    fn write(&mut self, body: &mut Body<'a, '_>, target: Node<'a>, value: Value) {
+    fn write(&mut self, body: &mut Body<'a, '_>, target: Node<'a>, mut value: Value) {
+        if value.site.is_none()
+            && let (Some(actual), Some(expected)) = (value.ty.as_ref(), place_type(body, target))
+        {
+            value.ty = Some(body.fit_type(target, actual.clone(), &expected, false));
+        }
         let name = (target.kind() == NodeKind::Name)
             .then(|| words(target).next())
             .flatten();

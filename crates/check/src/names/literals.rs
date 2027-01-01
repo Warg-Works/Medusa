@@ -149,7 +149,7 @@ impl<'a> Body<'a, '_> {
 
     pub(super) fn type_with_peer(
         &mut self,
-        node: Node<'_>,
+        node: Node<'a>,
         peer: &str,
         allow_wider_integer: bool,
     ) -> Option<ValueType> {
@@ -197,6 +197,7 @@ impl<'a> Body<'a, '_> {
         let Some(&start) = self.literals.origins.get(&node.id()) else {
             return true;
         };
+        let expected = expected.map(|ty| super::rules::literal_base(self.types, ty));
         let site = self
             .literals
             .sites
