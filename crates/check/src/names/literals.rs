@@ -15,6 +15,7 @@ struct Site<'a> {
     whole: Range<u32>,
     negative: bool,
     selected: bool,
+    held: bool,
 }
 
 impl Site<'_> {
@@ -54,6 +55,16 @@ impl Literals<'_> {
             site.selected = true;
         }
     }
+
+    pub(super) fn hold(&mut self, operand: Node<'_>) {
+        if let Some(site) = self
+            .origins
+            .get(&operand.id())
+            .and_then(|start| self.sites.get_mut(start))
+        {
+            site.held = true;
+        }
+    }
 }
 
 impl<'a> Body<'a, '_> {
@@ -68,6 +79,7 @@ impl<'a> Body<'a, '_> {
                         whole: token.range(),
                         negative: false,
                         selected: false,
+                        held: false,
                     };
                     let default = site.number().default_type();
                     self.literals.origins.insert(node.id(), start);
@@ -181,7 +193,7 @@ impl<'a> Body<'a, '_> {
 
     pub(super) fn finish_literals(&mut self) {
         for (&start, site) in &self.literals.sites {
-            if site.selected {
+            if site.selected || site.held {
                 continue;
             }
             let number = site.number();

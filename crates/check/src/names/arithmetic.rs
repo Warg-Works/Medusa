@@ -130,11 +130,7 @@ impl<'a> Body<'a, '_> {
         if node.kind() != NodeKind::Name {
             return None;
         }
-        let name = node.text();
-        match self.local(name) {
-            Some(binding) => binding.origin,
-            None => self.headers.get(name).map(|header| header.first),
-        }
+        self.origins.get(&node.id()).copied()
     }
 }
 

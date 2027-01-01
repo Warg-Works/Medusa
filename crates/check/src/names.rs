@@ -12,6 +12,7 @@ use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
 mod arithmetic;
 mod context;
+mod deferred;
 mod literals;
 mod members;
 mod values;
@@ -121,8 +122,14 @@ pub(super) fn check(
                 failed: HashSet::new(),
                 literals: literals::Literals::default(),
                 known: HashMap::new(),
+                deferred: HashMap::new(),
+                deferred_diagnostics: Vec::new(),
+                origins: HashMap::new(),
             };
             body.check_uses(declaration);
+            body.checked
+                .diagnostics
+                .append(&mut body.deferred_diagnostics);
             body.finish_literals();
             let constant = (declaration.kind() == NodeKind::Constant)
                 .then(|| {
@@ -324,6 +331,9 @@ struct Body<'a, 'b> {
     failed: HashSet<usize>,
     literals: literals::Literals<'a>,
     known: HashMap<usize, Known>,
+    deferred: HashMap<Pending, deferred::Deferred<'a>>,
+    deferred_diagnostics: Vec<Diagnostic>,
+    origins: HashMap<usize, Token<'a>>,
 }
 
 impl<'a> Body<'a, '_> {
@@ -338,16 +348,28 @@ impl<'a> Body<'a, '_> {
                         let name = node.text();
                         if let Some(binding) = self.local(name) {
                             let known = binding.known;
-                            if binding.failed {
+                            let (origin, failed, pending, ty) = (
+                                binding.origin,
+                                binding.failed,
+                                binding.pending,
+                                binding.ty.clone(),
+                            );
+                            if let Some(origin) = origin {
+                                self.origins.insert(node.id(), origin);
+                            }
+                            if failed
+                                || pending.is_some_and(|pending| self.inference.failed(pending))
+                            {
                                 self.failed.insert(node.id());
-                            } else if let Some(pending) = binding.pending {
+                            } else if let Some(pending) = pending {
                                 self.remember_pending(node, pending);
-                            } else if let Some(ty) = binding.ty.clone() {
+                            } else if let Some(ty) = ty {
                                 self.remember(node, ty);
                             }
                             self.remember_value(node, known);
                         } else if let Some(header) = self.headers.get(name) {
                             let known = header.known;
+                            self.origins.insert(node.id(), header.first);
                             if let Some(ty) = header.constant_type.clone() {
                                 self.remember(node, ty);
                             }
@@ -497,6 +519,7 @@ impl<'a> Body<'a, '_> {
                     if frame.scope {
                         self.scopes.pop();
                     }
+                    self.settle_open_types();
                 }
             }
         }
@@ -765,13 +788,16 @@ impl<'a> Body<'a, '_> {
             }),
             NodeKind::Literal => self.literal(node),
             NodeKind::Binary if values::logical(node).is_some() => self.check_logic(node),
-            NodeKind::Binary => self.arithmetic_type(
-                node,
-                expected
+            NodeKind::Binary => {
+                let expected = expected
                     .filter(|expected| !matches!(expected.direct, context::Direct::Compound))
-                    .map(|expected| expected.ty.as_ref()),
-                reachable,
-            ),
+                    .map(|expected| expected.ty.as_ref());
+                if self.defer_arithmetic(node, expected, reachable) {
+                    None
+                } else {
+                    self.arithmetic_type(node, expected, reachable)
+                }
+            }
             NodeKind::Comparison => self.check_comparison(node),
             NodeKind::Conditional => {
                 let mut branches = nodes(node);
@@ -875,7 +901,7 @@ impl<'a> Body<'a, '_> {
                 .next()
                 .is_some_and(|index| index.kind() != NodeKind::Range)
         {
-            if let Some(element) = pending.and_then(Pending::element) {
+            if let Some(element) = pending.and_then(|pending| self.inference.element(pending)) {
                 self.remember_pending(node, element);
             }
             return;
