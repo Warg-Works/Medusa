@@ -173,9 +173,6 @@ impl<'a> Body<'a, '_> {
             let mut parts = nodes(chain);
             let callee = parts.next().filter(|node| node.kind() == NodeKind::Name)?;
             let name = words(callee).next()?;
-            if self.local(name.text()).is_some() || self.headers.contains_key(name.text()) {
-                return None;
-            }
             let first = parts.next()?;
             if first.kind() == NodeKind::Arguments {
                 let parameters = if matches!(name.text(), "min" | "max") {
@@ -192,7 +189,9 @@ impl<'a> Body<'a, '_> {
                     prelude(name.text())?
                 };
                 Some((name, first, parameters))
-            } else if first.kind() == NodeKind::Member && self.visible_policy(name.text()) {
+            } else if first.kind() == NodeKind::Member
+                && matches!(name.text(), "checked" | "wrapping" | "saturating")
+            {
                 let member = words(first).next()?;
                 let args = parts
                     .next()

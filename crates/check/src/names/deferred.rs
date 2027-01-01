@@ -1,63 +1,81 @@
-//! Finish open arithmetic when its list element types become available.
+//! Run type checks at their original source and graph position when their inputs settle.
 
-use super::{Body, arithmetic::arithmetic_action, nodes, tokens};
-use crate::{inference::Ready, types::ValueType};
+use super::{
+    Body,
+    flow::{BlockId, GraphEntry},
+};
+use crate::{
+    inference::{Pending, Ready},
+    types::ValueType,
+};
 use std::collections::HashSet;
 use syntax::Node;
 
-/// An expression waiting for the types of one or more operands.
-pub(super) struct Deferred<'a> {
-    node: Node<'a>,
-    expected: Option<ValueType>,
+type Check<'a, 'b> = Box<dyn FnOnce(&mut Body<'a, 'b>) -> Option<ValueType> + 'b>;
+
+/// One check scheduled once, with one notification per distinct unresolved input.
+pub(super) struct Deferred<'a, 'b> {
+    check: Check<'a, 'b>,
     remaining: usize,
-    reachable: bool,
+    block: BlockId,
 }
 
-impl<'a> Body<'a, '_> {
-    pub(super) fn defer_arithmetic(
+impl<'a: 'b, 'b> Body<'a, 'b> {
+    pub(super) fn open_type(&self, node: Node<'_>) -> Option<Pending> {
+        let pending = *self.pending.get(&node.id())?;
+        (!self.expressions.contains_key(&node.id()) && self.inference.known(pending).is_none())
+            .then_some(pending)
+    }
+
+    pub(super) fn defer(
         &mut self,
-        node: Node<'a>,
-        expected: Option<&str>,
-        reachable: bool,
-    ) -> bool {
-        let mut inputs = HashSet::new();
-        for operand in nodes(node) {
-            if let Some(&pending) = self.pending.get(&operand.id())
-                && self.inference.known(pending).is_none()
-            {
-                inputs.insert(pending);
-            }
-        }
-        if inputs.is_empty() || !tokens(node).all(|token| arithmetic_action(token.text()).is_some())
-        {
-            return false;
-        }
-        for operand in nodes(node) {
-            self.literals.hold(operand);
-        }
-        if nodes(node).any(|operand| self.failed.contains(&operand.id())) {
-            return true;
-        }
+        inputs: impl IntoIterator<Item = Pending>,
+        check: impl FnOnce(&mut Self) -> Option<ValueType> + 'b,
+    ) -> Pending {
+        let inputs: HashSet<_> = inputs.into_iter().collect();
+        debug_assert!(!inputs.is_empty());
         let output = self.inference.operation();
-        self.remember_pending(node, output);
+        self.graph_entry(GraphEntry::Waiting(output));
         self.deferred.insert(
             output,
             Deferred {
-                node,
-                expected: expected.map(ValueType::from),
+                check: Box::new(check),
                 remaining: inputs.len(),
-                reachable,
+                block: self.block,
             },
         );
         for input in inputs {
             self.inference
                 .wait_for(input, Ready::Operation { input, output });
         }
+        output
+    }
+
+    pub(super) fn defer_value(
+        &mut self,
+        node: Node<'a>,
+        operands: impl IntoIterator<Item = Node<'a>>,
+        check: impl FnOnce(&mut Self) -> Option<ValueType> + 'b,
+    ) -> bool {
+        let inputs: Vec<_> = operands
+            .into_iter()
+            .filter_map(|operand| self.open_type(operand))
+            .collect();
+        if inputs.is_empty() {
+            return false;
+        }
+        let output = self.defer(inputs, move |body| {
+            let ty = check(body)?;
+            body.evaluate(node, ty.clone());
+            Some(ty)
+        });
+        self.remember_pending(node, output);
         true
     }
 
     pub(super) fn settle_open_types(&mut self) {
         let start = self.checked.diagnostics.len();
+        let block = self.block;
         while let Some(work) = self.inference.next() {
             match work {
                 Ready::Append {
@@ -77,26 +95,23 @@ impl<'a> Body<'a, '_> {
                     if self.inference.failed(input) {
                         self.deferred.remove(&output);
                         self.inference.resolve(output, None);
-                        continue;
-                    }
-                    work.remaining -= 1;
-                    if work.remaining == 0 {
-                        let work = self.deferred.remove(&output).expect("ready operation");
-                        let ty = self.arithmetic_type(
-                            work.node,
-                            work.expected.as_deref(),
-                            work.reachable,
-                        );
-                        self.inference.resolve(output, ty);
+                    } else {
+                        work.remaining -= 1;
+                        if work.remaining == 0 {
+                            let work = self.deferred.remove(&output).expect("ready check");
+                            self.block = work.block;
+                            self.late_slot = Some(output);
+                            let result = (work.check)(self);
+                            self.late_slot = None;
+                            self.inference.resolve(output, result);
+                        }
                     }
                 }
             }
         }
-        // A late error belongs to the deferred operation, not the statement
-        // that supplied the last type. Keep it out of the scope walk's count.
-        if self.checked.diagnostics.len() > start {
-            self.deferred_diagnostics
-                .extend(self.checked.diagnostics.drain(start..));
-        }
+        self.block = block;
+        // A late error does not belong to the statement supplying the last type.
+        self.deferred_diagnostics
+            .extend(self.checked.diagnostics.drain(start..));
     }
 }

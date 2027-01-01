@@ -127,6 +127,7 @@ pub(super) fn check(
     );
     for declaration in ordered {
         if declaration.kind() != NodeKind::Import {
+            let first_graph = checked.bodies.len();
             let mut body = Body {
                 source,
                 headers: &headers,
@@ -148,12 +149,15 @@ pub(super) fn check(
                 origins: HashMap::new(),
                 cast_arguments: HashSet::new(),
                 graph: Graph::new(),
+                late_slot: None,
+                late_operations: HashMap::new(),
                 block: 0,
                 joins: Vec::new(),
                 first_join: 0,
                 first_scope: 0,
             };
             body.check_uses(declaration);
+            body.publish_late_operations(first_graph);
             body.checked
                 .diagnostics
                 .append(&mut body.deferred_diagnostics);
@@ -172,6 +176,7 @@ pub(super) fn check(
                 })
                 .flatten();
             body.inference.publish(source, body.checked);
+            drop(body);
             if let Some((name, ty, known)) = constant
                 && let Some(header) = headers.get_mut(name.text())
                 && header.first.range() == name.range()
@@ -383,11 +388,13 @@ struct Body<'a, 'b> {
     failed: HashSet<usize>,
     literals: literals::Literals<'a>,
     known: HashMap<usize, Known>,
-    deferred: HashMap<Pending, deferred::Deferred<'a>>,
+    deferred: HashMap<Pending, deferred::Deferred<'a, 'b>>,
     deferred_diagnostics: Vec<Diagnostic>,
     origins: HashMap<usize, Token<'a>>,
     cast_arguments: HashSet<usize>,
     graph: Graph,
+    late_slot: Option<Pending>,
+    late_operations: HashMap<Pending, Vec<flow::GraphEntry>>,
     block: BlockId,
     joins: Vec<joins::Join<'a>>,
     first_join: usize,
@@ -537,7 +544,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                     let ty = (target.kind() == Name)
                                         .then(|| self.expression_type(match_subject?))
                                         .flatten();
-                                    self.bind_pattern(target, ty, false);
+                                    self.bind_pattern(target, ty, None, false);
                                 } else if let Some(iterable) = parts.next() {
                                     pattern = Some(PendingPattern {
                                         target,
@@ -630,9 +637,20 @@ impl<'a, 'b> Body<'a, 'b> {
             // visible to guards and the body only after that child is complete.
             if frame.pattern.as_ref().is_some_and(|pattern| pattern.ready) {
                 let pattern = frame.pattern.take().expect("a pending loop pattern");
-                let element = self.iterable_element(pattern.iterable);
-                let failed = element.is_err();
-                self.bind_pattern(pattern.target, element.ok().flatten(), failed);
+                let iterable = pattern.iterable;
+                if let Some(block) = frame.path.end {
+                    self.block = block;
+                }
+                if let Some(input) = self.open_type(iterable) {
+                    let output = self.defer([input], move |body| {
+                        body.iterable_element(iterable).ok().flatten()
+                    });
+                    self.bind_pattern(pattern.target, None, Some(output), false);
+                } else {
+                    let element = self.iterable_element(iterable);
+                    let failed = element.is_err();
+                    self.bind_pattern(pattern.target, element.ok().flatten(), None, failed);
+                }
             }
             let child = frame.children.next();
             if let Some(postfix) = &mut frame.postfix {
@@ -809,40 +827,57 @@ impl<'a, 'b> Body<'a, 'b> {
         }
     }
 
-    fn bind_pattern(&mut self, pattern: Node<'a>, ty: Option<ValueType>, failed: bool) {
-        let mut pending = vec![(pattern, ty)];
-        while let Some((node, ty)) = pending.pop() {
+    fn bind_pattern(
+        &mut self,
+        pattern: Node<'a>,
+        ty: Option<ValueType>,
+        input: Option<Pending>,
+        failed: bool,
+    ) {
+        let mut pending = vec![(pattern, ty, input)];
+        while let Some((node, ty, input)) = pending.pop() {
             match node.kind() {
                 NodeKind::Name => {
                     if let Some(name) = words(node).next() {
                         self.declare(name, BindingKind::Fixed, ty);
-                        if failed
-                            && let Some(binding) = self
-                                .scopes
-                                .last_mut()
-                                .and_then(|scope| scope.get_mut(name.text()))
+                        if let Some(binding) = self
+                            .scopes
+                            .last_mut()
+                            .and_then(|scope| scope.get_mut(name.text()))
                             && binding
                                 .origin
                                 .is_some_and(|origin| origin.range() == name.range())
                         {
-                            binding.failed = true;
+                            binding.failed = failed;
+                            binding.pending = input;
+                            if let Some(input) = input {
+                                self.inference.observe(input, name.range());
+                            }
                         }
                     }
                 }
-                NodeKind::Paren => pending.extend(nodes(node).map(|child| (child, ty.clone()))),
+                NodeKind::Paren => {
+                    pending.extend(nodes(node).map(|child| (child, ty.clone(), input)))
+                }
                 NodeKind::Arguments | NodeKind::Argument | NodeKind::Destructure => {
                     let start = pending.len();
-                    pending.extend(nodes(node).map(|child| (child, None)));
+                    pending.extend(nodes(node).map(|child| (child, None, None)));
                     pending[start..].reverse();
                 }
                 NodeKind::Tuple => {
                     let targets: Vec<_> = nodes(node).collect();
                     let parts = self.destructure_types(ty.as_deref(), targets.len(), node.range());
-                    pending.extend(targets.into_iter().zip(parts).rev());
+                    pending.extend(
+                        targets
+                            .into_iter()
+                            .zip(parts)
+                            .map(|(child, ty)| (child, ty, None))
+                            .rev(),
+                    );
                 }
                 NodeKind::Alternatives => {
                     if let Some(first) = nodes(node).next() {
-                        pending.push((first, ty));
+                        pending.push((first, ty, input));
                     }
                 }
                 _ => {}
@@ -1010,40 +1045,62 @@ impl<'a, 'b> Body<'a, 'b> {
             NodeKind::Chain => postfix,
             NodeKind::Paren | NodeKind::Prefix => nodes(node).next().and_then(|value| {
                 self.wrapped_literal(node, value);
-                if node.kind() == NodeKind::Paren
-                    && let Some(origin) = self.origins.get(&value.id()).copied()
-                {
-                    self.origins.insert(node.id(), origin);
-                }
-                if let Some(&pending) = self.pending.get(&value.id()) {
-                    self.remember_pending(node, pending);
+                if node.kind() == NodeKind::Paren {
+                    if let Some(origin) = self.origins.get(&value.id()).copied() {
+                        self.origins.insert(node.id(), origin);
+                    }
+                    if let Some(&pending) = self.pending.get(&value.id()) {
+                        self.remember_pending(node, pending);
+                    }
+                } else if self.defer_value(node, [value], move |body| {
+                    body.unary_or_paren(node, value, reachable)
+                }) {
+                    return None;
                 }
                 self.unary_or_paren(node, value, reachable)
             }),
             NodeKind::Literal => self.literal(node),
-            NodeKind::Binary if values::logical(node).is_some() => self.check_logic(node),
+            NodeKind::Binary if values::logical(node).is_some() => {
+                if self.defer_value(node, nodes(node), move |body| body.check_logic(node)) {
+                    None
+                } else {
+                    self.check_logic(node)
+                }
+            }
             NodeKind::Binary => {
                 let expected = expected
                     .filter(|expected| !matches!(expected.direct, context::Direct::Compound { .. }))
-                    .map(|expected| expected.ty.as_ref());
-                if self.defer_arithmetic(node, expected, reachable) {
+                    .map(|expected| expected.ty.clone());
+                let late_expected = expected.clone();
+                if tokens(node).all(|token| arithmetic::arithmetic_action(token.text()).is_some())
+                    && self.defer_value(node, nodes(node), move |body| {
+                        body.arithmetic_type(node, late_expected.as_deref(), reachable)
+                    })
+                {
+                    for operand in nodes(node) {
+                        self.literals.hold(operand);
+                    }
                     None
                 } else {
-                    self.arithmetic_type(node, expected, reachable)
+                    self.arithmetic_type(node, expected.as_deref(), reachable)
                 }
             }
             NodeKind::Comparison => Some("bool".into()),
-            NodeKind::Conditional => self.conditional_type(node, expected),
-            NodeKind::Match => self.match_value_type(node, expected),
+            NodeKind::Conditional
+            | NodeKind::Match
+            | NodeKind::List
+            | NodeKind::Set
+            | NodeKind::Tuple
+            | NodeKind::Generator => self.finish_value(node, expected),
             NodeKind::If | NodeKind::ElseIf | NodeKind::While => {
                 if let Some(condition) = nodes(node).next() {
-                    self.require_bool(condition);
+                    self.check_condition(condition);
                 }
                 None
             }
             NodeKind::Arm | NodeKind::Clause => {
                 if let Some(condition) = conditions::guard(node) {
-                    self.require_bool(condition);
+                    self.check_condition(condition);
                 }
                 None
             }
@@ -1051,12 +1108,6 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.check_loop_jump(node);
                 None
             }
-            NodeKind::List | NodeKind::Set | NodeKind::Tuple => {
-                self.collection_literal(node, expected)
-            }
-            NodeKind::Generator => nodes(node)
-                .next()
-                .and_then(|value| self.expression_type(value)),
             NodeKind::Function if declaration_name(node).is_none() => {
                 context::function_values(node).0.and_then(|_| {
                     Signature::read(node, self.types, self.syntax_errors)?.callable_type
@@ -1070,16 +1121,52 @@ impl<'a, 'b> Body<'a, 'b> {
             _ => None,
         };
         if let Some(ty) = ty {
-            self.operation(
-                OperationKind::Evaluate,
-                node.range(),
-                None,
-                Some(ty.clone()),
-            );
+            self.evaluate(node, ty.clone());
             self.remember(node, ty);
         }
         if let Some(expected) = expected {
             self.select_literal(node, expected);
+        }
+    }
+
+    fn finish_value(
+        &mut self,
+        node: Node<'a>,
+        expected: Option<&context::Expected>,
+    ) -> Option<ValueType> {
+        let values: Vec<_> = if node.kind() == NodeKind::Match {
+            conditions::match_values(node).collect()
+        } else {
+            nodes(node).collect()
+        };
+        let late_expected = expected.cloned();
+        if self.defer_value(node, values.iter().copied(), move |body| {
+            body.value_type(node, late_expected.as_ref())
+        }) {
+            for value in values {
+                self.literals.hold(value);
+            }
+            None
+        } else {
+            self.value_type(node, expected)
+        }
+    }
+
+    fn value_type(
+        &mut self,
+        node: Node<'a>,
+        expected: Option<&context::Expected>,
+    ) -> Option<ValueType> {
+        match node.kind() {
+            NodeKind::Conditional => self.conditional_type(node, expected),
+            NodeKind::Match => self.match_value_type(node, expected),
+            NodeKind::List | NodeKind::Set | NodeKind::Tuple => {
+                self.collection_literal(node, expected)
+            }
+            NodeKind::Generator => nodes(node)
+                .next()
+                .and_then(|value| self.expression_type(value)),
+            _ => None,
         }
     }
 
@@ -1217,17 +1304,6 @@ impl<'a, 'b> Body<'a, 'b> {
             return;
         };
         let pending = self.pending.get(&receiver.id()).copied();
-        if operation.kind() == NodeKind::Brackets
-            && parts.next().is_none()
-            && nodes(operation)
-                .next()
-                .is_some_and(|index| index.kind() != NodeKind::Range)
-        {
-            if let Some(element) = pending.and_then(|pending| self.inference.element(pending)) {
-                self.remember_pending(node, element);
-            }
-            return;
-        }
         let Some(pending) = pending else { return };
         let Some(member) = words(operation)
             .next()

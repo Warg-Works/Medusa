@@ -10,18 +10,12 @@ use report::{Diagnostic, Span};
 use syntax::{Element, Node, NodeKind, Token};
 
 impl<'a> Body<'a, '_> {
-    pub(super) fn visible_policy(&self, name: &str) -> bool {
-        matches!(name, "checked" | "wrapping" | "saturating")
-            && self.local(name).is_none()
-            && !self.headers.contains_key(name)
-    }
-
     /// The integer arithmetic policies are built-ins only when the name is visible.
     pub(super) fn arithmetic_policy(&mut self, node: Node<'a>) -> Option<ValueType> {
         let mut parts = nodes(node);
         let base = parts.next().filter(|part| part.kind() == NodeKind::Name)?;
         let name = base.text();
-        if !self.visible_policy(name) {
+        if !matches!(name, "checked" | "wrapping" | "saturating") {
             return None;
         }
         let member = parts

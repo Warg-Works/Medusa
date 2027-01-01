@@ -92,17 +92,29 @@ impl<'a> Records<'a> {
 }
 
 /// The checked prefix of a chain, ready to supply context to its next link.
+#[derive(Clone)]
 pub(super) struct Postfix<'a> {
     chain: Node<'a>,
     base: Node<'a>,
     previous: Option<Node<'a>>,
     member: Option<Token<'a>>,
     ty: Option<ValueType>,
+    pending: Option<crate::inference::Pending>,
     origin: Option<Token<'a>>,
     direct: bool,
     failed: bool,
     end: u32,
     propagation: Option<u32>,
+}
+
+/// A link's receiver span and the name lookup facts fixed at the source site.
+struct Link<'a> {
+    part: Node<'a>,
+    place: Range<u32>,
+    direct: bool,
+    prelude: bool,
+    local: Option<Token<'a>>,
+    reachable: bool,
 }
 
 impl<'a> Postfix<'a> {
@@ -114,6 +126,7 @@ impl<'a> Postfix<'a> {
             previous: None,
             member: None,
             ty: None,
+            pending: None,
             origin: None,
             direct: true,
             failed: false,
@@ -135,9 +148,17 @@ impl<'a> Postfix<'a> {
         };
         if part.id() == self.base.id() {
             self.ty = body.expression_type(part);
+            self.pending = body.open_type(part);
             self.origin = body.origins.get(&part.id()).copied();
             self.failed = body.failed.contains(&part.id());
             return;
+        }
+        if let Some(pending) = self.pending {
+            self.failed |= body.inference.failed(pending);
+            if let Some(ty) = body.inference.known(pending) {
+                self.ty = Some(ty);
+                self.pending = None;
+            }
         }
         if self.failed
             || self
@@ -146,6 +167,7 @@ impl<'a> Postfix<'a> {
         {
             self.failed = true;
             self.ty = None;
+            self.pending = None;
             return;
         }
         if part.kind() == NodeKind::Member
@@ -156,40 +178,183 @@ impl<'a> Postfix<'a> {
         }
         let errors = body.checked.diagnostics.len();
         let direct = std::mem::replace(&mut self.direct, false);
-        let place = self.base.range().start..self.end;
+        let link = Link {
+            part,
+            place: self.base.range().start..self.end,
+            direct,
+            prelude: direct
+                && self.base.kind() == NodeKind::Name
+                && body.local(self.base.text()).is_none()
+                && !body.headers.contains_key(self.base.text()),
+            local: direct
+                .then(|| body.local(self.base.text())?.origin)
+                .flatten(),
+            reachable,
+        };
         self.end = part.range().end;
         if direct && matches!(part.kind(), NodeKind::Arguments | NodeKind::Brackets) {
             body.collect_list_evidence(self.chain);
             self.ty = body.expression_type(self.base);
+            self.pending = body.open_type(self.base);
         }
-        self.ty = self.link(body, part, place, direct, child.is_none(), reachable);
+        let last = child.is_none();
+        let values: Vec<_> = match part.kind() {
+            NodeKind::Arguments => nodes(part).filter_map(super::argument_value).collect(),
+            NodeKind::Brackets => super::indexing::index_values(part).collect(),
+            _ => Vec::new(),
+        };
+        if direct
+            && part.kind() == NodeKind::Arguments
+            && let Some((site, ty)) = body.visible_cast(self.chain)
+            && site.arguments.id() == part.id()
+        {
+            self.convert(body, site, ty, values, last, reachable);
+        } else if body.checked.diagnostics.len() == errors && !body.failed.contains(&part.id()) {
+            self.complete_link(body, link, values);
+        } else {
+            self.pending = None;
+            self.ty = None;
+        }
         self.failed = body.checked.diagnostics.len() != errors || body.failed.contains(&part.id());
     }
 
-    fn link(
+    fn convert(
         &mut self,
         body: &mut Body<'a, '_>,
-        part: Node<'a>,
-        place: Range<u32>,
-        direct: bool,
+        site: super::casts::CastSite<'a>,
+        ty: ValueType,
+        values: Vec<Node<'a>>,
         last: bool,
         reachable: bool,
+    ) {
+        self.member = None;
+        let recovering = last && !site.exact && self.propagation.is_none();
+        if recovering {
+            body.conversions.insert(self.chain.id());
+        }
+        let inputs: Vec<_> = values
+            .into_iter()
+            .filter_map(|value| body.open_type(value))
+            .collect();
+        let result = last.then_some(self.chain);
+        self.pending = None;
+        if inputs.is_empty() {
+            self.ty = body
+                .check_conversion(result, site, ty.clone(), reachable)
+                .or_else(|| recovering.then_some(ty));
+        } else {
+            let expected = ty.clone();
+            let output = body.defer(inputs, move |body| {
+                body.check_conversion(result, site, expected, reachable)
+            });
+            // A terminal plain conversion advertises its target while its source waits.
+            // A suffix waits for the conversion itself, so failure cannot cause a second error.
+            self.ty = recovering.then_some(ty);
+            self.pending = (!recovering).then_some(output);
+        }
+    }
+
+    fn complete_link(&mut self, body: &mut Body<'a, '_>, link: Link<'a>, values: Vec<Node<'a>>) {
+        let receiver = self.pending.take();
+        let inputs: Vec<_> = receiver
+            .into_iter()
+            .chain(
+                values
+                    .iter()
+                    .copied()
+                    .filter(|_| {
+                        link.part.kind() == NodeKind::Brackets
+                            || link.prelude
+                            || self.member.is_some()
+                    })
+                    .filter_map(|value| body.open_type(value)),
+            )
+            .collect();
+        if inputs.is_empty() {
+            self.ty = self.check_link(body, link);
+            return;
+        }
+        if let Some(element) = receiver.and_then(|pending| body.inference.element(pending))
+            && link.part.kind() == NodeKind::Brackets
+            && inputs.len() == 1
+        {
+            let errors = body.checked.diagnostics.len();
+            let kind = body.check_index(
+                super::collections::EMPTY_LIST,
+                link.place.clone(),
+                link.part,
+            );
+            if kind.as_deref() == Some("?") {
+                // An index of an open list is a projection, not evidence for its type.
+                self.pending = Some(element);
+                self.ty = None;
+                return;
+            }
+            if body.checked.diagnostics.len() != errors {
+                self.ty = None;
+                return;
+            }
+        }
+        for value in values {
+            body.literals.hold(value);
+        }
+        let mut prefix = self.clone();
+        self.pending = Some(body.defer(inputs, move |body| {
+            let errors = body.checked.diagnostics.len();
+            if let Some(receiver) = receiver {
+                prefix.ty = body.inference.known(receiver);
+                if link.part.kind() == NodeKind::Arguments {
+                    prefix.bind_late(body, link.part, link.local.or(prefix.origin));
+                }
+            }
+            let ty = prefix.check_link(body, link);
+            (body.checked.diagnostics.len() == errors)
+                .then_some(ty)
+                .flatten()
+        }));
+        self.member = None;
+        self.ty = None;
+    }
+
+    fn bind_late(&self, body: &mut Body<'a, '_>, args: Node<'a>, origin: Option<Token<'a>>) {
+        let Some(receiver) = self.ty.as_deref() else {
+            return;
+        };
+        let (ty, origin) = if let Some(member) = self.member {
+            let Some(field) = body
+                .records
+                .0
+                .get(receiver)
+                .and_then(|fields| fields.get(member.text()))
+            else {
+                return;
+            };
+            let Some(ty) = field.ty.clone() else { return };
+            (ty, Some(field.name))
+        } else {
+            (receiver.into(), origin)
+        };
+        if let Some(call) = body.postfix_arguments(args, &ty, origin) {
+            body.check_late_arguments(call);
+        }
+    }
+
+    fn check_link(
+        &mut self,
+        body: &mut Body<'a, '_>,
+        Link {
+            part,
+            place,
+            direct,
+            prelude,
+            local,
+            reachable,
+        }: Link<'a>,
     ) -> Option<ValueType> {
         let member = self.member.take();
-        if direct && part.kind() == NodeKind::Arguments {
+        if prelude && part.kind() == NodeKind::Arguments {
             if !body.prelude_arguments(self.chain) {
                 return None;
-            }
-            if let Some((site, ty)) = body.visible_cast(self.chain)
-                && site.arguments.id() == part.id()
-            {
-                let recovering = last && !site.exact && self.propagation.is_none();
-                let checked =
-                    body.check_conversion(last.then_some(self.chain), site, ty.clone(), reachable);
-                if recovering {
-                    body.conversions.insert(self.chain.id());
-                }
-                return checked.or_else(|| recovering.then_some(ty));
             }
             if let Some(ty) = body
                 .arithmetic_policy(self.chain)
@@ -198,16 +363,21 @@ impl<'a> Postfix<'a> {
                 return Some(ty);
             }
             if member.is_none() {
-                return body.call(self.base, part, self.ty.take());
+                return body.call_prelude(self.base, part);
             }
+        }
+        if direct && member.is_none() && part.kind() == NodeKind::Arguments {
+            if let Some(local) = local {
+                return body.call_value(self.base, part, self.ty.as_deref()?, Some(local), true);
+            }
+            return body.call(self.base, part, self.ty.take());
         }
         if let Some(member) = member.or_else(|| {
             (part.kind() == NodeKind::Member)
                 .then(|| words(part).next())
                 .flatten()
         }) {
-            if direct && self.base.kind() == NodeKind::Name && body.visible_policy(self.base.text())
-            {
+            if prelude && matches!(self.base.text(), "checked" | "wrapping" | "saturating") {
                 if policy(self.base.text(), member.text()).is_none() {
                     body.member_error("Arithmetic policy", self.base.text(), member);
                 }
@@ -294,11 +464,19 @@ impl<'a> Postfix<'a> {
         if self.propagation.is_some() {
             return None;
         }
-        let ty = self.ty?;
         if let Some(origin) = self.origin {
             body.origins.insert(self.chain.id(), origin);
         }
-        Some(ty)
+        if let Some(pending) = self.pending {
+            body.remember_pending(self.chain, pending);
+            let node = self.chain;
+            body.defer([pending], move |body| {
+                let ty = body.inference.known(pending)?;
+                body.evaluate(node, ty);
+                None
+            });
+        }
+        self.ty
     }
 }
 
@@ -351,6 +529,14 @@ impl<'a> Body<'a, '_> {
             }
             return None;
         }
+        self.call_prelude(callee, arguments)
+    }
+
+    fn call_prelude(&mut self, callee: Node<'a>, arguments: Node<'a>) -> Option<ValueType> {
+        if self.failed.contains(&arguments.id()) {
+            return None;
+        }
+        let name = callee.text();
         if matches!(name, "bool" | "str") {
             return self.call_value(callee, arguments, name, None, false);
         }

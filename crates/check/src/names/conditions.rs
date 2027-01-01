@@ -16,18 +16,32 @@ pub(super) fn guard(node: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-impl Body<'_, '_> {
+pub(super) fn match_values(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    child(node, NodeKind::Suite)
+        .into_iter()
+        .flat_map(nodes)
+        .filter(|arm| tokens(*arm).any(|token| token.text() == "=>"))
+        .filter_map(|arm| nodes(arm).last())
+}
+
+impl<'a> Body<'a, '_> {
+    pub(super) fn check_condition(&mut self, condition: Node<'a>) {
+        if let Some(input) = self.open_type(condition) {
+            self.defer([input], move |body| {
+                body.require_bool(condition);
+                None
+            });
+        } else {
+            self.require_bool(condition);
+        }
+    }
+
     pub(super) fn match_value_type(
         &mut self,
         node: Node<'_>,
         expected: Option<&Expected>,
     ) -> Option<ValueType> {
-        let suite = child(node, NodeKind::Suite)?;
-        let values = || {
-            nodes(suite)
-                .filter(|arm| tokens(*arm).any(|token| token.text() == "=>"))
-                .filter_map(|arm| nodes(arm).last())
-        };
+        let values = || match_values(node);
         let context = values()
             .filter(|&value| self.literals.untyped(value).is_none())
             .find_map(|value| self.expression_type(value));

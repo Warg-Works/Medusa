@@ -30,10 +30,7 @@ impl<'a> Body<'a, '_> {
         let mut parts = nodes(node);
         let callee = parts.next().filter(|part| part.kind() == NodeKind::Name)?;
         let name = callee.text();
-        if !matches!(name, "trunc_div" | "rem")
-            || self.local(name).is_some()
-            || self.headers.contains_key(name)
-        {
+        if !matches!(name, "trunc_div" | "rem") {
             return None;
         }
         let operator = tokens(callee).next()?;

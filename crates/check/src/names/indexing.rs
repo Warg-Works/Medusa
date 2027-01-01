@@ -9,6 +9,22 @@ use report::{Diagnostic, Span};
 use std::ops::Range;
 use syntax::{Node, NodeKind};
 
+pub(super) fn index_values(brackets: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    nodes(brackets).flat_map(|index| {
+        let simple = (index.kind() != NodeKind::Range).then_some(index);
+        let bounds = (index.kind() == NodeKind::Range).then_some(index);
+        simple
+            .into_iter()
+            .chain(bounds.into_iter().flat_map(nodes).filter_map(|bound| {
+                if bound.kind() == NodeKind::Step {
+                    nodes(bound).next()
+                } else {
+                    Some(bound)
+                }
+            }))
+    })
+}
+
 /// An index failure belongs to either the receiver or a particular subexpression.
 pub(super) struct IndexError {
     place: Option<Range<u32>>,

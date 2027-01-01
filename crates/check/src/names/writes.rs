@@ -21,6 +21,14 @@ impl<'a> Body<'a, '_> {
         if self.failed.contains(&value.id()) {
             return None;
         }
+        if let Some(input) = self.open_type(value) {
+            let expected = ValueType::from(expected);
+            self.defer([input], move |body| {
+                body.initializer_value(name, value, &expected);
+                None
+            });
+            return None;
+        }
         let actual = self.type_for_contract(value, expected)?;
         if actual.as_ref() != expected {
             self.assignment_error(name.text(), name.range(), expected, &actual, Some(name));

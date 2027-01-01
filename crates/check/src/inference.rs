@@ -238,7 +238,7 @@ impl<'a> Inference<'a> {
         }
     }
 
-    pub(super) fn publish(self, source: &Arc<Source>, checked: &mut Checked) {
+    pub(super) fn publish(&self, source: &Arc<Source>, checked: &mut Checked) {
         for var in &self.variables {
             if var.failed {
                 continue;

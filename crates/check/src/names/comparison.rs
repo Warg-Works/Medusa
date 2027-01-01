@@ -42,7 +42,7 @@ impl<'a> Comparison<'a> {
             && let Some(&operator) = self.operators.get(self.next)
         {
             self.next += 1;
-            let compatible = body.comparison_pair(operator, prior, node);
+            let compatible = body.check_comparison_pair(operator, prior, node);
             let truth = if compatible && !self.any_false {
                 body.known_value(prior)
                     .zip(body.known_value(node))
@@ -71,6 +71,28 @@ impl<'a> Comparison<'a> {
 }
 
 impl<'a> Body<'a, '_> {
+    fn check_comparison_pair(
+        &mut self,
+        operator: Token<'a>,
+        left: Node<'a>,
+        right: Node<'a>,
+    ) -> bool {
+        let inputs: Vec<_> = [left, right]
+            .into_iter()
+            .filter_map(|node| self.open_type(node))
+            .collect();
+        if inputs.is_empty() {
+            return self.comparison_pair(operator, left, right);
+        }
+        self.literals.hold(left);
+        self.literals.hold(right);
+        self.defer(inputs, move |body| {
+            body.comparison_pair(operator, left, right);
+            None
+        });
+        false
+    }
+
     fn comparison_pair(&mut self, operator: Token<'a>, left: Node<'a>, right: Node<'a>) -> bool {
         let op = operator.text();
         if !matches!(op, "<" | "<=" | ">" | ">=" | "==" | "!=")

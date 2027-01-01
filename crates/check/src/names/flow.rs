@@ -1,9 +1,9 @@
 //! Build source-located control flow during the type walk.
 
 use super::{Body, child, context::function_values, declaration_name, nodes, tokens};
-use crate::{has_syntax_error, types::ValueType};
+use crate::{has_syntax_error, inference::Pending, types::ValueType};
 use report::{Diagnostic, Span};
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 use syntax::{Node, NodeKind};
 
 pub(super) type BlockId = usize;
@@ -20,12 +20,18 @@ enum Exit {
 
 /// An operation recorded in evaluation order, with its source and binding identity.
 #[allow(dead_code)]
-struct Operation {
+pub(super) struct Operation {
     block: BlockId,
     source: Range<u32>,
     binding: Option<u32>,
     ty: Option<ValueType>,
     kind: OperationKind,
+}
+
+/// A recorded operation or a slot reserved for work at this graph position.
+pub(super) enum GraphEntry {
+    Recorded(Operation),
+    Waiting(Pending),
 }
 
 /// Operations whose types, uses or run-time checks matter to later analyses.
@@ -50,7 +56,7 @@ struct Block {
 /// The retained graph of a checked body. It owns spans, not syntax borrows.
 pub(crate) struct Graph {
     blocks: Vec<Block>,
-    operations: Vec<Operation>,
+    operations: Vec<GraphEntry>,
 }
 
 impl Graph {
@@ -142,6 +148,25 @@ impl Graph {
     pub(super) fn returned(&mut self, block: BlockId, node: Node<'_>) {
         self.blocks[block].exit = Exit::Return(node.range());
     }
+
+    fn insert_late(&mut self, late: &mut HashMap<Pending, Vec<GraphEntry>>) {
+        let mut frames = vec![std::mem::take(&mut self.operations).into_iter()];
+        while let Some(entries) = frames.last_mut() {
+            match entries.next() {
+                Some(GraphEntry::Recorded(operation)) => {
+                    self.operations.push(GraphEntry::Recorded(operation));
+                }
+                Some(GraphEntry::Waiting(slot)) => {
+                    if let Some(entries) = late.remove(&slot) {
+                        frames.push(entries.into_iter());
+                    }
+                }
+                None => {
+                    frames.pop();
+                }
+            }
+        }
+    }
 }
 
 impl<'a> Body<'a, '_> {
@@ -210,13 +235,31 @@ impl<'a> Body<'a, '_> {
         binding: Option<u32>,
         ty: Option<ValueType>,
     ) {
-        self.graph.operations.push(Operation {
+        let operation = Operation {
             block: self.block,
             source,
             binding,
             ty,
             kind,
-        });
+        };
+        self.graph_entry(GraphEntry::Recorded(operation));
+    }
+
+    pub(super) fn graph_entry(&mut self, entry: GraphEntry) {
+        match self.late_slot {
+            Some(slot) => self.late_operations.entry(slot).or_default().push(entry),
+            None => self.graph.operations.push(entry),
+        }
+    }
+
+    pub(super) fn evaluate(&mut self, node: Node<'_>, ty: ValueType) {
+        self.operation(OperationKind::Evaluate, node.range(), None, Some(ty));
+    }
+
+    pub(super) fn publish_late_operations(&mut self, first: usize) {
+        for (_, graph) in &mut self.checked.bodies[first..] {
+            graph.insert_late(&mut self.late_operations);
+        }
     }
 
     pub(super) fn guard_operation(&mut self, source: Range<u32>, ty: ValueType) {
@@ -233,6 +276,13 @@ impl<'a> Body<'a, '_> {
         if has_syntax_error(node, self.syntax_errors)
             || value.is_some_and(|value| self.failed.contains(&value.id()))
         {
+            return;
+        }
+        if let Some(input) = value.and_then(|value| self.open_type(value)) {
+            self.defer([input], move |body| {
+                body.check_return(function, node, value, fell_through);
+                None
+            });
             return;
         }
         let name = declaration_name(function);

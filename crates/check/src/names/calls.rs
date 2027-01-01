@@ -262,6 +262,15 @@ impl<'a, 'b> Body<'a, 'b> {
         self.check_matched(call.matches);
     }
 
+    pub(super) fn check_late_arguments(&mut self, call: BoundCall<'a, 'b>) {
+        for matched in &call.matches {
+            if let Some(ty) = matched.input.ty() {
+                self.literal_context(matched.value, Some(ty));
+            }
+        }
+        self.check_arguments(call);
+    }
+
     pub(super) fn check_builtin_arguments(
         &mut self,
         name: Token<'a>,
@@ -284,34 +293,45 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     fn check_matched(&mut self, matches: Vec<Matched<'a, 'b>>) {
-        for Matched { value, input, .. } in matches {
-            if self.failed.contains(&value.id()) {
-                continue;
+        for matched in matches {
+            if let Some(pending) = self.open_type(matched.value) {
+                self.defer([pending], move |body| {
+                    body.check_input(matched);
+                    None
+                });
+            } else {
+                self.check_input(matched);
             }
-            let actual = match &input {
-                Input::Named(Formal::Builtin(parameter)) => self
-                    .expression_type(value)
-                    .filter(|ty| !parameter.kind.accepts(ty)),
-                _ => {
-                    let Some(expected) = input.ty() else { continue };
-                    self.type_for_contract(value, expected)
-                        .filter(|ty| ty != expected)
+        }
+    }
+
+    fn check_input(&mut self, Matched { value, input, .. }: Matched<'a, 'b>) {
+        if self.failed.contains(&value.id()) {
+            return;
+        }
+        let actual = match &input {
+            Input::Named(Formal::Builtin(parameter)) => self
+                .expression_type(value)
+                .filter(|ty| !parameter.kind.accepts(ty)),
+            _ => {
+                let Some(expected) = input.ty() else { return };
+                self.type_for_contract(value, expected)
+                    .filter(|ty| ty != expected)
+            }
+        };
+        if let Some(actual) = actual {
+            let (name, spelling, related) = match &input {
+                Input::Named(Formal::Builtin(parameter)) => {
+                    (Some(parameter.name), parameter.kind.spelling(), None)
                 }
+                Input::Named(Formal::Source(parameter)) => (
+                    Some(parameter.name.text()),
+                    parameter.annotation.text(),
+                    Some(parameter.name),
+                ),
+                Input::Positional(ty, origin) => (None, ty.as_ref(), *origin),
             };
-            if let Some(actual) = actual {
-                let (name, spelling, related) = match &input {
-                    Input::Named(Formal::Builtin(parameter)) => {
-                        (Some(parameter.name), parameter.kind.spelling(), None)
-                    }
-                    Input::Named(Formal::Source(parameter)) => (
-                        Some(parameter.name.text()),
-                        parameter.annotation.text(),
-                        Some(parameter.name),
-                    ),
-                    Input::Positional(ty, origin) => (None, ty.as_ref(), *origin),
-                };
-                self.argument_type_error(value, name, spelling, &actual, related);
-            }
+            self.argument_type_error(value, name, spelling, &actual, related);
         }
     }
 
