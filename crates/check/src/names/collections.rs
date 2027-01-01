@@ -10,7 +10,8 @@ use super::{
 };
 use crate::states::TypeState;
 use crate::{
-    inference::{Pending, Shape},
+    inference::{OpenItems, Pending, Shape},
+    states::Stop,
     types::{TypeNames, ValueType, builtin_name, integer_layout as integer_type, scalar_type},
 };
 use report::{Diagnostic, Span};
@@ -73,6 +74,39 @@ pub(super) fn dictionary_generator(pair: Node<'_>) -> Option<Node<'_>> {
         .then(|| nodes(pair).nth(1))
         .flatten()
         .filter(|value| value.kind() == NodeKind::Generator)
+}
+
+/// The part that determines the collection type and its enclosing syntax.
+#[derive(Clone, Copy)]
+pub(super) struct Comprehension<'a> {
+    pub(super) key: Option<Node<'a>>,
+    result: Node<'a>,
+}
+
+impl<'a> Comprehension<'a> {
+    pub(super) fn new(
+        generator: Node<'a>,
+        parent: Option<Node<'a>>,
+        grandparent: Option<Node<'a>>,
+    ) -> Self {
+        let key = parent
+            .filter(|node| node.kind() == NodeKind::Pair)
+            .and_then(|pair| nodes(pair).next());
+        let result = if key.is_some() {
+            grandparent.filter(|node| node.kind() == NodeKind::Dict)
+        } else {
+            parent.filter(|node| {
+                matches!(
+                    node.kind(),
+                    NodeKind::List | NodeKind::Set | NodeKind::Paren
+                )
+            })
+        };
+        Self {
+            key,
+            result: result.unwrap_or(generator),
+        }
+    }
 }
 
 /// A single unfiltered clause whose binding is also the whole item.
@@ -639,25 +673,31 @@ impl<'a> Body<'a, '_> {
     pub(super) fn finish_generator(
         &mut self,
         node: Node<'a>,
-        key: Option<Node<'a>>,
+        comprehension: Comprehension<'a>,
         expected: Option<&Expected>,
     ) -> Option<ValueType> {
         let value = nodes(node).next()?;
+        let key = comprehension.key;
         let items = key.into_iter().chain([value]);
         if nodes(node)
-            .skip(1)
-            .chain(items.clone())
-            .any(|part| self.never(part))
+            .nth(1)
+            .and_then(|clause| nodes(clause).nth(1))
+            .is_some_and(|iterable| self.never(iterable))
         {
             self.states.set(node, TypeState::Never);
             return None;
         }
-        if let Some(cause) = self.failed_operand(items.clone()) {
+        if let Some(cause) = self.failed_operand(items.clone().chain(nodes(node).skip(1))) {
             self.states.set(node, TypeState::Failed(cause));
             return None;
         }
-        if let TypeState::Later(module) = self.first_later(items.clone()) {
+        if let TypeState::Later(module) = self.first_later(items.clone().chain(nodes(node).skip(1)))
+        {
             self.leave_to(node, module);
+            return None;
+        }
+        if items.clone().any(|item| self.never(item)) {
+            self.open_comprehension(node, comprehension, value, expected);
             return None;
         }
         let expected = expected.cloned();
@@ -704,6 +744,85 @@ impl<'a> Body<'a, '_> {
         } else {
             result(self)
         }
+    }
+
+    fn open_comprehension(
+        &mut self,
+        node: Node<'a>,
+        comprehension: Comprehension<'a>,
+        value: Node<'a>,
+        expected: Option<&Expected>,
+    ) {
+        let result = comprehension.result;
+        let input = match result.kind() {
+            NodeKind::List => self.inference.list_literal(result),
+            NodeKind::Set => self.inference.open_collection(OpenItems::Set, result),
+            NodeKind::Dict => {
+                let Some(key) = comprehension.key else { return };
+                let contract = expected.and_then(|expected| dictionary(self.types, &expected.ty));
+                let origin = expected.and_then(|expected| expected.origin.clone());
+                let mut parts = [None; 2];
+                let mut waiting = None;
+                for (side, part) in [key, value].into_iter().enumerate() {
+                    match self.type_state(part) {
+                        TypeState::Never => {}
+                        TypeState::Open(input) => waiting = Some((side, part, input)),
+                        _ => {
+                            let want = contract.as_ref().map(|(key, value)| [key, value][side]);
+                            let Some(ty) =
+                                self.dictionary_item(result, [part], want, origin.clone())
+                            else {
+                                self.states.set(node, self.states.at(result));
+                                return;
+                            };
+                            parts[side] = Some(ty);
+                        }
+                    }
+                }
+                let [key, value] = parts;
+                let input = self
+                    .inference
+                    .open_collection(OpenItems::Dictionary(key, value), result);
+                if let Some((side, part, waiting)) = waiting {
+                    self.inference.wait_for_dictionary_part(input);
+                    self.after_checks([waiting], move |body| {
+                        let answer = body.type_state(part).answer().and_then(|_| {
+                            let want = body
+                                .inference
+                                .dictionary_contract(input)
+                                .map(|(key, value)| [key, value][side]);
+                            body.run_value_check(result, |body| {
+                                body.dictionary_item(result, [part], want.as_ref(), origin)
+                            })
+                        });
+                        body.inference.settle_dictionary_part(
+                            input,
+                            side == 0,
+                            answer,
+                            part.range(),
+                        );
+                        Err(Stop::NoValue)
+                    });
+                }
+                input
+            }
+            _ => {
+                let input = self.inference.open_collection(OpenItems::Generator, result);
+                self.remember_pending(node, input);
+                return;
+            }
+        };
+        self.remember_pending(result, input);
+        let generator = self.defer([input], move |body| {
+            let ty = body.inference.known(input).ok_or(Stop::Missing)?;
+            let item = if let Some((key, value)) = dictionary(body.types, &ty) {
+                body.types.apply("tuple", [key, value])
+            } else {
+                bracket_element(body.types, result.kind(), &ty).ok_or(Stop::Missing)?
+            };
+            Ok(body.types.apply("generator", [item]))
+        });
+        self.remember_pending(node, generator);
     }
 
     pub(super) fn dictionary_literal(

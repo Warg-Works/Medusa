@@ -335,6 +335,11 @@ impl<'a> Body<'a, '_> {
                 self.inference.give_element(owner, ty, place.clone());
                 continue;
             }
+            if self.inference.collection_kind(input).is_some() {
+                self.inference
+                    .give_collection_context(input, ty, place.clone());
+                continue;
+            }
             let wrapped = self.wrapped_list_contract(input, &ty);
             if let Some(element) = self.types.list_element(wrapped.as_ref().unwrap_or(&ty)) {
                 if let Some(item) = self.inference.stored_element(input) {

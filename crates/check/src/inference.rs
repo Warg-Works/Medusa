@@ -67,13 +67,55 @@ enum VariableKind<'a> {
         evidence: Option<Evidence>,
         nested: Option<(Pending, Range<u32>)>,
     },
+    Collection {
+        kind: OpenItems,
+        origin: Range<u32>,
+        name: Option<Token<'a>>,
+        evidence: Option<Evidence>,
+        waiting: bool,
+    },
     Operation(Option<CheckResult>),
 }
 
-/// An element's type, its interned list type and the first evidence for it.
+/// A comprehension with no item of its own to decide one or both type parts.
+#[derive(Clone, Copy)]
+pub(super) enum OpenItems {
+    Set,
+    Generator,
+    Dictionary(Option<ValueType>, Option<ValueType>),
+}
+
+impl OpenItems {
+    fn diagnostic(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Set => (
+                "element",
+                "this set",
+                "Add an element type annotation, such as set[int].",
+            ),
+            Self::Generator => (
+                "element",
+                "this generator",
+                "Replace the item expression with one that can produce a value.",
+            ),
+            Self::Dictionary(None, _) => (
+                "key",
+                "this dictionary",
+                "Write the key type first, as in dict[str, int] for string keys.",
+            ),
+            Self::Dictionary(Some(_), _) => (
+                "value",
+                "this dictionary",
+                "Write the value type second, as in dict[str, int] for integer values.",
+            ),
+        }
+    }
+}
+
+/// An element's type, its interned collection type and the first evidence for it.
 struct Evidence {
     element: ValueType,
-    list: ValueType,
+    collection: ValueType,
     place: Range<u32>,
 }
 
@@ -82,7 +124,7 @@ impl Evidence {
         if pending.element {
             &self.element
         } else {
-            &self.list
+            &self.collection
         }
     }
 }
@@ -121,6 +163,62 @@ impl<'a, 'b> Inference<'a, 'b> {
 
     pub(super) fn list_literal(&mut self, node: Node<'_>) -> Pending {
         self.list_variable(Some(node.range()))
+    }
+
+    pub(super) fn open_collection(&mut self, kind: OpenItems, node: Node<'_>) -> Pending {
+        self.variable(VariableKind::Collection {
+            kind,
+            origin: node.range(),
+            name: None,
+            evidence: None,
+            waiting: false,
+        })
+    }
+
+    pub(super) fn wait_for_dictionary_part(&mut self, input: Pending) {
+        if let VariableKind::Collection { waiting, .. } = &mut self.variables[input.index].kind {
+            *waiting = true;
+        }
+    }
+
+    pub(super) fn dictionary_contract(&self, input: Pending) -> Option<(ValueType, ValueType)> {
+        let VariableKind::Collection { evidence, .. } = &self.variables[input.index].kind else {
+            return None;
+        };
+        self.types.dictionary_parts(&evidence.as_ref()?.collection)
+    }
+
+    pub(super) fn settle_dictionary_part(
+        &mut self,
+        input: Pending,
+        is_key: bool,
+        answer: CheckResult,
+        place: Range<u32>,
+    ) {
+        let Ok(ty) = answer else {
+            self.variables[input.index].kind = VariableKind::Operation(None);
+            self.resolve_check(input, answer);
+            return;
+        };
+        let VariableKind::Collection { waiting, .. } = &mut self.variables[input.index].kind else {
+            return;
+        };
+        *waiting = false;
+        if self.known(input).is_some() {
+            self.release(input);
+        } else if is_key {
+            self.dictionary_slot(input, ty, place);
+        } else {
+            self.give_collection_element(input, ty, place);
+        }
+    }
+
+    pub(super) fn collection_kind(&self, input: Pending) -> Option<OpenItems> {
+        let input = self.root(input);
+        match self.variables[input.index].kind {
+            VariableKind::Collection { kind, .. } if !input.element => Some(kind),
+            _ => None,
+        }
     }
 
     /// The result is a separate value, but there is only one element type to solve.
@@ -205,6 +303,12 @@ impl<'a, 'b> Inference<'a, 'b> {
                     *label = Some(name);
                 }
                 work.extend(self.stored_element(list));
+            } else if let VariableKind::Collection { name: label, .. } =
+                &mut self.variables[pending.index].kind
+            {
+                if label.is_none_or(|earlier| name.range().start < earlier.range().start) {
+                    *label = Some(name);
+                }
             } else if let Some(shape) = self.shape(pending) {
                 work.extend(shape.parts().iter().filter_map(|state| match state {
                     TypeState::Open(input) => Some(*input),
@@ -247,6 +351,16 @@ impl<'a, 'b> Inference<'a, 'b> {
 
     /// For a reader that passes through the type, unlike a plain index of `[]`.
     pub(super) fn read_element(&self, pending: Pending) -> Option<Pending> {
+        if matches!(
+            self.collection_kind(pending),
+            Some(OpenItems::Set | OpenItems::Generator)
+        ) {
+            return Some(Pending {
+                element: true,
+                reads_items: true,
+                ..pending
+            });
+        }
         self.stored_element(pending).or_else(|| {
             self.element(Pending {
                 reads_items: true,
@@ -256,11 +370,47 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 
     pub(super) fn contextual_element_owner(&self, pending: Pending) -> Option<Pending> {
-        if pending.reads_items {
-            self.element_owner(pending)
-        } else {
-            None
+        if !pending.reads_items || !pending.element {
+            return None;
         }
+        let owner = Pending {
+            element: false,
+            ..self.root(pending)
+        };
+        self.collection_kind(owner)
+            .map(|_| owner)
+            .or_else(|| self.element_owner(pending))
+    }
+
+    pub(super) fn dictionary_slot(
+        &mut self,
+        pending: Pending,
+        index: ValueType,
+        place: Range<u32>,
+    ) -> Option<Pending> {
+        let OpenItems::Dictionary(key, value) = self.collection_kind(pending)? else {
+            return None;
+        };
+        if let Some(key) = key {
+            if !self.types.same(key, index) {
+                return None;
+            }
+        } else {
+            let pending = self.root(pending);
+            let VariableKind::Collection { kind, .. } = &mut self.variables[pending.index].kind
+            else {
+                return None;
+            };
+            *kind = OpenItems::Dictionary(Some(index), value);
+            if let Some(value) = value {
+                self.give_collection_element(pending, value, place);
+            }
+        }
+        Some(Pending {
+            element: true,
+            reads_items: true,
+            ..pending
+        })
     }
 
     pub(super) fn element_owner(&self, pending: Pending) -> Option<Pending> {
@@ -307,7 +457,7 @@ impl<'a, 'b> Inference<'a, 'b> {
             VariableKind::List { nested, .. } => {
                 nested.as_ref().map(|(child, _)| self.root(*child))
             }
-            VariableKind::Operation(_) => None,
+            _ => None,
         }
     }
 
@@ -426,6 +576,7 @@ impl<'a, 'b> Inference<'a, 'b> {
             VariableKind::List { evidence, .. } => {
                 evidence.as_ref().map(|evidence| evidence.place.clone())
             }
+            VariableKind::Collection { evidence, .. } => Some(evidence.as_ref()?.place.clone()),
             VariableKind::Operation(_) => None,
         }
     }
@@ -494,6 +645,26 @@ impl<'a, 'b> Inference<'a, 'b> {
                         {
                             work.push(Part::Build(input, "", 1));
                             work.push(Part::Read(TypeState::Open(element)));
+                        } else if let VariableKind::Collection { kind, waiting, .. } =
+                            self.variables[input.index].kind
+                        {
+                            if waiting {
+                                return None;
+                            }
+                            let ty = if input.element {
+                                hole
+                            } else {
+                                match kind {
+                                    OpenItems::Set => self.types.apply("set", [hole]),
+                                    OpenItems::Generator => self.types.apply("generator", [hole]),
+                                    OpenItems::Dictionary(key, value) => self
+                                        .types
+                                        .dictionary(key.unwrap_or(hole), value.unwrap_or(hole)),
+                                }
+                            };
+                            active.remove(&input);
+                            built.insert(input, ty);
+                            types.push(ty);
                         } else if let Some(shape) = self.shape(input) {
                             let build = match shape {
                                 Shape::Tuple(parts) => Part::Build(input, "tuple", parts.len()),
@@ -549,6 +720,10 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 
     pub(super) fn give_element(&mut self, pending: Pending, element: ValueType, place: Range<u32>) {
+        if self.collection_kind(pending).is_some() {
+            self.give_collection_element(pending, element, place);
+            return;
+        }
         let Some(pending) = self.list(pending).filter(|&list| self.is_open_list(list)) else {
             return;
         };
@@ -571,6 +746,68 @@ impl<'a, 'b> Inference<'a, 'b> {
         self.set_element(pending, element, place);
     }
 
+    pub(super) fn give_collection_context(
+        &mut self,
+        pending: Pending,
+        ty: ValueType,
+        place: Range<u32>,
+    ) {
+        let element = match self.collection_kind(pending) {
+            Some(OpenItems::Set) => self.types.applied_part(&ty, "set", 0),
+            Some(OpenItems::Generator) => self.types.applied_part(&ty, "generator", 0),
+            Some(OpenItems::Dictionary(key, value)) => {
+                let Some((want_key, want_value)) = self.types.dictionary_parts(&ty) else {
+                    return;
+                };
+                if key.is_some_and(|ty| !self.types.same(ty, want_key))
+                    || value.is_some_and(|ty| !self.types.same(ty, want_value))
+                {
+                    return;
+                }
+                self.dictionary_slot(pending, want_key, place.clone());
+                Some(want_value)
+            }
+            None => None,
+        };
+        if let Some(element) = element {
+            self.give_collection_element(pending, element, place);
+        }
+    }
+
+    fn give_collection_element(&mut self, pending: Pending, element: ValueType, place: Range<u32>) {
+        let pending = self.root(pending);
+        let var = &mut self.variables[pending.index];
+        let VariableKind::Collection {
+            kind,
+            evidence,
+            waiting,
+            ..
+        } = &mut var.kind
+        else {
+            return;
+        };
+        if var.failed || evidence.is_some() {
+            return;
+        }
+        let collection = match *kind {
+            OpenItems::Set => self.types.apply("set", [element]),
+            OpenItems::Generator => self.types.apply("generator", [element]),
+            OpenItems::Dictionary(Some(key), _) => self.types.dictionary(key, element),
+            OpenItems::Dictionary(None, _) => {
+                *kind = OpenItems::Dictionary(None, Some(element));
+                return;
+            }
+        };
+        *evidence = Some(Evidence {
+            element,
+            collection,
+            place,
+        });
+        if !*waiting {
+            self.release(pending);
+        }
+    }
+
     fn set_element(&mut self, pending: Pending, element: ValueType, place: Range<u32>) {
         let var = &mut self.variables[pending.index];
         let VariableKind::List { evidence, .. } = &mut var.kind else {
@@ -580,7 +817,7 @@ impl<'a, 'b> Inference<'a, 'b> {
             return;
         }
         *evidence = Some(Evidence {
-            list: self.types.list(element),
+            collection: self.types.list(element),
             element,
             place,
         });
@@ -835,27 +1072,56 @@ impl<'a, 'b> Inference<'a, 'b> {
                     continue;
                 };
                 if let Some(name) = name {
-                    messages.push((name.range(), Some(name)));
+                    messages.push((name.range(), Some(name), None));
                 } else {
-                    messages.extend(origins[leaf].iter().cloned().map(|place| (place, None)));
+                    messages.extend(
+                        origins[leaf]
+                            .iter()
+                            .cloned()
+                            .map(|place| (place, None, None)),
+                    );
                 }
             }
+            if !var.failed
+                && !var.reported
+                && let VariableKind::Collection {
+                    kind,
+                    ref origin,
+                    name,
+                    evidence: None,
+                    waiting: false,
+                } = var.kind
+            {
+                messages.push((
+                    name.map_or_else(|| origin.clone(), |token| token.range()),
+                    name,
+                    Some(kind),
+                ));
+            }
         }
-        messages.sort_by_key(|(place, _)| place.start);
-        messages.dedup_by(|(a, _), (b, _)| a == b);
+        messages.sort_by_key(|(place, ..)| place.start);
+        messages.dedup_by(|(a, ..), (b, ..)| a == b);
         let unresolved = !messages.is_empty();
         checked
             .diagnostics
-            .extend(messages.into_iter().map(|(place, name)| {
+            .extend(messages.into_iter().map(|(place, name, kind)| {
+                let (part, label, help) = kind.map_or(
+                    (
+                        "element",
+                        "this list",
+                        "Add an element type annotation, such as list[int].",
+                    ),
+                    OpenItems::diagnostic,
+                );
                 Diagnostic::error(
                     "M2007",
-                    name.map_or_else(
-                        || "Cannot infer the element type of this list".to_owned(),
-                        |name| format!("Cannot infer the element type of {}", name.text()),
+                    format!(
+                        "Cannot infer the {part} type of {}",
+                        name.map_or(label, |name| name.text())
                     ),
                 )
                 .at(Span::new(source, place))
-                .with_help("Add an element type annotation, such as list[int].")
+                .with_help(help)
             }));
         self.final_modules = later;
         unresolved
@@ -868,7 +1134,13 @@ impl Variable<'_> {
             return None;
         }
         match &self.kind {
-            VariableKind::List { evidence, .. } => Some(evidence.as_ref()?.projected(pending)),
+            VariableKind::List { evidence, .. }
+            | VariableKind::Collection {
+                evidence,
+                waiting: false,
+                ..
+            } => Some(evidence.as_ref()?.projected(pending)),
+            VariableKind::Collection { waiting: true, .. } => None,
             VariableKind::Operation(ty) => ty.as_ref()?.as_ref().ok(),
         }
     }

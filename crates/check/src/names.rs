@@ -453,7 +453,7 @@ struct Frame<'a, 'b, I> {
     outer_graph: Option<OuterBody>,
     function: Option<Node<'a>>,
     match_subject: Option<Node<'a>>,
-    comprehension_key: Option<Node<'a>>,
+    comprehension: Option<collections::Comprehension<'a>>,
     multiple: Option<multiple::Multiple<'a>>,
     path: values::Path<'a>,
 }
@@ -786,9 +786,14 @@ impl<'a, 'b> Body<'a, 'b> {
                             self.begin_join(node, entry, expected.as_ref());
                         }
                         let parent = levels.last();
-                        let comprehension_key = parent
-                            .filter(|frame| kind == Generator && frame.node.kind() == Pair)
-                            .and_then(|frame| nodes(frame.node).next());
+                        let comprehension = (kind == Generator).then(|| {
+                            collections::Comprehension::new(
+                                node,
+                                parent.map(|frame| frame.node),
+                                levels.iter().rev().nth(1).map(|frame| frame.node),
+                            )
+                        });
+                        let comprehension_key = comprehension.and_then(|parts| parts.key);
                         let match_suite =
                             kind == Suite && parent.is_some_and(|frame| frame.node.kind() == Match);
                         let match_subject = match kind {
@@ -930,7 +935,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             outer_graph,
                             function,
                             match_subject,
-                            comprehension_key,
+                            comprehension,
                             multiple,
                             path: values::Path::new(node, entry, self, match_suite, guard_miss),
                         });
@@ -972,6 +977,10 @@ impl<'a, 'b> Body<'a, 'b> {
                     && let Some(range) = indexing::as_range(iterable)
                 {
                     self.remember_range_default(pattern.target, range);
+                }
+                if frame.node.kind() == NodeKind::Clause {
+                    frame.path.start_iteration(self);
+                    self.block = frame.path.end.unwrap_or_else(|| self.graph.detached());
                 }
                 self.bind_pattern(pattern.target, state);
             }
@@ -1092,7 +1101,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                 frame.expected.as_ref(),
                                 postfix,
                                 reachable,
-                                frame.comprehension_key,
+                                frame.comprehension,
                             );
                         }
                         self.save_callable_expression(frame.node);
@@ -1122,6 +1131,9 @@ impl<'a, 'b> Body<'a, 'b> {
                         end = Some(outer.block);
                     }
                     if let Some(parent) = levels.last_mut() {
+                        if parent.node.kind() == NodeKind::Generator && kind == NodeKind::Clause {
+                            parent.path.take_iterations(&mut frame.path);
+                        }
                         parent.path.completed(self, parent.node, frame.node, end);
                     }
                 }
@@ -1693,7 +1705,7 @@ impl<'a, 'b> Body<'a, 'b> {
         expected: Option<&context::Expected>,
         postfix: Option<ValueType>,
         reachable: bool,
-        comprehension_key: Option<Node<'a>>,
+        comprehension: Option<collections::Comprehension<'a>>,
     ) {
         if (node.kind() == NodeKind::Assignment || bind_after.is_some())
             && has_syntax_error(node, self.syntax_errors)
@@ -1859,7 +1871,9 @@ impl<'a, 'b> Body<'a, 'b> {
             | NodeKind::Set
             | NodeKind::Tuple
             | NodeKind::Dict => self.finish_value(node, expected),
-            NodeKind::Generator => self.finish_generator(node, comprehension_key, expected),
+            NodeKind::Generator => {
+                self.finish_generator(node, comprehension.expect("generator frame"), expected)
+            }
             NodeKind::If | NodeKind::ElseIf | NodeKind::While => {
                 if let Some(condition) = nodes(node).next() {
                     self.check_condition(condition);
@@ -1867,7 +1881,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 None
             }
             NodeKind::Arm | NodeKind::Clause => {
-                if let Some(condition) = conditions::guard(node) {
+                for condition in conditions::guards(node) {
                     self.check_condition(condition);
                 }
                 None
@@ -1944,6 +1958,9 @@ impl<'a, 'b> Body<'a, 'b> {
                 nodes(node).next().is_some_and(|first| self.never(first))
             }
             Comparison => nodes(node).take(2).any(|value| self.never(value)),
+            Pair if collections::dictionary_generator(node).is_some() => {
+                collections::dictionary_generator(node).is_some_and(|value| self.never(value))
+            }
             Paren | Prefix | Binary | Chain | List | Tuple | Set | Dict | Pair | Step
             | Arguments | Argument | Brackets => nodes(node).any(|value| self.never(value)),
             _ => false,
@@ -1983,6 +2000,11 @@ impl<'a, 'b> Body<'a, 'b> {
         node: Node<'a>,
         expected: Option<&context::Expected>,
     ) -> Option<ValueType> {
+        if matches!(node.kind(), NodeKind::List | NodeKind::Set | NodeKind::Dict)
+            && let TypeState::Open(input) = self.states.at(node)
+        {
+            return self.inference.known(input);
+        }
         let values: Vec<_> = match node.kind() {
             NodeKind::Match => conditions::match_values(node).collect(),
             NodeKind::Dict => collections::dictionary_operands(node).collect(),

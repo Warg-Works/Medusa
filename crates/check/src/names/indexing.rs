@@ -123,16 +123,24 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn project_open_index(
-        &self,
+        &mut self,
         receiver: Pending,
         brackets: Node<'a>,
     ) -> Option<(TypeState, bool)> {
         let mut indices = nodes(brackets);
         let index = indices.next()?;
-        if indices.next().is_some() || self.has_failure(index) {
+        if indices.next().is_some()
+            || self.has_failure(index)
+            || has_syntax_error(brackets, self.syntax_errors)
+        {
             return None;
         }
         self.inference.partial_type(receiver)?;
+        if let TypeState::Known(key) = self.type_state(index)
+            && let Some(slot) = self.inference.dictionary_slot(receiver, key, index.range())
+        {
+            return Some((TypeState::Open(slot), true));
+        }
         if let Some(item) = self.inference.stored_element(receiver)
             && matches!(self.type_state(index), TypeState::Known(ty) if integer_type(&ty).is_some())
         {

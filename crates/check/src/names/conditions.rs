@@ -7,14 +7,21 @@ use report::{Diagnostic, Span};
 use syntax::{Element, Node, NodeKind};
 
 pub(super) fn guard(node: Node<'_>) -> Option<Node<'_>> {
-    let mut parts = node
-        .children()
-        .skip_while(|part| !matches!(part, Element::Token(token) if token.text() == "if"));
-    parts.next()?;
-    match parts.next()? {
-        Element::Node(condition) => Some(condition),
-        _ => None,
-    }
+    guards(node).next()
+}
+
+pub(super) fn guards(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    let mut after_if = false;
+    node.children().filter_map(move |part| {
+        let follows_if = std::mem::replace(
+            &mut after_if,
+            matches!(part, Element::Token(token) if token.text() == "if"),
+        );
+        match part {
+            Element::Node(condition) if follows_if => Some(condition),
+            _ => None,
+        }
+    })
 }
 
 pub(super) fn match_values(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
