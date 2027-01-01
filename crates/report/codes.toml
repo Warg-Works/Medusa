@@ -112,6 +112,10 @@ example = "Element of items has type bool, expected i64"
 meaning = "A value does not have the named member."
 example = "Type Walk has no member speed"
 
+[M2010]
+meaning = "A literal cannot be represented in the required scalar type."
+example = "Literal does not fit u8"
+
 [M2013]
 meaning = "An explicit type conversion is invalid."
 example = "Cannot convert UserID directly to DeviceID"

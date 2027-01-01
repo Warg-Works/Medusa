@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::Arc;
 use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
+mod literals;
 mod members;
 
 /// The declarations for one visible file name, indexed by overload signature.
@@ -102,8 +103,10 @@ pub(super) fn check(
                 inference: Inference::new(),
                 pending: HashMap::new(),
                 failed: HashSet::new(),
+                literals: literals::Literals::default(),
             };
             body.check_uses(declaration);
+            body.finish_literals();
             body.inference.publish(source, body.checked);
         }
     }
@@ -279,6 +282,7 @@ struct Body<'a, 'b> {
     inference: Inference<'a>,
     pending: HashMap<usize, Pending>,
     failed: HashSet<usize>,
+    literals: literals::Literals<'a>,
 }
 
 impl<'a> Body<'a, '_> {
@@ -591,6 +595,14 @@ impl<'a> Body<'a, '_> {
     }
 
     fn finish(&mut self, node: Node<'a>, bind_after: Option<Token<'a>>) {
+        if node.kind() == NodeKind::Constant && tokens(node).any(|token| token.text() == ":") {
+            let mut children = nodes(node).filter(|node| node.kind() != NodeKind::Attribute);
+            if let (Some(annotation), Some(value)) = (children.next(), children.next())
+                && let Some(ty) = self.types.annotation(annotation)
+            {
+                self.literal_context(value, Some(&ty));
+            }
+        }
         if let Some(name) = bind_after
             && !has_syntax_error(node, self.syntax_errors)
         {
@@ -608,14 +620,18 @@ impl<'a> Body<'a, '_> {
                 }
             };
             if node.kind() == NodeKind::Field {
-                let ty = children
+                let mut ty = children
                     .next()
                     .and_then(|annotation| self.types.annotation(annotation));
-                if ty.as_deref() == Some("char")
-                    && let Some(value) = children.next()
-                    && let Some(ty) = self.character_literal(value)
-                {
-                    self.remember(value, ty);
+                if let Some(value) = children.next() {
+                    if ty.as_deref() == Some("char")
+                        && let Some(ty) = self.character_literal(value)
+                    {
+                        self.remember(value, ty);
+                    }
+                    if !self.literal_context(value, ty.as_deref()) {
+                        ty = None;
+                    }
                 }
                 if kind == BindingKind::Constant && !tokens(node).any(|token| token.text() == "=") {
                     self.checked.diagnostics.push(
@@ -637,12 +653,13 @@ impl<'a> Body<'a, '_> {
                 self.check_postfix(node)
             }
             NodeKind::Paren | NodeKind::Prefix => nodes(node).next().and_then(|value| {
+                self.wrapped_literal(node, value);
                 if let Some(&pending) = self.pending.get(&value.id()) {
                     self.remember_pending(node, pending);
                 }
                 self.expression_type(value)
             }),
-            NodeKind::Literal => literal_type(node),
+            NodeKind::Literal => self.literal(node),
             NodeKind::List => self.list_literal(node),
             NodeKind::Interpolated => Some("str".into()),
             _ => None,
@@ -657,6 +674,8 @@ impl<'a> Body<'a, '_> {
         if spelling == "_" {
             return;
         }
+        let expected = self.local(spelling).and_then(|binding| binding.ty.clone());
+        self.literal_context(rhs, expected.as_deref());
         let ty = self.expression_type(rhs);
         let mut pending = self.pending.get(&rhs.id()).copied();
         let failed = self.failed.contains(&rhs.id());
@@ -792,6 +811,7 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         let to = self.types.cast_target(callee.text())?;
+        self.literals.for_conversion(argument);
         let from = self.expression_type(argument)?;
         if self.types.crosses_distinct_types(&from, &to) {
             self.checked.diagnostics.push(
@@ -809,30 +829,6 @@ impl<'a> Body<'a, '_> {
 
 fn list_element(ty: &str) -> Option<&str> {
     ty.strip_prefix("list[")?.strip_suffix(']')
-}
-
-fn literal_type(node: Node<'_>) -> Option<ValueType> {
-    let token = tokens(node).next()?;
-    Some(
-        match token.kind() {
-            TokenKind::Number => {
-                let text = token.text();
-                if text.starts_with("0x")
-                    || text.starts_with("0b")
-                    || text.starts_with("0o")
-                    || !text.contains(['.', 'e', 'E'])
-                {
-                    "i64"
-                } else {
-                    "f64"
-                }
-            }
-            TokenKind::String => "str",
-            TokenKind::Word if matches!(token.text(), "True" | "False") => "bool",
-            _ => return None,
-        }
-        .into(),
-    )
 }
 
 fn evaluation_children(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {

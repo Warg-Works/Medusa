@@ -3,11 +3,11 @@
 use crate::types::ValueType;
 use crate::{
     Checked,
-    names::{nodes, tokens},
+    numbers::{Number, integer_type},
 };
 use report::{Diagnostic, Source, Span};
 use std::{collections::VecDeque, ops::Range, sync::Arc};
-use syntax::{Node, NodeKind, Token, TokenKind};
+use syntax::{Node, Token};
 
 /// An unresolved type, either the list itself or one element read from it.
 #[derive(Clone, Copy)]
@@ -209,62 +209,7 @@ impl<'a> Inference<'a> {
     }
 }
 
-pub(super) fn fits_integer_literal(mut node: Node<'_>, ty: &str) -> bool {
-    let Some((sign, width)) = ty.split_at_checked(1) else {
-        return false;
-    };
-    let Ok(width) = width.parse::<u32>() else {
-        return false;
-    };
-    if !matches!(sign, "i" | "u") || !matches!(width, 8 | 16 | 32 | 64 | 128) {
-        return false;
-    }
-    let mut negative = false;
-    if node.kind() == NodeKind::Prefix {
-        match tokens(node).next().map(Token::text) {
-            Some("-") => negative = true,
-            Some("+") => {}
-            _ => return false,
-        }
-        let Some(child) = nodes(node).next() else {
-            return false;
-        };
-        node = child;
-    }
-    let Some(token) = tokens(node)
-        .next()
-        .filter(|token| token.kind() == TokenKind::Number)
-    else {
-        return false;
-    };
-    if node.kind() != NodeKind::Literal {
-        return false;
-    }
-    let spelling = token.text();
-    let (radix, digits) = if let Some(digits) = spelling.strip_prefix("0x") {
-        (16, digits)
-    } else if let Some(digits) = spelling.strip_prefix("0o") {
-        (8, digits)
-    } else if let Some(digits) = spelling.strip_prefix("0b") {
-        (2, digits)
-    } else {
-        (10, spelling)
-    };
-    let Some(magnitude) = digits
-        .chars()
-        .filter(|&c| c != '_')
-        .try_fold(0u128, |n, c| {
-            n.checked_mul(u128::from(radix))?
-                .checked_add(u128::from(c.to_digit(radix)?))
-        })
-    else {
-        return false;
-    };
-    match (sign, negative) {
-        ("u", false) => width == 128 || magnitude < (1u128 << width),
-        ("u", true) => magnitude == 0,
-        ("i", false) => magnitude < (1u128 << (width - 1)),
-        ("i", true) => magnitude <= (1u128 << (width - 1)),
-        _ => false,
-    }
+pub(super) fn fits_integer_literal(node: Node<'_>, ty: &str) -> bool {
+    integer_type(ty).is_some()
+        && Number::from_literal(node).is_some_and(|number| number.fits(ty) == Some(true))
 }

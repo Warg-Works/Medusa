@@ -8,6 +8,7 @@ use syntax::{Element, Node, NodeKind, Parsed, Token, TokenKind};
 mod declarations;
 mod inference;
 mod names;
+mod numbers;
 mod types;
 
 /// Types of source occurrences, separate from intermediate expression types.
@@ -17,6 +18,10 @@ struct Occurrences(BTreeMap<u32, (u32, types::ValueType)>);
 impl Occurrences {
     fn record(&mut self, range: Range<u32>, ty: types::ValueType) {
         self.0.insert(range.start, (range.end, ty));
+    }
+
+    fn forget(&mut self, offset: u32) {
+        self.0.remove(&offset);
     }
 }
 

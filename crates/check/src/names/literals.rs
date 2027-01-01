@@ -1,0 +1,148 @@
+//! Retain numeric literal spelling and sign until a scalar context is selected.
+
+use super::{Body, tokens};
+use crate::numbers::Number;
+use crate::types::ValueType;
+use report::{Diagnostic, Span};
+use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
+use syntax::{Node, NodeKind, Token, TokenKind};
+
+/// The source number, which may be preceded by a unary sign.
+struct Site<'a> {
+    token: Token<'a>,
+    whole: Range<u32>,
+    negative: bool,
+    selected: bool,
+}
+
+impl Site<'_> {
+    fn number(&self) -> Number<'_> {
+        Number {
+            text: self.token.text(),
+            negative: self.negative,
+        }
+    }
+}
+
+/// Expression nodes may wrap the same literal, but each literal is checked just once.
+#[derive(Default)]
+pub(super) struct Literals<'a> {
+    sites: BTreeMap<u32, Site<'a>>,
+    origins: HashMap<usize, u32>,
+}
+
+impl Literals<'_> {
+    pub(super) fn for_conversion(&mut self, argument: Node<'_>) {
+        if let Some(site) = self
+            .origins
+            .get(&argument.id())
+            .and_then(|start| self.sites.get_mut(start))
+        {
+            site.selected = true;
+        }
+    }
+}
+
+impl<'a> Body<'a, '_> {
+    pub(super) fn literal(&mut self, node: Node<'a>) -> Option<ValueType> {
+        let token = tokens(node).next()?;
+        Some(
+            match token.kind() {
+                TokenKind::Number => {
+                    let start = token.range().start;
+                    let site = Site {
+                        token,
+                        whole: token.range(),
+                        negative: false,
+                        selected: false,
+                    };
+                    let default = site.number().default_type();
+                    self.literals.origins.insert(node.id(), start);
+                    self.literals.sites.insert(start, site);
+                    default
+                }
+                TokenKind::String => "str",
+                TokenKind::Word if matches!(token.text(), "True" | "False") => "bool",
+                _ => return None,
+            }
+            .into(),
+        )
+    }
+
+    pub(super) fn wrapped_literal(&mut self, node: Node<'_>, inner: Node<'_>) {
+        let Some(&start) = self.literals.origins.get(&inner.id()) else {
+            return;
+        };
+        if node.kind() == NodeKind::Prefix {
+            let Some(sign) = tokens(node).next().map(Token::text) else {
+                return;
+            };
+            let site = self
+                .literals
+                .sites
+                .get_mut(&start)
+                .expect("registered literal");
+            if site.whole.start != start || !matches!(sign, "+" | "-") {
+                return;
+            }
+            site.whole = node.range();
+            site.negative = sign == "-";
+        }
+        self.literals.origins.insert(node.id(), start);
+    }
+
+    pub(super) fn literal_context(&mut self, node: Node<'_>, expected: Option<&str>) -> bool {
+        let Some(&start) = self.literals.origins.get(&node.id()) else {
+            return true;
+        };
+        let site = self
+            .literals
+            .sites
+            .get_mut(&start)
+            .expect("registered literal");
+        if site.selected {
+            return !self.failed.contains(&node.id());
+        }
+        let number = site.number();
+        let ty = expected.unwrap_or_else(|| number.default_type());
+        let Some(fits) = number.fits(ty) else {
+            return true;
+        };
+        site.selected = true;
+        if fits {
+            let ty = ValueType::from(ty);
+            self.expressions.insert(node.id(), ty.clone());
+            self.checked.occurrences.record(site.token.range(), ty);
+        } else {
+            let diagnostic = literal_error(self.source, site, ty);
+            self.checked.diagnostics.push(diagnostic);
+            self.failed.insert(node.id());
+            self.expressions.remove(&node.id());
+            self.checked.occurrences.forget(start);
+        }
+        fits
+    }
+
+    pub(super) fn finish_literals(&mut self) {
+        for (&start, site) in &self.literals.sites {
+            if site.selected {
+                continue;
+            }
+            let number = site.number();
+            let ty = number.default_type();
+            if number.fits(ty) == Some(false) {
+                self.checked
+                    .diagnostics
+                    .push(literal_error(self.source, site, ty));
+                self.checked.occurrences.forget(start);
+            }
+        }
+    }
+}
+
+fn literal_error(source: &std::sync::Arc<report::Source>, site: &Site<'_>, ty: &str) -> Diagnostic {
+    // The source line supplies the full spelling without copying an arbitrarily large token into the message.
+    Diagnostic::error("M2010", format!("Literal does not fit {ty}"))
+        .at(Span::new(source, site.whole.clone()))
+}
