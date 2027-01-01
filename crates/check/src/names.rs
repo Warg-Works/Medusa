@@ -526,7 +526,11 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.block = entry;
                 if let Some(parent) = levels.last() {
                     let enclosing = levels.iter().rev().nth(1).map(|frame| frame.node);
-                    let annotation = if annotation_child(parent.node, node)
+                    // `write T` has a parameter-shaped tree in either kind of
+                    // brackets. Type arguments have already taken their own walk.
+                    let write_index = parent.node.kind() == Parameter
+                        && enclosing.is_some_and(|node| node.kind() == Brackets);
+                    let annotation = if (!write_index && annotation_child(parent.node, node))
                         || self.type_operand(enclosing, parent.node, node)
                     {
                         self.check_annotation(node);
@@ -539,7 +543,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         parent.path.completed(self, parent.node, node, Some(entry));
                         continue;
                     }
-                    if parent.node.kind() == NodeKind::Brackets
+                    if (parent.node.kind() == Brackets || write_index)
                         && let Some(head) = self.type_union_head(node)
                     {
                         self.reject_non_value(head, NonValueName::Type);
@@ -1024,6 +1028,20 @@ impl<'a, 'b> Body<'a, 'b> {
                         });
                         if slice {
                             self.states.set(frame.node, TypeState::NoValue);
+                        } else if kind == Parameter
+                            && levels
+                                .last()
+                                .is_some_and(|parent| parent.node.kind() == Brackets)
+                        {
+                            if !has_syntax_error(frame.node, self.syntax_errors)
+                                && !nodes(frame.node).any(|value| self.has_failure(value))
+                            {
+                                self.index_error(
+                                    frame.node.range(),
+                                    "An index cannot begin with write".to_owned(),
+                                );
+                            }
+                            self.mark_failed(frame.node);
                         } else if kind == Range {
                             let state = self.finish_range(frame.node, iterated);
                             self.states.set(frame.node, state);
