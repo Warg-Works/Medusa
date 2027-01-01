@@ -23,6 +23,7 @@ mod context;
 mod deferred;
 mod division;
 mod flow;
+mod indexing;
 mod joins;
 mod literals;
 mod members;
@@ -535,7 +536,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                     let ty = (target.kind() == Name)
                                         .then(|| self.expression_type(match_subject?))
                                         .flatten();
-                                    self.bind_pattern(target, ty);
+                                    self.bind_pattern(target, ty, false);
                                 } else if let Some(iterable) = parts.next() {
                                     pattern = Some(PendingPattern {
                                         target,
@@ -625,8 +626,9 @@ impl<'a, 'b> Body<'a, 'b> {
             // visible to guards and the body only after that child is complete.
             if frame.pattern.as_ref().is_some_and(|pattern| pattern.ready) {
                 let pattern = frame.pattern.take().expect("a pending loop pattern");
-                let element = self.element_type(pattern.iterable);
-                self.bind_pattern(pattern.target, element);
+                let element = self.iterable_element(pattern.iterable);
+                let failed = element.is_err();
+                self.bind_pattern(pattern.target, element.ok().flatten(), failed);
             }
             let child = frame.children.next();
             if child.is_none()
@@ -793,27 +795,24 @@ impl<'a, 'b> Body<'a, 'b> {
         }
     }
 
-    fn element_type(&self, iterable: Node<'_>) -> Option<ValueType> {
-        if iterable.kind() == NodeKind::Range {
-            return Some("i64".into());
-        }
-        let ty = self.expression_type(iterable)?;
-        match ty.as_ref() {
-            "str" => Some("char".into()),
-            "bytes" => Some("u8".into()),
-            ty => members::sequence_element(ty)
-                .or_else(|| ty.strip_prefix("set[")?.strip_suffix(']'))
-                .map(ValueType::from),
-        }
-    }
-
-    fn bind_pattern(&mut self, pattern: Node<'a>, ty: Option<ValueType>) {
+    fn bind_pattern(&mut self, pattern: Node<'a>, ty: Option<ValueType>, failed: bool) {
         let mut pending = vec![(pattern, ty)];
         while let Some((node, ty)) = pending.pop() {
             match node.kind() {
                 NodeKind::Name => {
                     if let Some(name) = words(node).next() {
                         self.declare(name, BindingKind::Fixed, ty);
+                        if failed
+                            && let Some(binding) = self
+                                .scopes
+                                .last_mut()
+                                .and_then(|scope| scope.get_mut(name.text()))
+                            && binding
+                                .origin
+                                .is_some_and(|origin| origin.range() == name.range())
+                        {
+                            binding.failed = true;
+                        }
                     }
                 }
                 NodeKind::Paren => pending.extend(nodes(node).map(|child| (child, ty.clone()))),

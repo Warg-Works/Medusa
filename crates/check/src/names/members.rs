@@ -20,6 +20,10 @@ struct Member<'a> {
 }
 
 impl<'a> Records<'a> {
+    pub(super) fn has_type(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
     pub(super) fn collect(
         declarations: &[Node<'a>],
         headers: &Headers<'a>,
@@ -103,7 +107,7 @@ impl Body<'_, '_> {
         }
         while let Some(part) = parts.next() {
             ty = match part.kind() {
-                NodeKind::Brackets => index_result(&ty, part)?,
+                NodeKind::Brackets => self.index_result(&ty, part).ok()??,
                 NodeKind::Member => {
                     let name = words(part).next()?;
                     if parts.peek().is_some_and(|node| node.id() == arguments.id()) {
@@ -132,6 +136,10 @@ impl Body<'_, '_> {
     pub(super) fn check_postfix(&mut self, node: Node<'_>) -> Option<ValueType> {
         let mut parts = nodes(node).peekable();
         let base = parts.next()?;
+        if self.failed.contains(&base.id()) {
+            return None;
+        }
+        let mut end = base.range().end;
         let mut ty = self.expression_type(base);
         if parts
             .peek()
@@ -139,11 +147,14 @@ impl Body<'_, '_> {
         {
             let args = parts.next()?;
             ty = self.call(base, args, ty);
+            end = args.range().end;
         }
         while let Some(part) = parts.next() {
             let receiver = ty?;
+            let place = base.range().start..end;
+            end = part.range().end;
             ty = match part.kind() {
-                NodeKind::Brackets => index_result(&receiver, part),
+                NodeKind::Brackets => self.check_index(&receiver, place, part),
                 NodeKind::Arguments => callable_result(&receiver).map(ValueType::from),
                 NodeKind::Member => {
                     let member = words(part).next()?;
@@ -151,7 +162,7 @@ impl Body<'_, '_> {
                         .peek()
                         .is_some_and(|part| part.kind() == NodeKind::Arguments)
                     {
-                        parts.next();
+                        end = parts.next()?.range().end;
                         self.member_call(&receiver, member)
                     } else {
                         if parts.peek().is_none()
@@ -375,24 +386,6 @@ pub(super) fn sequence_element(ty: &str) -> Option<&str> {
             None
         }
         _ => None,
-    }
-}
-
-pub(super) fn index_result(receiver: &str, brackets: Node<'_>) -> Option<ValueType> {
-    let mut indices = nodes(brackets);
-    let index = indices.next()?;
-    if indices.next().is_some() {
-        return None;
-    }
-    let element = if receiver == "bytes" {
-        "u8"
-    } else {
-        sequence_element(receiver)?
-    };
-    if index.kind() == NodeKind::Range {
-        Some(format!("slice[{element}]").into())
-    } else {
-        Some(element.into())
     }
 }
 

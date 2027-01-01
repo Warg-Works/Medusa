@@ -4,7 +4,6 @@ use super::{
     Body,
     context::{Direct, Expected, assignment, compound},
     flow::OperationKind,
-    members::index_result,
     nodes, words,
 };
 use crate::{scalar::Known, types::ValueType};
@@ -186,7 +185,7 @@ impl<'a> Body<'a, '_> {
         let mut ty = self.expression_type(receiver)?;
         while let Some(part) = parts.next() {
             match part.kind() {
-                NodeKind::Brackets => ty = index_result(&ty, part)?,
+                NodeKind::Brackets => ty = self.index_result(&ty, part).ok()??,
                 NodeKind::Member => {
                     let name = words(part).next()?.text();
                     if parts

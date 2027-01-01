@@ -1,7 +1,7 @@
 //! Evaluate assignment values before unpacking and writing targets left to right.
 
 use super::{
-    Body, calls::top_level, context::Expected, flow::BlockId, members::index_result,
+    Body, calls::top_level, context::Expected, flow::BlockId, indexing::index_context,
     members::sequence_element, nodes, words, writes::place_root,
 };
 use crate::{inference::Pending, scalar::Known, types::ValueType};
@@ -290,7 +290,7 @@ fn place_type(body: &Body<'_, '_>, target: Node<'_>) -> Option<ValueType> {
             let mut ty = place_type(body, parts.next()?)?;
             for part in parts {
                 ty = match part.kind() {
-                    NodeKind::Brackets => index_result(&ty, part)?,
+                    NodeKind::Brackets => index_context(&ty, part)?,
                     NodeKind::Member => body.place_field_type(&ty, words(part).next()?.text())?,
                     _ => return None,
                 };
