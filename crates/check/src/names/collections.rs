@@ -39,7 +39,7 @@ impl CollectionContract {
         match self {
             Self::Element(item) => *item,
             Self::Pair(key, value) => {
-                if index % 2 == 0 {
+                if index.is_multiple_of(2) {
                     *key
                 } else {
                     *value

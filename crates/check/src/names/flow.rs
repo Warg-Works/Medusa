@@ -370,6 +370,11 @@ impl<'a> Body<'a, '_> {
                         .types
                         .known_annotation(node, |name| self.local(name).is_some())
                 {
+                    if let Some(value) = value
+                        && let TypeState::Open(input) = self.type_state(value)
+                    {
+                        self.inference.abandon_anonymous_list(input);
+                    }
                     return;
                 }
                 let Some(ty) = self.types.annotation(node) else {

@@ -2297,16 +2297,14 @@ impl<'a, 'b> Body<'a, 'b> {
                         } else {
                             self.defer_binding_write(name, origin, None, Some(list), ty, None);
                         }
-                    } else if let Some(other) = value_open {
-                        if !self.agree_value_parts(
+                    } else if let Some(other) = value_open
+                        && !self.agree_value_parts(
                             TypeState::Open(list),
                             TypeState::Open(other),
                             name.range(),
-                        ) {
-                            self.defer_binding_write(
-                                name, origin, current, prior_open, ty, value_open,
-                            );
-                        }
+                        )
+                    {
+                        self.defer_binding_write(name, origin, current, prior_open, ty, value_open);
                     }
                 } else if prior_open.is_some() || value_open.is_some() {
                     let left = current

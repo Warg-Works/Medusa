@@ -4,7 +4,6 @@ use super::{
     Body, arithmetic::numeric, calls::ArgumentExpected, collections::generated_item,
     members::sequence_element, nodes, rules::Rule, signatures::Passing, words,
 };
-use crate::states::TypeState;
 use crate::types::{TypeNames, ValueType, integer_layout as integer_type};
 use syntax::{Node, NodeKind};
 
@@ -224,12 +223,11 @@ impl<'a> Body<'a, '_> {
         let first = parts.next()?;
         if first.kind() == NodeKind::Arguments {
             let generator = matches!(name.text(), "sum" | "min" | "max")
-                    && nodes(first)
-                        .next()
-                        .and_then(super::argument_value)
-                        .is_some_and(|arg| {
-matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(self.types, &ty).is_some())
-});
+                && nodes(first)
+                    .next()
+                    .and_then(super::argument_value)
+                    .and_then(|arg| self.known_or_list_shape(arg))
+                    .is_some_and(|ty| generated_item(self.types, &ty).is_some());
             let parameters = if generator {
                 const { &[positional("values", Kind::Generator)] }
             } else if matches!(name.text(), "min" | "max") {

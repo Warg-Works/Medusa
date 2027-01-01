@@ -594,35 +594,33 @@ impl<'a> Postfix<'a> {
                     && member.is_some_and(|member| !body.may_have_member(member.text())))
                 .then(|| body.types.open_part())
             })
+            && (member.is_some_and(|member| !library_has_member(body.types, &shape, member.text()))
+                || member.is_none() && link.part.kind() == NodeKind::Arguments)
         {
-            if member.is_some_and(|member| !library_has_member(body.types, &shape, member.text()))
-                || member.is_none() && link.part.kind() == NodeKind::Arguments
-            {
-                body.inference.report_type_error(input);
-                // The mistake can be in a part of the base, which then asks for no type either.
-                body.report_list_operands([self.base]);
-                let ty = super::deferred::MessageType::at(shape, Some(input));
-                let (name, place, origin, local) = if link.direct {
-                    (
-                        self.base.text(),
-                        self.base.range(),
-                        link.local.or(self.origin),
-                        link.local.is_some(),
-                    )
+            body.inference.report_type_error(input);
+            // The mistake can be in a part of the base, which then asks for no type either.
+            body.report_list_operands([self.base]);
+            let ty = super::deferred::MessageType::at(shape, Some(input));
+            let (name, place, origin, local) = if link.direct {
+                (
+                    self.base.text(),
+                    self.base.range(),
+                    link.local.or(self.origin),
+                    link.local.is_some(),
+                )
+            } else {
+                ("the result", link.part.range(), self.origin, false)
+            };
+            body.type_message([ty], move |body, [ty]| {
+                if let Some(member) = member {
+                    body.member_error("Type", &body.types.display(&ty), member);
                 } else {
-                    ("the result", link.part.range(), self.origin, false)
-                };
-                body.type_message([ty], move |body, [ty]| {
-                    if let Some(member) = member {
-                        body.member_error("Type", &body.types.display(&ty), member);
-                    } else {
-                        body.not_callable(name, place, &ty, origin, local);
-                    }
-                });
-                body.mark_failed(self.chain);
-                self.ty = None;
-                return;
-            }
+                    body.not_callable(name, place, &ty, origin, local);
+                }
+            });
+            body.mark_failed(self.chain);
+            self.ty = None;
+            return;
         }
         if link.prelude
             && link.part.kind() == NodeKind::Arguments
@@ -933,15 +931,17 @@ impl<'a> Postfix<'a> {
             body.leave_to(self.chain, "M12");
             return None;
         }
-        if self.ty.is_none() && prelude && !super::builtin_type_name(self.base.text()) {
-            if part.kind() == NodeKind::Brackets {
-                body.index_error(
-                    place.clone(),
-                    format!("Cannot index the prelude function {}", self.base.text()),
-                );
-                body.mark_failed(self.chain);
-                return None;
-            }
+        if self.ty.is_none()
+            && prelude
+            && !super::builtin_type_name(self.base.text())
+            && part.kind() == NodeKind::Brackets
+        {
+            body.index_error(
+                place.clone(),
+                format!("Cannot index the prelude function {}", self.base.text()),
+            );
+            body.mark_failed(self.chain);
+            return None;
         }
         if prelude && part.kind() == NodeKind::Arguments {
             if !body.prelude_arguments(self.chain) {
