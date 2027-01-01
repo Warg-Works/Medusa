@@ -86,6 +86,13 @@ struct Width {
 }
 
 impl Width {
+    const COMMA: Self = Self {
+        first: 1,
+        last: 1,
+        middle: 0,
+        multiline: false,
+    };
+
     fn token(piece: Piece<'_>) -> Self {
         if piece.kind == TokenKind::Comment {
             return Self::default();
@@ -206,6 +213,7 @@ impl<'a, 'b> Line<'a, 'b> {
         let mut has_comment = false;
         let mut comprehension = false;
         let mut commas = 0;
+        let mut named = false;
         let mut last_code = open;
         for index in self.items(open + 1..close) {
             let piece = self.tokens[index];
@@ -215,12 +223,14 @@ impl<'a, 'b> Line<'a, 'b> {
             if piece.text == "," {
                 commas += 1;
             }
+            named |= piece.owner == NodeKind::Argument && piece.text == "=";
             if !matches!(piece.kind, TokenKind::Comment | TokenKind::BlockComment) {
                 last_code = index;
             }
         }
         let trailing = (self.tokens[last_code].text == ",").then_some(last_code);
-        let singleton = self.tokens[open].owner == NodeKind::Tuple && commas == 1;
+        // A named item already makes a pattern a tuple without its comma.
+        let singleton = self.tokens[open].owner == NodeKind::Tuple && commas == 1 && !named;
         let omit_trailing = trailing.is_some() && !singleton;
         let mut width = self.widths[open];
         let mut left = open;
@@ -265,13 +275,18 @@ impl<'a, 'b> Line<'a, 'b> {
         let mut tied = Vec::new();
         for index in self.items(range.clone()) {
             let piece = self.tokens[index];
-            if let Some(previous) = left {
-                let (next, last) = self.append(width, previous, index);
-                width = next;
-                left = Some(last);
-            } else if piece.kind != TokenKind::Comment {
-                width = self.brackets[index].map_or(self.widths[index], |group| group.width);
-                left = Some(self.next(index) - 1);
+            if piece.kind != TokenKind::Comment {
+                if let Some(previous) = left {
+                    let (next, last) = self.append(width, previous, index);
+                    width = next;
+                    left = Some(last);
+                } else {
+                    width = self.brackets[index].map_or(self.widths[index], |group| group.width);
+                    left = Some(self.next(index) - 1);
+                }
+                if left.is_some_and(|last| self.commas_after.last() == Some(&last)) {
+                    width = width.then(0, Width::COMMA);
+                }
             }
             weakest = weakest.into_iter().chain(piece.rank).min();
             if let Some(group) = self.brackets[index]
@@ -297,13 +312,7 @@ impl<'a, 'b> Line<'a, 'b> {
             .map_or((first.depth + self.depth + extra) * 4, |left| {
                 self.column + first.spaces_after(left)
             });
-        let long = width.columns(start)
-            + usize::from(
-                self.commas_after
-                    .last()
-                    .is_some_and(|comma| range.contains(comma)),
-            )
-            > LIMIT;
+        let long = width.columns(start) > LIMIT;
         if let BreakOperators::Item {
             continuation,
             comprehension,
@@ -479,11 +488,7 @@ impl<'a, 'b> Line<'a, 'b> {
         if self.commas_after.contains(&index) {
             self.push(
                 Piece::new(",", TokenKind::Punctuation, piece.depth),
-                Width {
-                    first: 1,
-                    last: 1,
-                    ..Width::default()
-                },
+                Width::COMMA,
             );
         }
         if piece.kind == TokenKind::Comment {
