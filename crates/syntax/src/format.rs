@@ -40,6 +40,7 @@ struct Piece<'a> {
     signature_parameters: bool,
     allow_trailing: bool,
     own_line: bool,
+    comment_only: bool,
     boundary: Boundary,
 }
 
@@ -56,6 +57,7 @@ impl<'a> Piece<'a> {
             signature_parameters: false,
             allow_trailing: true,
             own_line: false,
+            comment_only: false,
             boundary: Boundary::Source,
         }
     }
@@ -280,6 +282,9 @@ impl Rows {
             }
             let trivia = matches!(piece.kind, Comment | BlockComment);
             if let Some(left) = previous {
+                if piece.closer() && writer.row.comment_only {
+                    writer.row.depth = piece.depth + brackets;
+                }
                 writer.row.body.push_str(&"  "[..piece.spaces_after(left)]);
                 writer.row.comment_only &= trivia;
             } else {

@@ -43,16 +43,21 @@ fn line<'a>(pieces: &[Piece<'a>], out: &mut Vec<Piece<'a>>) {
         .count();
     out.extend_from_slice(&pieces[..prefix]);
     let mut tokens: Vec<Piece<'a>> = Vec::with_capacity(pieces.len() - prefix);
-    let mut first = true;
+    let mut line_start = 0;
+    let mut has_code = false;
     for mut piece in pieces[prefix..].iter().copied() {
         match piece.kind {
             Space => continue,
             Newline => {
-                first = true;
+                if !piece.text.is_empty() {
+                    mark_comment_line(&mut tokens[line_start..], has_code);
+                    line_start = tokens.len();
+                    has_code = false;
+                }
                 continue;
             }
-            Comment | BlockComment => piece.own_line = first,
-            _ => {}
+            Comment | BlockComment => piece.own_line = tokens.len() == line_start,
+            _ => has_code = true,
         }
         if tokens.last().is_some_and(|left| {
             matches!(
@@ -62,9 +67,9 @@ fn line<'a>(pieces: &[Piece<'a>], out: &mut Vec<Piece<'a>>) {
         }) {
             piece.rank = None;
         }
-        first = false;
         tokens.push(piece);
     }
+    mark_comment_line(&mut tokens[line_start..], has_code);
     let mut line = Line::new(&tokens, out);
     line.paint(0..tokens.len(), 0, BreakOperators::No);
     if line
@@ -74,6 +79,18 @@ fn line<'a>(pieces: &[Piece<'a>], out: &mut Vec<Piece<'a>>) {
     {
         line.out.pop();
     }
+}
+
+fn mark_comment_line(pieces: &mut [Piece<'_>], has_code: bool) {
+    if !has_code {
+        for piece in pieces {
+            piece.comment_only = true;
+        }
+    }
+}
+
+fn has_no_width(piece: Piece<'_>) -> bool {
+    piece.kind == TokenKind::Comment || piece.comment_only
 }
 
 /// An opaque token or measured span may contain line breaks inside a literal.
@@ -94,7 +111,7 @@ impl Width {
     };
 
     fn token(piece: Piece<'_>) -> Self {
-        if piece.kind == TokenKind::Comment {
+        if has_no_width(piece) {
             return Self::default();
         }
         if let Some((first, rest)) = piece.text.split_once('\n') {
@@ -209,6 +226,20 @@ impl<'a, 'b> Line<'a, 'b> {
         })
     }
 
+    // Keep a line-leading run of inline block comments with the code after it.
+    fn before_inline_comments(&self, start: usize, end: usize) -> usize {
+        for index in (start..end).rev() {
+            let piece = self.tokens[index];
+            if piece.kind != TokenKind::BlockComment || piece.comment_only {
+                break;
+            }
+            if piece.own_line {
+                return index;
+            }
+        }
+        end
+    }
+
     fn measure(&mut self, open: usize, close: usize) {
         let mut has_comment = false;
         let mut comprehension = false;
@@ -217,8 +248,8 @@ impl<'a, 'b> Line<'a, 'b> {
         let mut last_code = open;
         for index in self.items(open + 1..close) {
             let piece = self.tokens[index];
-            has_comment |= piece.kind == TokenKind::Comment
-                || self.brackets[index].is_some_and(|group| group.has_comment);
+            has_comment |=
+                has_no_width(piece) || self.brackets[index].is_some_and(|group| group.has_comment);
             comprehension |= piece.rank == Some(0);
             if piece.text == "," {
                 commas += 1;
@@ -251,7 +282,7 @@ impl<'a, 'b> Line<'a, 'b> {
     }
 
     fn append(&self, width: Width, left: usize, index: usize) -> (Width, usize) {
-        if self.tokens[index].kind == TokenKind::Comment {
+        if has_no_width(self.tokens[index]) {
             return (width, left);
         }
         let gap = self.tokens[index].spaces_after(self.tokens[left]);
@@ -275,7 +306,7 @@ impl<'a, 'b> Line<'a, 'b> {
         let mut tied = Vec::new();
         for index in self.items(range.clone()) {
             let piece = self.tokens[index];
-            if piece.kind != TokenKind::Comment {
+            if !has_no_width(piece) {
                 if let Some(previous) = left {
                     let (next, last) = self.append(width, previous, index);
                     width = next;
@@ -325,8 +356,8 @@ impl<'a, 'b> Line<'a, 'b> {
             let mut index = range.start;
             while index < range.end {
                 if index > from && self.tokens[index].rank == Some(rank) {
-                    let mut split = index;
-                    while split > from && self.tokens[split - 1].own_line {
+                    let mut split = self.before_inline_comments(from, index);
+                    while split > from && self.tokens[split - 1].comment_only {
                         split -= 1;
                     }
                     if split > from {
@@ -346,6 +377,7 @@ impl<'a, 'b> Line<'a, 'b> {
         if let Some(&(open, group)) = tied.get(tied.len() / 2)
             && (group.has_comment || long)
         {
+            // Comments in front of the bracket join the text before it, so they count there.
             self.paint(range.start..open, extra, BreakOperators::No);
             self.token(open, extra);
             self.broken(open, group, extra);
@@ -378,20 +410,23 @@ impl<'a, 'b> Line<'a, 'b> {
 
     fn broken(&mut self, open: usize, group: Bracket, extra: usize) {
         let mut from = open + 1;
-        if self
-            .tokens
-            .get(from)
-            .is_some_and(|piece| piece.kind == TokenKind::Comment && !piece.own_line)
+        while from < group.close
+            && matches!(
+                self.tokens[from].kind,
+                TokenKind::Comment | TokenKind::BlockComment
+            )
+            && !self.tokens[from].own_line
         {
             self.token(from, extra);
             from += 1;
         }
         self.newline();
+        let close_prefix = self.before_inline_comments(from, group.close);
         let mut items = Vec::new();
         let mut item = from;
         let mut at = from;
         let mut last = None;
-        while at < group.close {
+        while at < close_prefix {
             let piece = self.tokens[at];
             let end = self.next(at);
             if !matches!(piece.kind, TokenKind::Comment | TokenKind::BlockComment) {
@@ -399,7 +434,7 @@ impl<'a, 'b> Line<'a, 'b> {
             }
             if piece.text == "," {
                 let mut end = end;
-                while end < group.close
+                while end < close_prefix
                     && matches!(
                         self.tokens[end].kind,
                         TokenKind::Comment | TokenKind::BlockComment
@@ -418,10 +453,10 @@ impl<'a, 'b> Line<'a, 'b> {
         // Only a comment on its own line ends the final element.
         let comments = last.map_or(from, |last| {
             let after = last + 1;
-            self.tokens[after..group.close]
+            self.tokens[after..close_prefix]
                 .iter()
                 .position(|piece| piece.own_line)
-                .map_or(group.close, |offset| after + offset)
+                .map_or(close_prefix, |offset| after + offset)
         });
         if item < comments {
             items.push(item..comments);
@@ -454,11 +489,17 @@ impl<'a, 'b> Line<'a, 'b> {
                 self.newline();
             }
         }
-        self.flat(comments..group.close, extra);
+        self.flat(comments..close_prefix, extra);
         if comma.is_some() {
             self.commas_after.pop();
         }
         self.newline();
+        if close_prefix < group.close {
+            // These comments share the closing bracket's indentation, not the item's.
+            self.depth -= 1;
+            self.flat(close_prefix..group.close, extra);
+            self.depth += 1;
+        }
     }
 
     fn numbers(&mut self, items: &[Range<usize>], extra: usize) {
@@ -481,7 +522,7 @@ impl<'a, 'b> Line<'a, 'b> {
     fn token(&mut self, index: usize, extra: usize) {
         let mut piece = self.tokens[index];
         piece.depth += extra;
-        if piece.kind == TokenKind::Comment && piece.own_line {
+        if piece.comment_only && piece.own_line {
             self.newline();
         }
         self.push(piece, self.widths[index]);
@@ -491,7 +532,13 @@ impl<'a, 'b> Line<'a, 'b> {
                 Width::COMMA,
             );
         }
-        if piece.kind == TokenKind::Comment {
+        if piece.kind == TokenKind::Comment
+            || (piece.comment_only
+                && self
+                    .tokens
+                    .get(index + 1)
+                    .is_none_or(|next| !next.comment_only || next.own_line))
+        {
             self.newline();
         }
     }
