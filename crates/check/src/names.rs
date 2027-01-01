@@ -25,6 +25,7 @@ mod flow;
 mod joins;
 mod literals;
 mod members;
+mod multiple;
 mod signatures;
 mod values;
 mod writes;
@@ -312,6 +313,7 @@ struct Frame<'a, 'b, I> {
     outer_graph: Option<OuterBody>,
     function: Option<Node<'a>>,
     match_subject: Option<Node<'a>>,
+    multiple: Option<multiple::Multiple<'a>>,
     path: values::Path<'a>,
 }
 
@@ -506,6 +508,11 @@ impl<'a, 'b> Body<'a, 'b> {
                         } else {
                             (None, None)
                         };
+                        let multiple = (kind == Assignment
+                            && in_body
+                            && !has_syntax_error(node, self.syntax_errors))
+                        .then(|| multiple::Multiple::read(node))
+                        .flatten();
                         if kind == Parameter {
                             skip = self.impure_default(node);
                         }
@@ -573,7 +580,10 @@ impl<'a, 'b> Body<'a, 'b> {
                         let guard_miss = parent.and_then(|frame| frame.path.next_arm_block());
                         levels.push(Frame {
                             node,
-                            children: evaluation_children(node),
+                            children: evaluation_children(
+                                node,
+                                multiple.as_ref().map(|parts| parts.values_start()),
+                            ),
                             skip,
                             bind_after,
                             pattern,
@@ -588,6 +598,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             outer_graph,
                             function,
                             match_subject,
+                            multiple,
                             path: values::Path::new(node, entry, self, match_suite, guard_miss),
                         });
                     }
@@ -603,7 +614,16 @@ impl<'a, 'b> Body<'a, 'b> {
                 let element = self.element_type(pattern.iterable);
                 self.bind_pattern(pattern.target, element);
             }
-            match frame.children.next() {
+            let child = frame.children.next();
+            if child.is_none()
+                && let Some(multiple) = &mut frame.multiple
+                && let Some(place) = multiple.next_place(self, frame.path.end)
+            {
+                let entry = frame.path.enter(self, frame.node, place);
+                next = Some((place, None, entry));
+                continue;
+            }
+            match child {
                 Some(node)
                     if frame.skip != Some(node.id())
                         && !(node.kind() == Argument
@@ -616,10 +636,13 @@ impl<'a, 'b> Body<'a, 'b> {
                         && node.kind() == Arguments
                         && !std::mem::replace(&mut frame.saw_arguments, true);
                     let expected = frame
-                        .child_context
+                        .multiple
                         .as_ref()
-                        .and_then(|(route, expected)| {
-                            route.includes(node).then(|| expected.clone())
+                        .and_then(|multiple| multiple.context(self, node))
+                        .or_else(|| {
+                            frame.child_context.as_ref().and_then(|(route, expected)| {
+                                route.includes(node).then(|| expected.clone())
+                            })
                         })
                         .or_else(|| frame.call.as_mut().and_then(|call| call.context(node)))
                         .or_else(|| self.fixed_assignment_context(frame.node, node))
@@ -648,12 +671,14 @@ impl<'a, 'b> Body<'a, 'b> {
                         self.check_arguments(call);
                     }
                     let reachable = end.is_some_and(|block| self.graph.reachable(block));
-                    self.finish(
-                        frame.node,
-                        frame.bind_after,
-                        frame.expected.as_ref(),
-                        reachable,
-                    );
+                    if frame.multiple.is_none() {
+                        self.finish(
+                            frame.node,
+                            frame.bind_after,
+                            frame.expected.as_ref(),
+                            reachable,
+                        );
+                    }
                     end = end.and_then(|block| self.finish_edge(frame.node, frame.function, block));
                     if end.is_none() && frame.outer_graph.is_none() {
                         self.expressions.insert(frame.node.id(), NO_VALUE.into());
@@ -777,13 +802,15 @@ impl<'a, 'b> Body<'a, 'b> {
                     }
                 }
                 NodeKind::Paren => pending.extend(nodes(node).map(|child| (child, ty.clone()))),
-                NodeKind::Arguments
-                | NodeKind::Argument
-                | NodeKind::Destructure
-                | NodeKind::Tuple => {
+                NodeKind::Arguments | NodeKind::Argument | NodeKind::Destructure => {
                     let start = pending.len();
                     pending.extend(nodes(node).map(|child| (child, None)));
                     pending[start..].reverse();
+                }
+                NodeKind::Tuple => {
+                    let targets: Vec<_> = nodes(node).collect();
+                    let parts = self.destructure_types(ty.as_deref(), targets.len(), node.range());
+                    pending.extend(targets.into_iter().zip(parts).rev());
                 }
                 NodeKind::Alternatives => {
                     if let Some(first) = nodes(node).next() {
@@ -916,17 +943,8 @@ impl<'a, 'b> Body<'a, 'b> {
             && !has_syntax_error(node, self.syntax_errors)
         {
             let mut children = nodes(node);
-            let kind = match value_name(name.text()) {
-                ValueName::Constant => BindingKind::Constant,
-                ValueName::Variable => BindingKind::Variable,
-                ValueName::Discard => return,
-                ValueName::Invalid => {
-                    self.checked.diagnostics.push(
-                        Diagnostic::error("M2005", format!("Invalid binding name {}", name.text()))
-                            .at(Span::new(self.source, name.range())),
-                    );
-                    return;
-                }
+            let Some(kind) = self.binding_kind(name) else {
+                return;
             };
             if node.kind() == NodeKind::Field {
                 let mut ty = children
@@ -1029,6 +1047,9 @@ impl<'a, 'b> Body<'a, 'b> {
                 None
             }
             NodeKind::List => self.list_literal(node),
+            NodeKind::Generator => nodes(node)
+                .next()
+                .and_then(|value| self.expression_type(value)),
             NodeKind::Tuple if nodes(node).next().is_none() => Some("unit".into()),
             NodeKind::Interpolated => Some("str".into()),
             NodeKind::Parameter => {
@@ -1051,12 +1072,37 @@ impl<'a, 'b> Body<'a, 'b> {
         }
     }
 
-    fn assign(&mut self, name: Token<'a>, kind: BindingKind, rhs: Node<'_>) {
+    fn binding_kind(&mut self, name: Token<'a>) -> Option<BindingKind> {
+        match value_name(name.text()) {
+            ValueName::Constant => Some(BindingKind::Constant),
+            ValueName::Variable => Some(BindingKind::Variable),
+            ValueName::Discard => None,
+            ValueName::Invalid => {
+                self.checked.diagnostics.push(
+                    Diagnostic::error("M2005", format!("Invalid binding name {}", name.text()))
+                        .at(Span::new(self.source, name.range())),
+                );
+                None
+            }
+        }
+    }
+
+    fn assign(&mut self, name: Token<'a>, kind: BindingKind, rhs: Node<'a>) {
+        let expected = self.local(name.text()).and_then(|binding| {
+            binding
+                .ty
+                .clone()
+                .or_else(|| self.inference.known(binding.pending?))
+        });
+        let value = multiple::Part::Direct(rhs).value(self, expected.as_deref());
+        self.assign_value(name, kind, value);
+    }
+
+    fn assign_value(&mut self, name: Token<'a>, kind: BindingKind, value: multiple::Value) {
         let spelling = name.text();
         if spelling == "_" {
             return;
         }
-        self.literal_context(rhs, None);
         let scope = self
             .scopes
             .iter()
@@ -1068,13 +1114,14 @@ impl<'a, 'b> Body<'a, 'b> {
                 .clone()
                 .or_else(|| self.inference.known(binding.pending?))
         });
-        let ty = self.type_for_contract(rhs, current.as_deref().unwrap_or(""));
-        let known = (kind == BindingKind::Constant)
-            .then(|| self.known_value(rhs))
-            .flatten();
-        let mut pending = self.pending.get(&rhs.id()).copied();
-        let failed = self.failed.contains(&rhs.id());
-        let converted = self.conversions.contains(&rhs.id());
+        let multiple::Value {
+            ty,
+            known,
+            mut pending,
+            failed,
+            converted,
+            empty_list,
+        } = value;
         if let Some(scope) = scope {
             let binding = &self.scopes[scope][spelling];
             let captured = scope < self.first_scope;
@@ -1133,11 +1180,7 @@ impl<'a, 'b> Body<'a, 'b> {
             .get(spelling)
             .is_some_and(|header| header.constant)
         {
-            if pending.is_none()
-                && rhs.kind() == NodeKind::List
-                && nodes(rhs).next().is_none()
-                && !failed
-            {
+            if pending.is_none() && empty_list && !failed {
                 pending = Some(self.inference.empty_list(name));
             }
             self.declare(name, kind, if pending.is_some() { None } else { ty });
@@ -1148,7 +1191,7 @@ impl<'a, 'b> Body<'a, 'b> {
             {
                 binding.pending = pending;
                 binding.failed = failed;
-                binding.known = known;
+                binding.known = (kind == BindingKind::Constant).then_some(known).flatten();
             }
             if let Some(pending) = pending {
                 self.inference.observe(pending, name.range());
@@ -1236,12 +1279,17 @@ fn annotated_value(node: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
     Some((parts.next()?, parts.next()?))
 }
 
-fn evaluation_children(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+fn evaluation_children(
+    node: Node<'_>,
+    values_start: Option<u32>,
+) -> impl Iterator<Item = Node<'_>> {
     let test = (node.kind() == NodeKind::Conditional)
         .then(|| nodes(node).nth(1))
         .flatten();
-    let mut children =
-        nodes(node).filter(move |child| test.is_none_or(|test| test.id() != child.id()));
+    let mut children = nodes(node).filter(move |child| {
+        test.is_none_or(|test| test.id() != child.id())
+            && values_start.is_none_or(|start| child.range().start >= start)
+    });
     // Comprehension clauses introduce names before the leading result runs.
     let result = (node.kind() == NodeKind::Generator)
         .then(|| children.next())

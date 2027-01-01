@@ -7,6 +7,7 @@ use super::{
     members::index_result,
     nodes, words,
 };
+use crate::types::ValueType;
 use report::{Diagnostic, Span};
 use std::ops::Range;
 use syntax::{Element, Node, NodeKind, Token};
@@ -45,6 +46,16 @@ impl<'a> Body<'a, '_> {
         {
             return;
         }
+        let actual = self
+            .expression_type(target)
+            .and_then(|expected| self.type_for_contract(value, &expected));
+        self.write_place(target, actual);
+    }
+
+    pub(super) fn write_place(&mut self, target: Node<'a>, actual: Option<ValueType>) {
+        if self.failed.contains(&target.id()) || self.never(target) {
+            return;
+        }
         let expected = self.expression_type(target);
         let origin = place_root(target).and_then(|root| {
             self.local(root.text())
@@ -52,7 +63,7 @@ impl<'a> Body<'a, '_> {
                 .or_else(|| self.headers.get(root.text()).map(|header| header.first))
         });
         if let Some(expected) = &expected
-            && let Some(actual) = self.type_for_contract(value, expected)
+            && let Some(actual) = actual
             && &actual != expected
         {
             self.assignment_error(
@@ -178,7 +189,7 @@ impl<'a> Body<'a, '_> {
     }
 }
 
-fn place_root(mut node: Node<'_>) -> Option<Token<'_>> {
+pub(super) fn place_root(mut node: Node<'_>) -> Option<Token<'_>> {
     loop {
         match node.kind() {
             NodeKind::Name => return words(node).next(),

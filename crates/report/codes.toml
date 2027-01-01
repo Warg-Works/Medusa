@@ -189,8 +189,12 @@ meaning = "A condition is not Boolean."
 example = "Condition requires bool, found i64"
 
 [M2033]
-meaning = "The two arms of a conditional expression do not have compatible types."
+meaning = "The arms of a conditional or match expression do not have compatible types."
 example = "Conditional expression has arms of type i64 and bool"
+
+[M2034]
+meaning = "Assignment targets do not match the number or shape of the supplied values."
+example = "Different numbers of assignment targets and values"
 
 [M6001]
 meaning = "The native library and compiler disagree on a required version."

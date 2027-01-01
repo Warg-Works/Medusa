@@ -362,7 +362,7 @@ pub(super) fn callable_parts(ty: &str) -> Option<(&str, &str)> {
 }
 
 // Retain the original spelling of each part, including any space before a delimiter.
-fn top_level(mut text: &str, delimiter: char) -> impl Iterator<Item = &str> {
+pub(super) fn top_level(mut text: &str, delimiter: char) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         if text.is_empty() {
             return None;

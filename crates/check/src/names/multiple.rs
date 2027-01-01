@@ -1,0 +1,341 @@
+//! Evaluate assignment values before unpacking and writing targets left to right.
+
+use super::{
+    Body, calls::top_level, context::Expected, flow::BlockId, members::index_result,
+    members::sequence_element, nodes, words, writes::place_root,
+};
+use crate::{inference::Pending, scalar::Known, types::ValueType};
+use report::{Diagnostic, Span};
+use std::{collections::HashSet, ops::Range};
+use syntax::{Element, Node, NodeKind};
+
+/// A whole value keeps its direct-conversion syntax; an unpacked piece does not.
+pub(super) enum Part<'a> {
+    Direct(Node<'a>),
+    Item(Node<'a>),
+    Projected(Option<ValueType>),
+}
+
+/// Binding data from the already evaluated right-hand side.
+pub(super) struct Value {
+    pub(super) ty: Option<ValueType>,
+    pub(super) pending: Option<Pending>,
+    pub(super) known: Option<Known>,
+    pub(super) converted: bool,
+    pub(super) failed: bool,
+    pub(super) empty_list: bool,
+}
+
+impl<'a> Part<'a> {
+    pub(super) fn value(self, body: &mut Body<'a, '_>, expected: Option<&str>) -> Value {
+        let direct = matches!(self, Self::Direct(_));
+        match self {
+            Self::Direct(node) | Self::Item(node) => {
+                body.literal_context(node, None);
+                let ty = body.type_for_contract(node, expected.unwrap_or(""));
+                Value {
+                    ty,
+                    pending: body.pending.get(&node.id()).copied(),
+                    known: body.known_value(node),
+                    converted: direct && body.conversions.contains(&node.id()),
+                    failed: body.failed.contains(&node.id()),
+                    empty_list: node.kind() == NodeKind::List && nodes(node).next().is_none(),
+                }
+            }
+            Self::Projected(ty) => Value {
+                ty,
+                pending: None,
+                known: None,
+                converted: false,
+                failed: false,
+                empty_list: false,
+            },
+        }
+    }
+}
+
+/// A pending write. Place targets are visited at the write, not at declaration.
+struct Write<'a> {
+    target: Node<'a>,
+    part: Part<'a>,
+}
+
+/// The state of one destructuring or parallel assignment in the syntax walk.
+pub(super) struct Multiple<'a> {
+    targets: Vec<Node<'a>>,
+    values: Vec<Node<'a>>,
+    writes: Option<Vec<Write<'a>>>,
+    place: Option<Write<'a>>,
+    declared: HashSet<&'a str>,
+}
+
+impl<'a> Multiple<'a> {
+    pub(super) fn read(node: Node<'a>) -> Option<Self> {
+        let mut targets = Vec::new();
+        let mut children = node.children();
+        loop {
+            match children.next()? {
+                Element::Node(target) => targets.push(target),
+                Element::Token(token) if token.text() == "=" => break,
+                Element::Token(token) if token.text() != "," => return None,
+                _ => {}
+            }
+        }
+        let values: Vec<_> = children
+            .filter_map(|part| match part {
+                Element::Node(value) => Some(value),
+                _ => None,
+            })
+            .collect();
+        if targets.is_empty()
+            || values.is_empty()
+            || (targets.len() == 1 && values.len() == 1 && !grouped(targets[0]))
+        {
+            return None;
+        }
+        Some(Self {
+            targets,
+            values,
+            writes: None,
+            place: None,
+            declared: HashSet::new(),
+        })
+    }
+
+    pub(super) fn values_start(&self) -> u32 {
+        self.values[0].range().start
+    }
+
+    pub(super) fn context(&self, body: &Body<'a, '_>, value: Node<'a>) -> Option<Expected> {
+        if self.values.len() != self.targets.len() {
+            return None;
+        }
+        let index = self
+            .values
+            .binary_search_by_key(&value.range().start, |value| value.range().start)
+            .ok()?;
+        place_type(body, self.targets[index]).map(Expected::literal)
+    }
+
+    pub(super) fn next_place(
+        &mut self,
+        body: &mut Body<'a, '_>,
+        block: Option<BlockId>,
+    ) -> Option<Node<'a>> {
+        body.block = block.unwrap_or_else(|| body.graph.detached());
+        if let Some(Write { target, part }) = self.place.take() {
+            let expected = body.expression_type(target);
+            let value = part.value(body, expected.as_deref());
+            self.write(body, target, value);
+        }
+        if self.writes.is_none() {
+            self.writes = Some(self.plan_writes(body));
+        }
+        while let Some(Write { target, part }) = self.writes.as_mut()?.pop() {
+            if target.kind() == NodeKind::Name {
+                let expected = place_type(body, target);
+                let value = part.value(body, expected.as_deref());
+                self.write(body, target, value);
+            } else {
+                self.place = Some(Write { target, part });
+                return Some(target);
+            }
+        }
+        None
+    }
+
+    fn write(&mut self, body: &mut Body<'a, '_>, target: Node<'a>, value: Value) {
+        let name = (target.kind() == NodeKind::Name)
+            .then(|| words(target).next())
+            .flatten();
+        if let Some(name) = name
+            && self.declared.contains(name.text())
+        {
+            if let Some(kind) = body.binding_kind(name) {
+                body.declare(name, kind, value.ty);
+            }
+            return;
+        }
+        if let Some(base) = place_root(target)
+            && let Some(origin) = body.shadowed_constant(base.text())
+        {
+            body.constant_write(base, origin, target.kind() == NodeKind::Name, None);
+            return;
+        }
+        if let Some(name) = name {
+            if let Some(kind) = body.binding_kind(name) {
+                if body.local(name.text()).is_none() {
+                    self.declared.insert(name.text());
+                }
+                body.assign_value(name, kind, value);
+            }
+        } else if !value.failed {
+            body.write_place(target, value.ty);
+        }
+    }
+
+    fn plan_writes(&self, body: &mut Body<'a, '_>) -> Vec<Write<'a>> {
+        let mut pending = Vec::new();
+        if self.values.len() == 1 && self.targets.len() > 1 {
+            let value = self.values[0];
+            let parts = unpack(body, Part::Item(value), &self.targets, value.range());
+            pending.extend(self.targets.iter().copied().zip(parts).rev());
+        } else {
+            let count = self.targets.len().min(self.values.len());
+            let extra = self.targets.get(count).or_else(|| self.values.get(count));
+            if let Some(extra) = extra {
+                body.unpack_error(
+                    extra.range(),
+                    "Different numbers of assignment targets and values",
+                );
+            }
+            let parts = self
+                .values
+                .iter()
+                .copied()
+                .map(Part::Direct)
+                .chain(std::iter::repeat_with(|| Part::Projected(None)))
+                .take(self.targets.len())
+                .collect::<Vec<_>>();
+            pending.extend(self.targets.iter().copied().zip(parts).rev());
+        }
+        let mut writes = Vec::new();
+        while let Some((target, value)) = pending.pop() {
+            match target.kind() {
+                NodeKind::Paren | NodeKind::Argument => {
+                    if let Some(inner) = nodes(target).last() {
+                        pending.push((inner, value));
+                    }
+                }
+                NodeKind::Tuple => {
+                    let items: Vec<_> = nodes(target).collect();
+                    let parts = unpack(body, value, &items, target.range());
+                    pending.extend(items.into_iter().zip(parts).rev());
+                }
+                _ => {
+                    if let Some(fields) = record_fields(target) {
+                        let start = pending.len();
+                        pending.extend(nodes(fields).map(|field| (field, Part::Projected(None))));
+                        pending[start..].reverse();
+                    } else {
+                        writes.push(Write {
+                            target,
+                            part: value,
+                        });
+                    }
+                }
+            }
+        }
+        writes.reverse();
+        writes
+    }
+}
+
+fn grouped(target: Node<'_>) -> bool {
+    matches!(target.kind(), NodeKind::Tuple | NodeKind::Paren) || record_fields(target).is_some()
+}
+
+fn record_fields(target: Node<'_>) -> Option<Node<'_>> {
+    (target.kind() == NodeKind::Chain)
+        .then(|| nodes(target).last())
+        .flatten()
+        .filter(|postfix| postfix.kind() == NodeKind::Arguments)
+}
+
+fn unpack<'a>(
+    body: &mut Body<'a, '_>,
+    part: Part<'a>,
+    targets: &[Node<'a>],
+    place: Range<u32>,
+) -> Vec<Part<'a>> {
+    let count = targets.len();
+    let (ty, place) = match part {
+        Part::Direct(node) | Part::Item(node) if node.kind() == NodeKind::Tuple => {
+            let mut values: Vec<_> = nodes(node).collect();
+            if values.len() != count {
+                let extra = values
+                    .get(count)
+                    .or_else(|| targets.get(values.len()))
+                    .map_or(place, |value| value.range());
+                body.unpack_error(extra, "The number of tuple items must match its targets");
+            }
+            values.truncate(count);
+            return values
+                .into_iter()
+                .map(Part::Item)
+                .chain(std::iter::repeat_with(|| Part::Projected(None)))
+                .take(count)
+                .collect();
+        }
+        Part::Direct(node) | Part::Item(node) => (body.expression_type(node), node.range()),
+        Part::Projected(ty) => (ty, place),
+    };
+    body.destructure_types(ty.as_deref(), count, place)
+        .into_iter()
+        .map(Part::Projected)
+        .collect()
+}
+
+fn place_type(body: &Body<'_, '_>, target: Node<'_>) -> Option<ValueType> {
+    match target.kind() {
+        NodeKind::Name => {
+            let binding = body.local(target.text())?;
+            binding
+                .ty
+                .clone()
+                .or_else(|| body.inference.known(binding.pending?))
+        }
+        NodeKind::Chain => {
+            let mut parts = nodes(target);
+            let mut ty = place_type(body, parts.next()?)?;
+            for part in parts {
+                ty = match part.kind() {
+                    NodeKind::Brackets => index_result(&ty, part)?,
+                    NodeKind::Member => body.place_field_type(&ty, words(part).next()?.text())?,
+                    _ => return None,
+                };
+            }
+            Some(ty)
+        }
+        _ => None,
+    }
+}
+
+impl Body<'_, '_> {
+    pub(super) fn unpack_error(&mut self, place: Range<u32>, message: &str) {
+        self.checked
+            .diagnostics
+            .push(Diagnostic::error("M2034", message).at(Span::new(self.source, place)));
+    }
+
+    pub(super) fn destructure_types(
+        &mut self,
+        ty: Option<&str>,
+        count: usize,
+        place: Range<u32>,
+    ) -> Vec<Option<ValueType>> {
+        let Some(ty) = ty else {
+            return vec![None; count];
+        };
+        if let Some(items) = ty
+            .strip_prefix("tuple[")
+            .and_then(|items| items.strip_suffix(']'))
+        {
+            let mut types: Vec<_> = top_level(items, ',')
+                .map(|item| Some(item.trim().into()))
+                .collect();
+            if types.len() != count {
+                self.unpack_error(place, "The number of tuple items must match its targets");
+                types.resize(count, None);
+            }
+            types
+        } else if !ty.starts_with("buffer[")
+            && let Some(element) = sequence_element(ty)
+        {
+            vec![Some(element.into()); count]
+        } else {
+            self.unpack_error(place, &format!("Cannot take apart a value of type {ty}"));
+            vec![None; count]
+        }
+    }
+}
