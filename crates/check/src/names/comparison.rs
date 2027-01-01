@@ -98,7 +98,6 @@ impl<'a> Comparison<'a> {
             if body.later_module(expression).is_some() {
                 return None;
             }
-            body.evaluate(expression, "bool".into());
             Some("bool".into())
         });
         body.remember_pending(expression, pending);

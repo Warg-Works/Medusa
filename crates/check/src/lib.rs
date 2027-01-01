@@ -23,10 +23,14 @@ impl Occurrences {
     fn record(&mut self, range: Range<u32>, ty: types::ValueType) {
         self.0.insert(range.start, (range.end, ty));
     }
+}
 
-    fn forget(&mut self, offset: u32) {
-        self.0.remove(&offset);
-    }
+/// An operation in a checked body's graph, after type inference has finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    pub range: Range<u32>,
+    pub kind: &'static str,
+    pub ty: Option<String>,
 }
 
 /// A value whose type is left to a named later compiler module.
@@ -46,6 +50,14 @@ pub struct Checked {
 }
 
 impl Checked {
+    /// Return operations in graph order across the checked bodies.
+    pub fn operations(&self) -> Vec<Recorded> {
+        self.bodies
+            .iter()
+            .flat_map(|(_, graph)| graph.recorded())
+            .collect()
+    }
+
     /// Return the canonical type of the name or literal covering this byte.
     pub fn type_at(&self, offset: u32) -> Option<&str> {
         let (_, (end, ty)) = self.occurrences.0.range(..=offset).next_back()?;

@@ -52,6 +52,7 @@ impl<'a> Body<'a, '_> {
         receiver: &str,
         place: Range<u32>,
         brackets: Node<'_>,
+        guard: bool,
     ) -> Option<ValueType> {
         if let Rule::Later(module) = self.operator_rule("[]", receiver, Some(""), |base, _| {
             indexed_sequence_element(base).is_some()
@@ -66,7 +67,15 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         match self.index_result(receiver, brackets) {
-            Ok(ty) => ty,
+            Ok(ty) => {
+                if guard
+                    && tuple_items(receiver).is_none()
+                    && let Some(ty) = &ty
+                {
+                    self.guard_operation(brackets.range(), ty.clone());
+                }
+                ty
+            }
             Err(error) => {
                 self.index_error(error.place.unwrap_or(place), error.message);
                 None

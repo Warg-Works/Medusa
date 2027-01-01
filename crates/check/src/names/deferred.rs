@@ -113,9 +113,7 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
         }
         let output = self.defer(inputs, move |body| {
             let ty = check(body);
-            if let Some(ty) = &ty {
-                body.evaluate(node, ty.clone());
-            } else {
+            if ty.is_none() {
                 body.inherit_undecided(node);
             }
             ty

@@ -3,10 +3,15 @@
 use super::{
     Body,
     context::{Direct, Expected, assignment, compound},
-    flow::OperationKind,
+    flow::{OperationKind, OperationType},
     nodes, words,
 };
-use crate::{inference::Pending, scalar::Known, states::TypeState, types::ValueType};
+use crate::{
+    inference::Pending,
+    scalar::Known,
+    states::{Site, TypeState},
+    types::ValueType,
+};
 use report::{Diagnostic, Span};
 use std::ops::Range;
 use syntax::{Element, Node, NodeKind, Token};
@@ -173,7 +178,7 @@ impl<'a> Body<'a, '_> {
             OperationKind::Write,
             target.range(),
             origin.map(|origin| origin.range().start),
-            expected,
+            OperationType::At(Site::Expression(target.id())),
         );
     }
 

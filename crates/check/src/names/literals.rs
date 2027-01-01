@@ -3,6 +3,7 @@
 use super::context::{Direct, Expected};
 use super::{Body, tokens};
 use crate::numbers::{Number, integer_type};
+use crate::states::{Site as StateSite, TypeState};
 use crate::types::ValueType;
 use report::{Diagnostic, Span};
 use std::collections::{BTreeMap, HashMap};
@@ -35,6 +36,13 @@ pub(super) struct Literals<'a> {
 }
 
 impl Literals<'_> {
+    pub(super) fn site(&self, node: Node<'_>) -> Option<StateSite> {
+        self.origins
+            .get(&node.id())
+            .copied()
+            .map(StateSite::Literal)
+    }
+
     pub(super) fn number(&self, node: Node<'_>) -> Option<Number<'_>> {
         self.sites
             .get(self.origins.get(&node.id())?)
@@ -77,7 +85,11 @@ impl<'a> Body<'a, '_> {
             if self.literals.untyped(peer).is_some() {
                 self.literals.hold(peer);
                 if let Some(&start) = self.literals.origins.get(&peer.id()) {
-                    self.checked.occurrences.forget(start);
+                    self.states.set_site(
+                        StateSite::Literal(start),
+                        self.literals.sites[&start].token.range(),
+                        TypeState::Later(module),
+                    );
                 }
                 self.leave_to(peer, module);
             }
@@ -100,6 +112,10 @@ impl<'a> Body<'a, '_> {
                     let default = site.number().default_type();
                     self.literals.origins.insert(node.id(), start);
                     self.literals.sites.insert(start, site);
+                    let site = StateSite::Literal(start);
+                    self.states
+                        .set_site(site, token.range(), TypeState::Known(default.into()));
+                    self.states.observe(token.range(), site);
                     default
                 }
                 TokenKind::String => "str",
@@ -232,11 +248,12 @@ impl<'a> Body<'a, '_> {
             return true;
         };
         site.selected = true;
+        let token_range = site.token.range();
         if fits {
             let ty = ValueType::from(ty);
+            self.states.set(node, TypeState::Known(ty.clone()));
             self.states
-                .set(node, crate::states::TypeState::Known(ty.clone()));
-            self.checked.occurrences.record(site.token.range(), ty);
+                .set_site(StateSite::Literal(start), token_range, TypeState::Known(ty));
         } else {
             let diagnostic = if let Some(origin) = append {
                 let mut error = Diagnostic::error(
@@ -256,7 +273,8 @@ impl<'a> Body<'a, '_> {
             };
             self.checked.diagnostics.push(diagnostic);
             self.mark_failed(node);
-            self.checked.occurrences.forget(start);
+            self.states
+                .set_site(StateSite::Literal(start), token_range, TypeState::Failed);
         }
         fits
     }
@@ -272,7 +290,11 @@ impl<'a> Body<'a, '_> {
                 self.checked
                     .diagnostics
                     .push(literal_error(self.source, site, ty));
-                self.checked.occurrences.forget(start);
+                self.states.set_site(
+                    StateSite::Literal(start),
+                    site.token.range(),
+                    TypeState::Failed,
+                );
             }
         }
     }

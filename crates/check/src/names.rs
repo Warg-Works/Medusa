@@ -3,10 +3,10 @@
 use crate::declarations::{ValueName, check_constants, value_name};
 use crate::inference::{Inference, Pending};
 use crate::scalar::Known;
-use crate::states::{States, TypeState};
+use crate::states::{Site, States, TypeState};
 use crate::types::{TypeNames, ValueType, scalar_name};
 use crate::{Checked, has_syntax_error, syntax_error_in};
-use flow::{BlockId, OperationKind};
+use flow::{BlockId, OperationKind, OperationType};
 use report::{Diagnostic, Source, Span};
 use signatures::Signature;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -159,7 +159,6 @@ pub(super) fn check(
                 inference: Inference::new(),
                 literals: literals::Literals::default(),
                 known: HashMap::new(),
-                later_bindings: HashMap::new(),
                 deferred: HashMap::new(),
                 deferred_diagnostics: Vec::new(),
                 origins: HashMap::new(),
@@ -173,7 +172,6 @@ pub(super) fn check(
                 first_scope: 0,
             };
             body.check_uses(declaration);
-            body.publish_late_operations(first_graph);
             body.checked
                 .diagnostics
                 .append(&mut body.deferred_diagnostics);
@@ -200,6 +198,14 @@ pub(super) fn check(
                             .is_some_and(|span| declaration.range().contains(&span.start))
                 });
             body.inference.publish(source, body.checked, body_has_error);
+            body.states.publish(&body.inference, body.checked);
+            if body.graph.has_operations() {
+                body.checked.bodies.push((
+                    declaration.range(),
+                    std::mem::replace(&mut body.graph, Graph::new()),
+                ));
+            }
+            body.publish_late_operations(first_graph);
             body.publish_undecided();
             drop(body);
             if let Some((name, ty, known)) = constant
@@ -435,7 +441,6 @@ struct Body<'a, 'b> {
     inference: Inference<'a>,
     literals: literals::Literals<'a>,
     known: HashMap<usize, Known>,
-    later_bindings: HashMap<u32, (Token<'a>, &'static str)>,
     deferred: HashMap<Pending, deferred::Deferred<'a, 'b>>,
     deferred_diagnostics: Vec<Diagnostic>,
     origins: HashMap<usize, Token<'a>>,
@@ -513,12 +518,8 @@ impl<'a, 'b> Body<'a, 'b> {
                             self.mark_failed(node);
                         }
                         let binding = self.origins.get(&node.id()).map(|name| name.range().start);
-                        self.operation(
-                            OperationKind::Evaluate,
-                            node.range(),
-                            binding,
-                            self.expression_type(node),
-                        );
+                        self.observe_expression(node);
+                        self.evaluate(node, binding);
                         if let Some(parent) = levels.last_mut() {
                             parent.path.completed(self, parent.node, node, Some(entry));
                         }
@@ -967,9 +968,16 @@ impl<'a, 'b> Body<'a, 'b> {
     fn defer_binding(&mut self, name: Token<'a>, module: &'static str) {
         if let Some(binding) = self.declared_here(name) {
             binding.state = TypeState::Later(module);
-            self.later_bindings
-                .insert(name.range().start, (name, module));
+            self.save_binding_use(name, TypeState::Later(module));
         }
+    }
+
+    fn save_binding_use(&mut self, name: Token<'a>, state: TypeState) -> Site {
+        let range = name.range();
+        let site = Site::Binding(range.start);
+        self.states.set_site(site, range.clone(), state);
+        self.states.observe(range, site);
+        site
     }
 
     fn bind_pattern(&mut self, pattern: Node<'a>, state: TypeState) {
@@ -985,13 +993,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         self.declare(name, BindingKind::Fixed, ty);
                         if let Some(binding) = self.declared_here(name) {
                             binding.state = state.clone();
-                            match state {
-                                TypeState::Open(input) => {
-                                    self.inference.observe(input, name.range())
-                                }
-                                TypeState::Later(module) => self.defer_binding(name, module),
-                                _ => {}
-                            }
+                            self.save_binding_use(name, state);
                         }
                     }
                 }
@@ -1053,14 +1055,13 @@ impl<'a, 'b> Body<'a, 'b> {
             );
             return;
         }
-        if let Some(ty) = &ty {
-            self.checked.occurrences.record(name.range(), ty.clone());
-        }
+        let state = ty.map_or(TypeState::Missing, TypeState::Known);
+        let site = self.save_binding_use(name, state.clone());
         self.operation(
             OperationKind::Declare,
             name.range(),
             Some(name.range().start),
-            ty.clone(),
+            OperationType::At(site),
         );
         self.scopes.last_mut().expect("declaration scope").insert(
             spelling,
@@ -1068,7 +1069,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 origin: Some(name),
                 type_origin: None,
                 kind,
-                state: ty.map_or(TypeState::Missing, TypeState::Known),
+                state,
                 known: None,
             },
         );
@@ -1099,10 +1100,8 @@ impl<'a, 'b> Body<'a, 'b> {
         ) {
             return;
         }
-        if matches!(node.kind(), NodeKind::Name | NodeKind::Literal) {
-            self.checked.occurrences.record(node.range(), ty.clone());
-        }
         self.states.set(node, TypeState::Known(ty));
+        self.observe_expression(node);
     }
 
     fn remember_pending(&mut self, node: Node<'_>, pending: Pending) {
@@ -1113,11 +1112,15 @@ impl<'a, 'b> Body<'a, 'b> {
             return;
         }
         self.states.set(node, TypeState::Open(pending));
-        if matches!(
-            node.kind(),
-            NodeKind::Name | NodeKind::Literal | NodeKind::List
-        ) {
-            self.inference.observe(pending, node.range());
+        self.observe_expression(node);
+    }
+
+    fn observe_expression(&mut self, node: Node<'_>) {
+        if matches!(node.kind(), NodeKind::Name | NodeKind::Literal)
+            && self.literals.site(node).is_none()
+        {
+            self.states
+                .observe(node.range(), Site::Expression(node.id()));
         }
     }
 
@@ -1321,7 +1324,6 @@ impl<'a, 'b> Body<'a, 'b> {
             _ => None,
         };
         if let Some(ty) = ty {
-            self.evaluate(node, ty.clone());
             self.remember(node, ty);
         } else {
             self.inherit_undecided(node);
@@ -1331,6 +1333,12 @@ impl<'a, 'b> Body<'a, 'b> {
             if expected.constrains_list() {
                 self.apply_list_context(node, &expected.ty, expected.origin.clone());
             }
+        }
+        if !matches!(
+            self.states.at(node),
+            TypeState::Missing | TypeState::NoValue
+        ) {
+            self.evaluate(node, None);
         }
     }
 
@@ -1356,6 +1364,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     .is_some_and(|origin| origin.range() == name.range())
             {
                 binding.state = TypeState::Failed;
+                self.save_binding_use(name, TypeState::Failed);
             }
         }
     }
@@ -1569,22 +1578,14 @@ impl<'a, 'b> Body<'a, 'b> {
             }
             let binding = &self.scopes[scope][spelling];
             let ty = binding.ty(&self.inference);
-            if let Some(pending) = binding.input() {
-                self.inference.observe(pending, name.range());
-            } else if let Some(ty) = &ty {
-                self.checked.occurrences.record(name.range(), ty.clone());
-            }
+            let origin = binding.origin.map(|origin| origin.range().start);
+            let site = self.save_binding_use(name, binding.state.clone());
             let operation = if retyping && ty != current {
                 OperationKind::Retype
             } else {
                 OperationKind::Assign
             };
-            self.operation(
-                operation,
-                name.range(),
-                binding.origin.map(|origin| origin.range().start),
-                ty,
-            );
+            self.operation(operation, name.range(), origin, OperationType::At(site));
         } else if !self
             .headers
             .get(spelling)
@@ -1603,9 +1604,14 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
                 binding.known = (kind == BindingKind::Constant).then_some(known).flatten();
             }
+            if let Some(state) = self
+                .declared_here(name)
+                .map(|binding| binding.state.clone())
+            {
+                self.save_binding_use(name, state);
+            }
             if let Some(pending) = pending {
                 self.inference.name_list(pending, name);
-                self.inference.observe(pending, name.range());
             } else if !failed && let Some(module) = later {
                 self.defer_binding(name, module);
             }

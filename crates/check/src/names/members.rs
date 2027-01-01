@@ -375,9 +375,18 @@ impl<'a> Postfix<'a> {
                 super::collections::EMPTY_LIST,
                 link.place.clone(),
                 link.part,
+                false,
             );
             if kind.as_deref() == Some("?") {
                 // An index of an open list is a projection, not evidence for its type.
+                if link.reachable {
+                    let site = link.part.range();
+                    body.defer([element], move |body| {
+                        let ty = body.inference.known(element)?;
+                        body.guard_operation(site, ty);
+                        None
+                    });
+                }
                 self.pending = Some(element);
                 self.ty = None;
                 return;
@@ -554,7 +563,7 @@ impl<'a> Postfix<'a> {
         }
         let receiver = self.ty.as_ref()?;
         match part.kind() {
-            NodeKind::Brackets => body.check_index(self.chain, receiver, place, part),
+            NodeKind::Brackets => body.check_index(self.chain, receiver, place, part, reachable),
             NodeKind::Arguments => {
                 if body.defer_callable(self.chain, receiver) {
                     return None;
@@ -632,12 +641,6 @@ impl<'a> Postfix<'a> {
         }
         if let Some(pending) = self.pending {
             body.remember_pending(self.chain, pending);
-            let node = self.chain;
-            body.defer([pending], move |body| {
-                let ty = body.inference.known(pending)?;
-                body.evaluate(node, ty);
-                None
-            });
         }
         self.ty
     }

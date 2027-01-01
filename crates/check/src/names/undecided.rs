@@ -42,18 +42,10 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn publish_undecided(&mut self) {
-        let mut places: Vec<_> = self
+        let places = self
             .states
-            .later()
-            .map(|(range, module)| Undecided { range, module })
-            .collect();
-        places.extend(self.later_bindings.values().filter_map(|&(name, module)| {
-            let range = name.range();
-            self.checked
-                .type_at(range.start)
-                .is_none()
-                .then_some(Undecided { range, module })
-        }));
+            .later(&self.inference)
+            .map(|(range, module)| Undecided { range, module });
         self.checked.undecided.extend(places);
     }
 }

@@ -1,10 +1,10 @@
 //! Resolve empty-list types and the operations waiting for their elements.
 
+use crate::types::ValueType;
 use crate::{
     Checked,
     numbers::{Number, integer_type},
 };
-use crate::{Undecided, types::ValueType};
 use report::{Diagnostic, Source, Span};
 use std::{collections::VecDeque, ops::Range, sync::Arc};
 use syntax::{Node, Token};
@@ -24,7 +24,6 @@ struct Variable<'a> {
     failed: bool,
     reported: bool,
     later: Option<&'static str>,
-    occurrences: Vec<(Pending, Range<u32>)>,
     waiting: Vec<Ready<'a>>,
 }
 
@@ -74,6 +73,7 @@ pub(super) enum Ready<'a> {
 pub(super) struct Inference<'a> {
     variables: Vec<Variable<'a>>,
     ready: VecDeque<Ready<'a>>,
+    final_modules: Vec<Option<&'static str>>,
 }
 
 impl<'a> Inference<'a> {
@@ -81,6 +81,7 @@ impl<'a> Inference<'a> {
         Self {
             variables: Vec::new(),
             ready: VecDeque::new(),
+            final_modules: Vec::new(),
         }
     }
 
@@ -110,7 +111,6 @@ impl<'a> Inference<'a> {
             failed: false,
             reported: false,
             later: None,
-            occurrences: Vec::new(),
             waiting: Vec::new(),
         });
         Pending {
@@ -119,10 +119,11 @@ impl<'a> Inference<'a> {
         }
     }
 
-    pub(super) fn observe(&mut self, pending: Pending, place: Range<u32>) {
-        self.variables[pending.index]
-            .occurrences
-            .push((pending, place));
+    pub(super) fn final_module(&self, pending: Pending) -> Option<&'static str> {
+        self.final_modules
+            .get(self.root(pending).index)
+            .copied()
+            .flatten()
     }
 
     pub(super) fn name_list(&mut self, pending: Pending, name: Token<'a>) {
@@ -513,7 +514,7 @@ impl<'a> Inference<'a> {
     }
 
     pub(super) fn publish(
-        &self,
+        &mut self,
         source: &Arc<Source>,
         checked: &mut Checked,
         body_has_error: bool,
@@ -580,22 +581,8 @@ impl<'a> Inference<'a> {
                     .with_help("Add an element type annotation, such as list[int]."),
                 );
             }
-            for (pending, span) in &var.occurrences {
-                if let Some(ty) = self.known(*pending) {
-                    checked.occurrences.record(span.clone(), ty);
-                } else {
-                    let root = self.root(*pending).index;
-                    if !self.variables[root].failed
-                        && let Some(module) = later[root]
-                    {
-                        checked.undecided.push(Undecided {
-                            range: span.clone(),
-                            module,
-                        });
-                    }
-                }
-            }
         }
+        self.final_modules = later;
     }
 }
 

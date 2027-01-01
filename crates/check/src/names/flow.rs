@@ -1,7 +1,12 @@
 //! Build source-located control flow during the type walk.
 
 use super::{Body, child, context::function_values, declaration_name, nodes, tokens};
-use crate::{has_syntax_error, inference::Pending, types::ValueType};
+use crate::{
+    Recorded, has_syntax_error,
+    inference::{Inference, Pending},
+    states::{Site, States, TypeState},
+    types::ValueType,
+};
 use report::{Diagnostic, Span};
 use std::{collections::HashMap, ops::Range};
 use syntax::{Node, NodeKind};
@@ -24,8 +29,14 @@ pub(super) struct Operation {
     block: BlockId,
     source: Range<u32>,
     binding: Option<u32>,
-    ty: Option<ValueType>,
+    ty: OperationType,
     kind: OperationKind,
+}
+
+/// A type drawn from the final state, or already selected by a guard's rule.
+pub(super) enum OperationType {
+    At(Site),
+    Resolved(Option<ValueType>),
 }
 
 /// A recorded operation or a slot reserved for work at this graph position.
@@ -60,6 +71,32 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
+    pub(super) fn has_operations(&self) -> bool {
+        !self.operations.is_empty()
+    }
+
+    pub(crate) fn recorded(&self) -> impl Iterator<Item = Recorded> + '_ {
+        self.operations.iter().filter_map(|entry| {
+            let GraphEntry::Recorded(operation) = entry else {
+                return None;
+            };
+            let OperationType::Resolved(ty) = &operation.ty else {
+                return None;
+            };
+            Some(Recorded {
+                range: operation.source.clone(),
+                kind: match operation.kind {
+                    OperationKind::Evaluate => "evaluate",
+                    OperationKind::Declare => "declare",
+                    OperationKind::Assign => "assign",
+                    OperationKind::Retype => "retype",
+                    OperationKind::Write => "write",
+                    OperationKind::Guard => "guard",
+                },
+                ty: ty.as_deref().map(str::to_owned),
+            })
+        })
+    }
     pub(super) fn new() -> Self {
         Self {
             blocks: vec![Block {
@@ -149,11 +186,29 @@ impl Graph {
         self.blocks[block].exit = Exit::Return(node.range());
     }
 
-    fn insert_late(&mut self, late: &mut HashMap<Pending, Vec<GraphEntry>>) {
+    fn finish(
+        &mut self,
+        late: &mut HashMap<Pending, Vec<GraphEntry>>,
+        states: &States,
+        inference: &Inference<'_>,
+    ) {
         let mut frames = vec![std::mem::take(&mut self.operations).into_iter()];
         while let Some(entries) = frames.last_mut() {
             match entries.next() {
-                Some(GraphEntry::Recorded(operation)) => {
+                Some(GraphEntry::Recorded(mut operation)) => {
+                    if let OperationType::At(site) = operation.ty {
+                        let ty = match states.value(site).final_state(inference) {
+                            TypeState::Known(ty) => Some(ty),
+                            TypeState::Never => Some("never".into()),
+                            TypeState::NoValue | TypeState::Missing
+                                if matches!(operation.kind, OperationKind::Evaluate) =>
+                            {
+                                continue;
+                            }
+                            _ => None,
+                        };
+                        operation.ty = OperationType::Resolved(ty);
+                    }
                     self.operations.push(GraphEntry::Recorded(operation));
                 }
                 Some(GraphEntry::Waiting(slot)) => {
@@ -233,7 +288,7 @@ impl<'a> Body<'a, '_> {
         kind: OperationKind,
         source: Range<u32>,
         binding: Option<u32>,
-        ty: Option<ValueType>,
+        ty: OperationType,
     ) {
         let operation = Operation {
             block: self.block,
@@ -252,18 +307,32 @@ impl<'a> Body<'a, '_> {
         }
     }
 
-    pub(super) fn evaluate(&mut self, node: Node<'_>, ty: ValueType) {
-        self.operation(OperationKind::Evaluate, node.range(), None, Some(ty));
+    pub(super) fn evaluate(&mut self, node: Node<'_>, binding: Option<u32>) {
+        let site = self
+            .literals
+            .site(node)
+            .unwrap_or(Site::Expression(node.id()));
+        self.operation(
+            OperationKind::Evaluate,
+            node.range(),
+            binding,
+            OperationType::At(site),
+        );
     }
 
     pub(super) fn publish_late_operations(&mut self, first: usize) {
         for (_, graph) in &mut self.checked.bodies[first..] {
-            graph.insert_late(&mut self.late_operations);
+            graph.finish(&mut self.late_operations, &self.states, &self.inference);
         }
     }
 
     pub(super) fn guard_operation(&mut self, source: Range<u32>, ty: ValueType) {
-        self.operation(OperationKind::Guard, source, None, Some(ty));
+        self.operation(
+            OperationKind::Guard,
+            source,
+            None,
+            OperationType::Resolved(Some(ty)),
+        );
     }
 
     pub(super) fn check_return(

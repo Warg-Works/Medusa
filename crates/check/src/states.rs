@@ -29,27 +29,72 @@ impl TypeState {
             _ => self.clone(),
         }
     }
+
+    pub(super) fn final_state(&self, inference: &Inference<'_>) -> Self {
+        match self.resolve(inference) {
+            Self::Open(pending) => inference
+                .final_module(pending)
+                .map_or(Self::Open(pending), Self::Later),
+            state => state,
+        }
+    }
 }
 
-/// Expression states, keyed by syntax identity rather than source text.
+/// A stable reference independent of changes to a local binding.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Site {
+    Expression(usize),
+    Binding(u32),
+    Literal(u32),
+}
+
+/// Values and the source occurrences that read them at the end of the walk.
 #[derive(Default)]
-pub(super) struct States(HashMap<usize, (Range<u32>, TypeState)>);
+pub(super) struct States {
+    values: HashMap<Site, (Range<u32>, TypeState)>,
+    occurrences: HashMap<u32, (Range<u32>, Site)>,
+}
 
 impl States {
     pub(super) fn at(&self, node: Node<'_>) -> TypeState {
-        self.0
-            .get(&node.id())
+        self.value(Site::Expression(node.id()))
+    }
+
+    pub(super) fn value(&self, site: Site) -> TypeState {
+        self.values
+            .get(&site)
             .map_or(TypeState::Missing, |(_, state)| state.clone())
     }
 
     pub(super) fn set(&mut self, node: Node<'_>, state: TypeState) {
-        self.0.insert(node.id(), (node.range(), state));
+        self.set_site(Site::Expression(node.id()), node.range(), state);
     }
 
-    pub(super) fn later(&self) -> impl Iterator<Item = (Range<u32>, &'static str)> + '_ {
-        self.0.values().filter_map(|(range, state)| match state {
-            TypeState::Later(module) => Some((range.clone(), *module)),
-            _ => None,
-        })
+    pub(super) fn set_site(&mut self, site: Site, range: Range<u32>, state: TypeState) {
+        self.values.insert(site, (range, state));
+    }
+
+    pub(super) fn observe(&mut self, range: Range<u32>, site: Site) {
+        self.occurrences.insert(range.start, (range, site));
+    }
+
+    pub(super) fn publish(&self, inference: &Inference<'_>, checked: &mut crate::Checked) {
+        for (range, site) in self.occurrences.values() {
+            if let TypeState::Known(ty) = self.value(*site).final_state(inference) {
+                checked.occurrences.record(range.clone(), ty);
+            }
+        }
+    }
+
+    pub(super) fn later<'a>(
+        &'a self,
+        inference: &'a Inference<'_>,
+    ) -> impl Iterator<Item = (Range<u32>, &'static str)> + 'a {
+        self.values
+            .values()
+            .filter_map(move |(range, state)| match state.final_state(inference) {
+                TypeState::Later(module) => Some((range.clone(), module)),
+                _ => None,
+            })
     }
 }
