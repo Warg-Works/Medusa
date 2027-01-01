@@ -549,6 +549,19 @@ impl<'a> Postfix<'a> {
                 return;
             }
         }
+        if link.prelude
+            && self.member.is_none()
+            && link.part.kind() == NodeKind::Arguments
+            && matches!(self.base.text(), "min" | "max")
+            && values.len() == 2
+            && body.defer_optional_peers(self.chain, values.iter().copied())
+        {
+            if !body.prelude_arguments(self.chain) {
+                body.mark_failed(self.chain);
+            }
+            self.ty = None;
+            return;
+        }
         if link.part.kind() == NodeKind::Arguments
             && let Some(input) = receiver
             && let Some(member) = self.member

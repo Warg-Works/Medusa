@@ -570,6 +570,11 @@ impl<'a> Body<'a, '_> {
             contract.as_ref().map(|(key, _)| key),
             origin.clone(),
         )?;
+        if expected.is_none()
+            && self.defer_optional_peers(literal, parts.iter().map(|&(_, value)| value))
+        {
+            return None;
+        }
         let value = self.dictionary_item(
             literal,
             parts.iter().map(|&(_, value)| value),

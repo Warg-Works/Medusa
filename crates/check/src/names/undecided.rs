@@ -5,17 +5,27 @@ use crate::{Undecided, states::TypeState};
 use syntax::{Node, NodeKind};
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn has_optional_peers(
+        &self,
+        values: impl Iterator<Item = Node<'a>> + Clone,
+    ) -> bool {
+        !values.clone().any(|value| self.has_failure(value))
+            && values.clone().any(|value| self.bare_none(value))
+            && values.clone().any(|value| {
+                matches!(
+                    self.type_state(value),
+                    TypeState::Known(_) | TypeState::Open(_)
+                )
+            })
+    }
+
     /// A bare `None` alongside a typed peer may introduce an option at their join.
     pub(super) fn defer_optional_peers(
         &mut self,
         owner: Node<'a>,
         values: impl Iterator<Item = Node<'a>> + Clone,
     ) -> bool {
-        if !values.clone().any(|value| self.bare_none(value))
-            || !values
-                .clone()
-                .any(|value| matches!(self.type_state(value), TypeState::Known(_)))
-        {
+        if !self.has_optional_peers(values.clone()) {
             return false;
         }
         self.hold_peer_literals(values, "M6");

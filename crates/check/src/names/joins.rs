@@ -311,6 +311,9 @@ impl<'a> Body<'a, '_> {
             .iter()
             .filter_map(|&jump| nodes(jump).next())
             .collect();
+        if expected.is_none() && self.defer_optional_peers(node, values.iter().copied()) {
+            return;
+        }
         if values.len() == breaks.len()
             && let Some(list) = self.join_open_lists(&values)
         {
@@ -343,11 +346,6 @@ impl<'a> Body<'a, '_> {
         breaks: Vec<Node<'a>>,
         expected: Option<Expected>,
     ) -> Option<ValueType> {
-        if expected.is_none()
-            && self.defer_optional_peers(node, breaks.iter().filter_map(|&jump| nodes(jump).next()))
-        {
-            return None;
-        }
         let peer = expected.map(|expected| expected.ty).or_else(|| {
             self.peer_type(
                 breaks

@@ -1899,11 +1899,30 @@ impl<'a, 'b> Body<'a, 'b> {
             NodeKind::Dict => collections::dictionary_operands(node).collect(),
             _ => nodes(node).collect(),
         };
-        if expected.is_none()
-            && matches!(node.kind(), NodeKind::Match | NodeKind::List)
-            && self.defer_optional_peers(node, values.iter().copied())
-        {
-            return None;
+        if expected.is_none() {
+            let optional = match (node.kind(), values.as_slice()) {
+                (NodeKind::List | NodeKind::Set | NodeKind::Match, _) => {
+                    self.defer_optional_peers(node, values.iter().copied())
+                }
+                (NodeKind::Conditional, [a, test, b])
+                    if matches!(self.type_state(*test), TypeState::Known(ValueType::BOOL)) =>
+                {
+                    self.defer_optional_peers(node, [*a, *b].into_iter())
+                }
+                (NodeKind::Dict, _)
+                    if self.has_optional_peers(values.iter().copied().skip(1).step_by(2))
+                        && self
+                            .open_inputs(values.iter().copied().step_by(2))
+                            .is_empty() =>
+                {
+                    // Check the keys before leaving the value agreement to M6.
+                    return self.dictionary_literal(node, None);
+                }
+                _ => false,
+            };
+            if optional {
+                return None;
+            }
         }
         if matches!(
             node.kind(),
