@@ -444,8 +444,8 @@ impl<'a, 'b> Body<'a, 'b> {
                             self.scopes.push(HashMap::new());
                             self.enter_scope(node);
                         }
-                        if kind == If {
-                            self.begin_join();
+                        if kind == If || joins::is_loop(kind) {
+                            self.begin_join(node);
                         }
                         let (mut skip, bind_after) = if in_body {
                             local_binding(node)
@@ -565,10 +565,14 @@ impl<'a, 'b> Body<'a, 'b> {
                 Some(_) => {}
                 None => {
                     let mut frame = levels.pop().expect("the current frame exists");
+                    let kind = frame.node.kind();
                     if let Some(call) = frame.call {
                         self.check_arguments(call);
                     }
                     frame.path.finish(self, frame.node);
+                    if joins::is_loop(kind) {
+                        self.finish_loop(frame.node, frame.path.reachable);
+                    }
                     self.finish(
                         frame.node,
                         frame.bind_after,
@@ -583,14 +587,24 @@ impl<'a, 'b> Body<'a, 'b> {
                     if frame.scope {
                         self.scopes.pop();
                     }
-                    if frame.node.kind() == Suite
-                        && levels
-                            .last()
-                            .is_some_and(|parent| matches!(parent.node.kind(), If | ElseIf | Else))
+                    if kind == Suite
+                        && levels.last().is_some_and(|parent| {
+                            matches!(parent.node.kind(), If | ElseIf | Else)
+                                || joins::is_loop(parent.node.kind())
+                        })
                     {
                         self.finish_arm(frame.node, frame.path.reachable);
-                    } else if frame.node.kind() == If {
+                    } else if kind == If {
                         self.finish_if(frame.node, frame.path.reachable);
+                    } else if matches!(kind, Break | Continue)
+                        && frame.path.reachable
+                        && levels
+                            .iter()
+                            .rev()
+                            .take_while(|parent| !matches!(parent.node.kind(), Function | Closure))
+                            .any(|parent| joins::is_loop(parent.node.kind()))
+                    {
+                        self.save_loop_edge(frame.node);
                     }
                     self.settle_open_types();
                 }

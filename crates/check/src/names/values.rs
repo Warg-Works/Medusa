@@ -71,6 +71,10 @@ impl<'a> Path<'a> {
             return false;
         }
         match (parent.kind(), child.kind()) {
+            (If | ElseIf | While, Suite) if body.aborts.contains(&previous.id()) => {
+                self.stop = true;
+                false
+            }
             (If | ElseIf | While, Suite) => truth(previous) != Some(false),
             (If, ElseIf | Else) => {
                 let condition = if previous.kind() == ElseIf {
@@ -78,7 +82,9 @@ impl<'a> Path<'a> {
                 } else {
                     nodes(parent).next()
                 };
-                self.stop = condition.and_then(truth) == Some(true);
+                self.stop = condition.is_some_and(|condition| {
+                    body.aborts.contains(&condition.id()) || truth(condition) == Some(true)
+                });
                 !self.stop
             }
             _ => true,

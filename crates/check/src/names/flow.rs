@@ -16,6 +16,14 @@ enum Exit {
     Stop,
 }
 
+/// Outcomes known before a branch executes; unknown preserves both successors.
+enum Condition {
+    Yes,
+    No,
+    Either,
+    Stops,
+}
+
 /// The syntax attached to a block is also the source of its diagnostics.
 struct Block<'a> {
     source: Node<'a>,
@@ -98,6 +106,10 @@ impl<'a> Graph<'a> {
                     }
                 }
                 Scope => Exit::Jump(graph.suite(node, next, targets)),
+                Assignment | Field => match loop_value(node) {
+                    Some(value) => Exit::Jump(graph.schedule(value, next, targets)),
+                    None => Exit::Jump(next),
+                },
                 Return => {
                     if let Some(value) = nodes(node).next() {
                         let returned = graph.push(node, Exit::Return);
@@ -106,6 +118,7 @@ impl<'a> Graph<'a> {
                         Exit::Return
                     }
                 }
+                Break if nodes(node).any(|value| body.aborts.contains(&value.id())) => Exit::Stop,
                 Break => targets.map_or(Exit::Stop, |targets| Exit::Jump(targets.exit)),
                 Continue => targets.map_or(Exit::Stop, |targets| Exit::Jump(targets.repeat)),
                 _ if body.aborts.contains(&node.id()) => Exit::Stop,
@@ -158,26 +171,55 @@ impl<'a> Graph<'a> {
 }
 
 fn test<'a>(condition: Option<Node<'a>>, yes: BlockId, no: BlockId, body: &Body<'a, '_>) -> Exit {
+    match decision(condition, body) {
+        Condition::Yes => Exit::Jump(yes),
+        Condition::No => Exit::Jump(no),
+        Condition::Either => Exit::Test { yes, no },
+        Condition::Stops => Exit::Stop,
+    }
+}
+
+fn decision<'a>(condition: Option<Node<'a>>, body: &Body<'a, '_>) -> Condition {
     if condition.is_some_and(|node| body.aborts.contains(&node.id())) {
-        return Exit::Stop;
+        return Condition::Stops;
     }
     match condition
         .and_then(|condition| body.known_value(condition))
         .and_then(Known::boolean)
     {
-        Some(true) => Exit::Jump(yes),
-        Some(false) => Exit::Jump(no),
-        None => Exit::Test { yes, no },
+        Some(true) => Condition::Yes,
+        Some(false) => Condition::No,
+        None => Condition::Either,
     }
 }
 
+fn loop_value(node: Node<'_>) -> Option<Node<'_>> {
+    nodes(node)
+        .last()
+        .filter(|value| value.kind() == NodeKind::Loop)
+}
+
 impl<'a> Body<'a, '_> {
+    pub(super) fn loop_can_skip(&self, node: Node<'a>) -> bool {
+        match node.kind() {
+            NodeKind::For => true,
+            NodeKind::While => !matches!(
+                decision(nodes(node).next(), self),
+                Condition::Stops | Condition::Yes
+            ),
+            _ => false,
+        }
+    }
+
     pub(super) fn flows_through(&mut self, node: Node<'a>) -> bool {
         if self.aborts.contains(&node.id()) {
             return false;
         }
         match node.kind() {
             NodeKind::Return | NodeKind::Break | NodeKind::Continue => false,
+            NodeKind::Assignment | NodeKind::Field => {
+                loop_value(node).is_none_or(|value| self.flows_through(value))
+            }
             NodeKind::Suite
             | NodeKind::If
             | NodeKind::While
