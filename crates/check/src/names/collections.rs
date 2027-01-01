@@ -88,6 +88,34 @@ pub(super) fn dictionary_operands(literal: Node<'_>) -> impl Iterator<Item = Nod
 }
 
 impl<'a> Body<'a, '_> {
+    /// An invalid operation does not require types for the anonymous literals it consumes.
+    pub(super) fn abandon_failed_literal_inputs(&mut self, node: Node<'a>) {
+        use NodeKind::*;
+        let mut work: Vec<_> = match node.kind() {
+            Dict => dictionary_operands(node).collect(),
+            Match => super::conditions::match_values(node).collect(),
+            Field | Constant | Parameter => {
+                let Some((annotation, value)) = super::annotated_value(node) else {
+                    return;
+                };
+                if !self.has_failure(annotation) {
+                    return;
+                }
+                vec![value]
+            }
+            Paren | Prefix | Binary | Comparison | Chain | Arguments | Argument | Brackets
+            | List | Set | Tuple | Conditional => nodes(node).collect(),
+            _ => return,
+        };
+        while let Some(value) = work.pop() {
+            if let TypeState::Open(input) = self.type_state(value) {
+                self.inference.abandon_anonymous_list(input);
+            } else if matches!(value.kind(), Arguments | Argument | Brackets) {
+                work.extend(nodes(value));
+            }
+        }
+    }
+
     /// Join the item types of independently evaluated list values.
     pub(super) fn join_open_lists(&mut self, values: &[Node<'a>]) -> Option<Pending> {
         let pending = values
@@ -245,6 +273,9 @@ impl<'a> Body<'a, '_> {
         }
         match literal.kind() {
             NodeKind::Tuple => Some(Shape::Tuple(
+                values.iter().map(|&node| self.type_state(node)).collect(),
+            )),
+            NodeKind::List | NodeKind::Set => Some(Shape::Items(
                 values.iter().map(|&node| self.type_state(node)).collect(),
             )),
             NodeKind::Dict if values.len() >= 2 => {

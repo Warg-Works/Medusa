@@ -38,6 +38,7 @@ struct Variable<'a> {
 #[derive(Clone)]
 pub(super) enum Shape {
     Tuple(Vec<TypeState>),
+    Items(Vec<TypeState>),
     Dict(ValueType, TypeState),
     Generator(TypeState),
 }
@@ -45,7 +46,7 @@ pub(super) enum Shape {
 impl Shape {
     fn parts(&self) -> &[TypeState] {
         match self {
-            Self::Tuple(parts) => parts,
+            Self::Tuple(parts) | Self::Items(parts) => parts,
             Self::Dict(_, value) | Self::Generator(value) => std::slice::from_ref(value),
         }
     }
@@ -340,28 +341,20 @@ impl<'a, 'b> Inference<'a, 'b> {
             let element_shape = other.element_shape;
             let VariableKind::List {
                 name: other_name,
-                origin: other_origin,
                 nested: other_child,
                 ..
             } = &mut other.kind
             else {
                 unreachable!("both variables are lists");
             };
-            let (other_name, other_origin, other_child) =
-                (*other_name, other_origin.take(), other_child.take());
+            let (other_name, other_child) = (*other_name, other_child.take());
             let root = &mut self.variables[a.index];
             root.size += size;
             root.reported |= reported;
             root.later = root.later.or(later);
             root.element_shape = root.element_shape.or(element_shape);
             root.waiting.extend(waiting);
-            let VariableKind::List {
-                name,
-                origin,
-                nested,
-                ..
-            } = &mut root.kind
-            else {
+            let VariableKind::List { name, nested, .. } = &mut root.kind else {
                 unreachable!("both variables are lists");
             };
             if let Some(other) = other_name
@@ -371,9 +364,6 @@ impl<'a, 'b> Inference<'a, 'b> {
             }
             if nested.is_none() {
                 *nested = other_child;
-            }
-            if origin.is_none() {
-                *origin = other_origin;
             }
             match (a_child, b_child) {
                 (Some(first), Some(last)) => {
@@ -499,14 +489,28 @@ impl<'a, 'b> Inference<'a, 'b> {
 
     /// A failed operand cannot supply a type to the anonymous literal beside it.
     pub(super) fn abandon_anonymous_list(&mut self, pending: Pending) {
-        if let Some(list) = self.list(pending)
-            && matches!(
-                self.variables[list.index].kind,
-                VariableKind::List { name: None, .. }
-            )
-        {
-            self.variables[list.index].failed = true;
-            self.release(list);
+        let mut work = vec![pending];
+        let mut seen = HashSet::new();
+        while let Some(input) = work.pop() {
+            if !seen.insert(self.root(input)) {
+                continue;
+            }
+            if let Some(list) = self.list(input)
+                && matches!(
+                    self.variables[list.index].kind,
+                    VariableKind::List { name: None, .. }
+                )
+                && self.is_open_list(list)
+            {
+                work.extend(self.nested(list));
+                self.variables[list.index].failed = true;
+                self.release(list);
+            } else if let Some(shape) = self.shape(input) {
+                work.extend(shape.parts().iter().filter_map(|part| match part {
+                    TypeState::Open(input) => Some(*input),
+                    _ => None,
+                }));
+            }
         }
     }
 
@@ -631,17 +635,11 @@ impl<'a, 'b> Inference<'a, 'b> {
         }
     }
 
-    pub(super) fn publish(
-        &mut self,
-        source: &Arc<Source>,
-        checked: &mut Checked,
-        body_has_error: bool,
-    ) -> bool {
+    pub(super) fn publish(&mut self, source: &Arc<Source>, checked: &mut Checked) -> bool {
         let mut parents = vec![Vec::new(); self.variables.len()];
         let mut children = vec![None; self.variables.len()];
         let mut later = vec![None; self.variables.len()];
         let mut work = VecDeque::new();
-        let mut unresolved = false;
         for (index, var) in self.variables.iter().enumerate() {
             if index != var.parent || var.failed {
                 continue;
@@ -672,6 +670,23 @@ impl<'a, 'b> Inference<'a, 'b> {
                 }
             }
         }
+        let mut origins = vec![Vec::new(); self.variables.len()];
+        for (index, var) in self.variables.iter().enumerate() {
+            if let VariableKind::List {
+                origin: Some(place),
+                ..
+            } = &var.kind
+            {
+                let list = self.root(Pending {
+                    index,
+                    element: false,
+                });
+                if self.is_open_list(list) {
+                    origins[list.index].push(place.clone());
+                }
+            }
+        }
+        let mut messages = Vec::new();
         for (index, var) in self.variables.iter().enumerate() {
             if index == var.parent
                 && !var.failed
@@ -680,41 +695,45 @@ impl<'a, 'b> Inference<'a, 'b> {
                 && parents[index].is_empty()
                 && let VariableKind::List {
                     name,
-                    ref origin,
                     evidence: None,
                     ..
                 } = var.kind
-                && let Some(place) = name.map(|name| name.range()).or_else(|| {
-                    if body_has_error {
-                        return None;
-                    }
-                    let mut leaf = index;
-                    while let Some(next) = children[leaf] {
-                        if self.variables[next].failed {
-                            return None;
-                        }
-                        leaf = next;
-                    }
-                    match &self.variables[leaf].kind {
-                        VariableKind::List { origin, .. } => origin.clone(),
-                        VariableKind::Operation(_) => origin.clone(),
-                    }
-                })
             {
-                unresolved = true;
-                checked.diagnostics.push(
-                    Diagnostic::error(
-                        "M2007",
-                        name.map_or_else(
-                            || "Cannot infer the element type of this list".to_owned(),
-                            |name| format!("Cannot infer the element type of {}", name.text()),
-                        ),
-                    )
-                    .at(Span::new(source, place))
-                    .with_help("Add an element type annotation, such as list[int]."),
-                );
+                let mut leaf = index;
+                while name.is_none()
+                    && let Some(next) = children[leaf]
+                {
+                    leaf = next;
+                }
+                if self.variables[leaf].failed || self.variables[leaf].reported {
+                    continue;
+                }
+                let VariableKind::List { name, .. } = self.variables[leaf].kind else {
+                    continue;
+                };
+                if let Some(name) = name {
+                    messages.push((name.range(), Some(name)));
+                } else {
+                    messages.extend(origins[leaf].iter().cloned().map(|place| (place, None)));
+                }
             }
         }
+        messages.sort_by_key(|(place, _)| place.start);
+        messages.dedup_by(|(a, _), (b, _)| a == b);
+        let unresolved = !messages.is_empty();
+        checked
+            .diagnostics
+            .extend(messages.into_iter().map(|(place, name)| {
+                Diagnostic::error(
+                    "M2007",
+                    name.map_or_else(
+                        || "Cannot infer the element type of this list".to_owned(),
+                        |name| format!("Cannot infer the element type of {}", name.text()),
+                    ),
+                )
+                .at(Span::new(source, place))
+                .with_help("Add an element type annotation, such as list[int].")
+            }));
         self.final_modules = later;
         unresolved
     }

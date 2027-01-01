@@ -226,7 +226,7 @@ pub(super) fn check(
                             .as_ref()
                             .is_some_and(|span| declaration.range().contains(&span.start))
                 });
-            let unresolved = body.inference.publish(source, body.checked, body_has_error);
+            let unresolved = body.inference.publish(source, body.checked);
             if !body_has_error && !unresolved {
                 body.complete_states(declaration);
             }
@@ -1057,6 +1057,9 @@ impl<'a, 'b> Body<'a, 'b> {
                     }
                     if nodes(frame.node).any(|child| self.has_failure(child)) {
                         self.mark_failed(frame.node);
+                    }
+                    if self.has_failure(frame.node) {
+                        self.abandon_failed_literal_inputs(frame.node);
                     }
                     if frame.scope {
                         self.scopes.pop();
