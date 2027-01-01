@@ -177,7 +177,7 @@ impl Parser<'_> {
             self.empty_block(colon);
             return false;
         }
-        if !self.enter() {
+        if !self.enter(MAX_NEST) {
             return self.discard_block(parent);
         }
         let indent = self.indent(expected);
@@ -268,17 +268,30 @@ impl Parser<'_> {
         self.finish(mark, NodeKind::Placeholder);
     }
 
-    fn enter(&mut self) -> bool {
-        if self.depth == MAX_NEST {
-            self.error(
-                "M1013",
-                "Syntax nests more than 128 levels deep".to_string(),
-            );
-            false
+    fn enter_form(&mut self) -> bool {
+        // The outer call reads a form but does not itself nest it.
+        self.enter(MAX_NEST + 1)
+    }
+
+    fn enter(&mut self, limit: usize) -> bool {
+        if self.depth >= limit {
+            self.too_deep()
         } else {
             self.depth += 1;
             true
         }
+    }
+
+    fn can_nest_form(&mut self) -> bool {
+        self.depth <= MAX_NEST || self.too_deep()
+    }
+
+    fn too_deep(&mut self) -> bool {
+        self.error(
+            "M1013",
+            "Syntax nests more than 128 levels deep".to_string(),
+        );
+        false
     }
 
     fn mark(&self) -> Mark {

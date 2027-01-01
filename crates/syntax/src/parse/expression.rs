@@ -65,7 +65,7 @@ impl Parser<'_> {
     }
 
     fn form_with_closure(&mut self, minimum: u8, mode: Mode, closure: bool) {
-        if !self.enter() {
+        if !self.enter_form() {
             return;
         }
         let mark = self.mark();
@@ -91,12 +91,18 @@ impl Parser<'_> {
         match self.text() {
             "to" | "to+" if mode == Mode::Index && minimum <= RANGE => self.range(mark, mode),
             "not" if minimum <= COMPARE && !mode.is_type() => {
+                if !self.can_nest_form() {
+                    return;
+                }
                 self.bump();
                 self.form(COMPARE, mode);
                 self.finish(mark, NodeKind::Prefix);
             }
             word if !mode.is_type() && prefix(word) && !shared_type => {
                 let borrow = word == "borrow";
+                if !self.can_nest_form() {
+                    return;
+                }
                 self.bump();
                 if borrow && matches!(self.text(), "read" | "write") {
                     self.bump();
@@ -379,6 +385,9 @@ impl Parser<'_> {
     pub(super) fn open_group(&mut self, open: &str) -> Option<(usize, usize)> {
         if self.text() != open {
             self.expected(&format!("{open:?}"));
+            return None;
+        }
+        if !self.can_nest_form() {
             return None;
         }
         let outer = self.join_until;
