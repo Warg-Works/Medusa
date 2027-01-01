@@ -14,7 +14,7 @@ use crate::{
     types::{TypeNames, ValueType, integer_layout as integer_type},
 };
 use report::{Diagnostic, Span};
-use syntax::{Element, Node, NodeKind, Token};
+use syntax::{Element, Node, Token};
 
 /// The token range also covers the second word in `not in` and `is not`.
 #[derive(Clone, Copy)]
@@ -172,10 +172,6 @@ impl<'a> Body<'a, '_> {
         if let TypeState::Later(module) = self.first_later([right, left]) {
             self.leave_to(expression, module);
             self.hold_peer_literals([left, right], module);
-            return None;
-        }
-        if right.kind() == NodeKind::Range {
-            self.leave_to(expression, "M11");
             return None;
         }
         let TypeState::Known(container) = self.type_state(right) else {

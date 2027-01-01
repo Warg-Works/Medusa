@@ -108,6 +108,16 @@ impl States {
         missing
     }
 
+    pub(super) fn first_failed(&self, inference: &Inference<'_, '_>) -> Option<Range<u32>> {
+        self.expected_values
+            .iter()
+            .filter_map(|site| {
+                let (range, state) = &self.values[site];
+                matches!(state.final_state(inference), TypeState::Failed).then(|| range.clone())
+            })
+            .min_by_key(|range| (range.start, range.end))
+    }
+
     pub(super) fn at(&self, node: Node<'_>) -> TypeState {
         self.value(Site::Expression(node.id()))
     }

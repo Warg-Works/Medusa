@@ -39,9 +39,6 @@ impl<'a> Part<'a> {
         let direct = matches!(self, Self::Direct(_));
         match self {
             Self::Direct(node) | Self::Item(node) => {
-                if node.kind() == NodeKind::Range {
-                    body.leave_to(node, "M11");
-                }
                 body.literal_context(node, expected);
                 let conversion = direct.then(|| body.conversions.get(&node.id())).flatten();
                 let failed = body.has_failure(node);

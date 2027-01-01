@@ -163,6 +163,7 @@ pub(super) fn check(
             .into_iter()
             .filter(|node| !ordered_ids.contains(&node.id())),
     );
+    let mut first_failed_value = None;
     for declaration in ordered {
         if declaration.kind() != NodeKind::Import {
             let first_graph = checked.bodies.len();
@@ -214,11 +215,7 @@ pub(super) fn check(
                         Some(_) => None,
                         None => body.known_value(value),
                     };
-                    let ty = match body.type_state(value) {
-                        TypeState::Known(ty) => Some(ty),
-                        _ => None,
-                    };
-                    Some((name, ty, known, body.has_failure(value)))
+                    Some((name, body.type_state(value), known))
                 })
                 .flatten();
             let body_has_error = has_syntax_error(declaration, syntax_errors)
@@ -234,6 +231,9 @@ pub(super) fn check(
             if !body_has_error && body.checked.diagnostics.len() == errors_before_inference {
                 body.complete_states(declaration);
             }
+            if cfg!(debug_assertions) && first_failed_value.is_none() {
+                first_failed_value = body.states.first_failed(&body.inference);
+            }
             body.states.publish(&body.inference, body.checked, &types);
             if body.graph.has_operations() {
                 body.checked.bodies.push((
@@ -244,22 +244,40 @@ pub(super) fn check(
             body.publish_late_operations(first_graph);
             body.publish_undecided();
             drop(body);
-            if let Some((name, ty, known, failed)) = constant
+            if let Some((name, state, known)) = constant
                 && let Some(header) = headers.get_mut(name.text())
                 && header.first.range() == name.range()
             {
-                let failed = header.failed_constant_type || failed || body_has_error;
+                let failed = header.failed_constant_type
+                    || matches!(state, TypeState::Failed)
+                    || body_has_error;
                 // A failed value does not erase a written type, and reveals no value.
                 if failed {
                     header.known = None;
                     header.failed_constant_type = header.constant_type.is_none();
                 } else {
-                    header.constant_type = header.constant_type.take().or(ty);
+                    match state {
+                        TypeState::Known(ty) => {
+                            header.constant_type = header.constant_type.or(Some(ty));
+                        }
+                        TypeState::Later("M11") => header.later = Some("M11"),
+                        _ => {}
+                    }
                     header.known = known;
                 }
             }
         }
     }
+    debug_assert!(
+        first_failed_value.is_none()
+            || !syntax_errors.is_empty()
+            || checked
+                .diagnostics
+                .iter()
+                .any(|error| error.severity == report::Severity::Error),
+        "failed value without an error at {first_failed_value:?} in {}",
+        source.name()
+    );
     checked.types = types.into_table();
 }
 
@@ -896,12 +914,10 @@ impl<'a, 'b> Body<'a, 'b> {
                 if let Some(block) = frame.path.end {
                     self.block = block;
                 }
-                let inputs = if iterable.kind() == NodeKind::Range {
-                    self.open_inputs(indexing::range_values(iterable))
-                } else {
-                    self.open_inputs([iterable])
-                };
-                let state = if !inputs.is_empty() {
+                let inputs = self.open_inputs([iterable]);
+                let state = if indexing::as_range(iterable).is_some() {
+                    self.type_state(iterable)
+                } else if !inputs.is_empty() {
                     let output = self.defer_check(inputs, move |body| {
                         body.run_value_check(iterable, |body| {
                             body.iterable_element(iterable).ok().flatten()
@@ -918,8 +934,10 @@ impl<'a, 'b> Body<'a, 'b> {
                         },
                     }
                 };
-                if matches!(state, TypeState::Known(_)) {
-                    self.remember_range_default(pattern.target, iterable);
+                if matches!(state, TypeState::Known(_))
+                    && let Some(range) = indexing::as_range(iterable)
+                {
+                    self.remember_range_default(pattern.target, range);
                 }
                 self.bind_pattern(pattern.target, state);
             }
@@ -991,14 +1009,38 @@ impl<'a, 'b> Body<'a, 'b> {
                     let reachable = end.is_some_and(|block| self.graph.reachable(block));
                     if frame.multiple.is_none() {
                         let postfix = frame.postfix.and_then(|postfix| postfix.result(self));
-                        self.finish(
-                            frame.node,
-                            frame.bind_after,
-                            frame.expected.as_ref(),
-                            postfix,
-                            reachable,
-                            frame.comprehension_key,
-                        );
+                        let range_site = matches!(kind, Range | Paren)
+                            .then(|| {
+                                levels
+                                    .iter()
+                                    .rev()
+                                    .find(|parent| parent.node.kind() != Paren)
+                            })
+                            .flatten();
+                        let slice = range_site.is_some_and(|parent| parent.node.kind() == Brackets)
+                            && indexing::as_range(frame.node).is_some();
+                        let iterated = range_site.is_some_and(|parent| {
+                            parent.pattern.as_ref().is_some_and(|pattern| pattern.ready)
+                        });
+                        if slice {
+                            self.states.set(frame.node, TypeState::NoValue);
+                        } else if kind == Range {
+                            let state = self.finish_range(frame.node, iterated);
+                            self.states.set(frame.node, state);
+                            self.states.expect(frame.node);
+                            if !iterated {
+                                self.evaluate(frame.node, None);
+                            }
+                        } else {
+                            self.finish(
+                                frame.node,
+                                frame.bind_after,
+                                frame.expected.as_ref(),
+                                postfix,
+                                reachable,
+                                frame.comprehension_key,
+                            );
+                        }
                     }
                     end = end.and_then(|block| self.finish_edge(frame.node, frame.function, block));
                     if end.is_none() && frame.outer_graph.is_none() {
@@ -1765,8 +1807,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 nodes(node).next().is_some_and(|first| self.never(first))
             }
             Comparison => nodes(node).take(2).any(|value| self.never(value)),
-            Paren | Prefix | Binary | Chain | List | Tuple | Set | Dict | Pair | Arguments
-            | Argument | Brackets => nodes(node).any(|value| self.never(value)),
+            Paren | Prefix | Binary | Chain | List | Tuple | Set | Dict | Pair | Step
+            | Arguments | Argument | Brackets => nodes(node).any(|value| self.never(value)),
             _ => false,
         }
     }

@@ -9,7 +9,7 @@ use super::{
     rules::Rule,
     tokens,
 };
-use crate::states::TypeState;
+use crate::states::{CheckResult, Stop, TypeState};
 use crate::{
     has_syntax_error,
     inference::{Pending, Shape},
@@ -23,15 +23,24 @@ use syntax::{Node, NodeKind};
 
 pub(super) fn index_values(brackets: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     nodes(brackets).flat_map(|index| {
-        let simple = (index.kind() != NodeKind::Range).then_some(index);
-        let bounds = (index.kind() == NodeKind::Range).then_some(index);
-        simple
+        let bounds = as_range(index);
+        bounds
+            .is_none()
+            .then_some(index)
             .into_iter()
             .chain(bounds.into_iter().flat_map(range_values))
     })
 }
 
-pub(super) fn range_values(range: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+/// Parentheses around a whole range do not change how it is used.
+pub(super) fn as_range(mut node: Node<'_>) -> Option<Node<'_>> {
+    while node.kind() == NodeKind::Paren {
+        node = nodes(node).next()?;
+    }
+    (node.kind() == NodeKind::Range).then_some(node)
+}
+
+fn range_values(range: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     nodes(range).filter_map(|part| {
         if part.kind() == NodeKind::Step {
             nodes(part).next()
@@ -176,7 +185,7 @@ impl<'a> Body<'a, '_> {
             return Err(IndexError::at(extra, "Expected only one index"));
         }
         if let Some((key, element)) = dict {
-            if index.kind() == NodeKind::Range {
+            if as_range(index).is_some() {
                 return Err(IndexError::at(
                     index,
                     format!(
@@ -201,7 +210,7 @@ impl<'a> Body<'a, '_> {
             return Ok(Some(element));
         }
         if tuple {
-            if index.kind() == NodeKind::Range {
+            if as_range(index).is_some() {
                 return Err(IndexError::at(
                     index,
                     "A tuple needs a known integer index, not a slice",
@@ -224,9 +233,10 @@ impl<'a> Body<'a, '_> {
             });
         }
         let element = sequence.expect("sequence, tuple or dictionary");
-        if index.kind() == NodeKind::Range {
+        if let Some(range) = as_range(index) {
             Ok(self
-                .check_range_inputs(index)
+                .check_range_inputs(range)
+                .is_ok()
                 .then(|| sequence_index_type(self.types, element, index)))
         } else {
             self.integer_index(index)?;
@@ -255,11 +265,11 @@ impl<'a> Body<'a, '_> {
         if self.has_failure(iterable) {
             return Err(());
         }
-        if iterable.kind() == NodeKind::Range {
-            return Ok(self
-                .check_range_inputs(iterable)
-                .then(|| self.range_counter(iterable))
-                .flatten());
+        if as_range(iterable).is_some() {
+            return Ok(match self.type_state(iterable) {
+                TypeState::Known(ty) => Some(ty),
+                _ => None,
+            });
         }
         let TypeState::Known(ty) = self.type_state(iterable) else {
             return Ok(None);
@@ -306,27 +316,47 @@ impl<'a> Body<'a, '_> {
             || self.is_tuple(ty)
     }
 
-    /// The integer and step rules apply to both loops and slices.
-    fn check_range_inputs(&mut self, range: Node<'a>) -> bool {
+    pub(super) fn finish_range(&mut self, range: Node<'a>, iterated: bool) -> TypeState {
+        let check = move |body: &mut Self| -> CheckResult {
+            body.check_range_inputs(range)?;
+            let counter = body.range_counter(range)?;
+            if iterated {
+                Ok(counter)
+            } else {
+                Err(Stop::Later("M11"))
+            }
+        };
+        let inputs = self.open_inputs(range_values(range));
+        if inputs.is_empty() {
+            TypeState::checked(check(self))
+        } else {
+            for value in range_values(range) {
+                self.literals.hold(value);
+            }
+            TypeState::Open(self.defer_check(inputs, check))
+        }
+    }
+
+    /// The integer and step rules apply to values, loops and slices alike.
+    fn check_range_inputs(&mut self, range: Node<'a>) -> Result<(), Stop> {
         if has_syntax_error(range, self.syntax_errors)
             || range_values(range).any(|part| self.has_failure(part))
         {
-            self.mark_failed(range);
-            return false;
+            return Err(Stop::Failed);
+        }
+        if range_values(range).any(|part| self.never(part)) {
+            return Err(Stop::Never);
         }
         if let TypeState::Later(module) = self.first_later(range_values(range)) {
-            self.leave_to(range, module);
-            return false;
+            return Err(Stop::Later(module));
         }
         for part in nodes(range) {
             let step = part.kind() == NodeKind::Step;
             let Some(value) = (if step { nodes(part).next() } else { Some(part) }) else {
-                self.mark_failed(range);
-                return false;
+                return Err(Stop::Failed);
             };
             if !self.range_integer(value, step) {
-                self.mark_failed(range);
-                return false;
+                return Err(Stop::Failed);
             }
             if step
                 && matches!(self.known_value(value), Some(Known::Integer(n)) if n.magnitude == 0)
@@ -335,20 +365,19 @@ impl<'a> Body<'a, '_> {
                     value.range(),
                     "The step of a range must not be 0".to_owned(),
                 );
-                self.mark_failed(range);
-                return false;
+                return Err(Stop::Failed);
             }
         }
-        true
+        Ok(())
     }
 
-    fn range_counter(&mut self, range: Node<'a>) -> Option<ValueType> {
+    fn range_counter(&mut self, range: Node<'a>) -> CheckResult {
         let mut bounds = nodes(range).filter(|part| part.kind() != NodeKind::Step);
-        let (lower, upper) = (bounds.next()?, bounds.next()?);
+        let (lower, upper) = bounds.next().zip(bounds.next()).ok_or(Stop::Failed)?;
         let (TypeState::Known(a), TypeState::Known(b)) =
             (self.type_state(lower), self.type_state(upper))
         else {
-            return None;
+            return Err(Stop::Failed);
         };
         let counter = match (
             self.literals.untyped(lower).is_some(),
@@ -365,10 +394,7 @@ impl<'a> Body<'a, '_> {
                 None
             }),
         };
-        if counter.is_none() {
-            self.mark_failed(range);
-        }
-        counter
+        counter.ok_or(Stop::Failed)
     }
 
     fn range_integer(&mut self, value: Node<'a>, step: bool) -> bool {
@@ -429,7 +455,7 @@ pub(super) fn index_context(
         return None;
     }
     if let Some((_, item)) = dictionary(types, receiver) {
-        return (index.kind() != NodeKind::Range).then_some(item);
+        return as_range(index).is_none().then_some(item);
     }
     Some(sequence_index_type(
         types,
@@ -443,7 +469,7 @@ fn indexed_sequence_element(types: &TypeNames<'_>, ty: &ValueType) -> Option<Val
 }
 
 fn sequence_index_type(types: &TypeNames<'_>, element: ValueType, index: Node<'_>) -> ValueType {
-    if index.kind() == NodeKind::Range {
+    if as_range(index).is_some() {
         types.apply("slice", [element])
     } else {
         element

@@ -97,7 +97,8 @@ fn what_is_made_of_a_range_is_left_to_its_module_too() {
     cases.finish();
 }
 
-/// The type at the last `i` of a program without a message, and what it leaves open.
+/// The type at the use of `i` in a program without a message, and what it leaves open.
+/// The use stands in front of `for` in a comprehension and last in a loop.
 fn counter(source: &str) -> (Option<String>, usize) {
     let found = answer(source);
     assert!(
@@ -107,7 +108,9 @@ fn counter(source: &str) -> (Option<String>, usize) {
     );
     let parsed = Source::new(FILE, source);
     let checked = check::check(&parsed, &syntax::parse(&parsed));
-    let at = source.rfind('i').unwrap();
+    let at = source
+        .find("i for")
+        .unwrap_or_else(|| source.rfind('i').unwrap());
     (
         checked.type_at(at as u32).map(str::to_owned),
         found.undecided.len(),
