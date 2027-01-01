@@ -14,6 +14,8 @@ const POWER: u8 = 14;
 enum Mode {
     Value,
     Index,
+    IndexItem,
+    PlaceIndex,
     WriteArgument,
     Shape,
     Type,
@@ -65,14 +67,16 @@ impl Parser<'_> {
     }
 
     fn form_with_closure(&mut self, minimum: u8, mode: Mode, closure: bool) {
-        if !self.enter() {
+        if !self.enter_form() {
             return;
         }
         let mark = self.mark();
+        let direct_index_item = mode == Mode::IndexItem;
+        let mode = if direct_index_item { Mode::Index } else { mode };
         if minimum == 0 && !mode.is_type() && closure && self.starts_closure() {
             self.closure(mark);
         } else {
-            self.operand(mark, minimum, mode);
+            self.operand(mark, minimum, mode, direct_index_item);
             self.infix(mark, minimum, mode);
             if minimum == 0 && !mode.is_type() && !self.failed && self.eat("if") {
                 self.expression(FALLBACK);
@@ -85,18 +89,27 @@ impl Parser<'_> {
         self.depth -= 1;
     }
 
-    fn operand(&mut self, mark: Mark, minimum: u8, mode: Mode) {
-        let shared_type =
-            mode.type_items() && matches!(self.text(), "shared" | "weak") && self.peek(1) == "[";
+    fn operand(&mut self, mark: Mark, minimum: u8, mode: Mode, direct_index_item: bool) {
+        let shared_type = matches!(self.text(), "shared" | "weak")
+            && (mode.is_type()
+                || (mode.type_items() && self.peek(1) == "[")
+                || (mode == Mode::Index
+                    && matches!(self.peek(1), "]" | "," | "|" | "?" | "??" | ".")));
         match self.text() {
             "to" | "to+" if mode == Mode::Index && minimum <= RANGE => self.range(mark, mode),
             "not" if minimum <= COMPARE && !mode.is_type() => {
+                if !self.can_nest_form() {
+                    return;
+                }
                 self.bump();
                 self.form(COMPARE, mode);
                 self.finish(mark, NodeKind::Prefix);
             }
             word if !mode.is_type() && prefix(word) && !shared_type => {
                 let borrow = word == "borrow";
+                if !self.can_nest_form() {
+                    return;
+                }
                 self.bump();
                 if borrow && matches!(self.text(), "read" | "write") {
                     self.bump();
@@ -105,7 +118,7 @@ impl Parser<'_> {
                 self.finish(mark, NodeKind::Prefix);
             }
             _ => {
-                let write_in_index = mode == Mode::Index && self.text() == "write";
+                let write_in_index = direct_index_item && self.text() == "write";
                 let type_name = mode.is_type()
                     && self.kind() == Some(TokenKind::Word)
                     && (!reserved(self.text()) || matches!(self.text(), "shared" | "weak"))
@@ -115,6 +128,7 @@ impl Parser<'_> {
                             .token(1)
                             .is_some_and(|token| token.kind == TokenKind::String));
                 self.atom(mode);
+                self.reject_shared_path(shared_type);
                 self.postfix(mark, mode, write_in_index, type_name, true);
             }
         }
@@ -168,8 +182,10 @@ impl Parser<'_> {
                     self.expected("a type name");
                 } else {
                     let name = self.mark();
+                    let shared_type = matches!(self.text(), "shared" | "weak");
                     self.bump();
                     self.finish(name, Name);
+                    self.reject_shared_path(shared_type);
                     self.postfix(name, Mode::Type, false, true, true);
                 }
                 self.finish(mark, DynType);
@@ -188,6 +204,12 @@ impl Parser<'_> {
         };
         self.bump();
         self.finish(mark, kind);
+    }
+
+    fn reject_shared_path(&mut self, shared_type: bool) {
+        if shared_type && self.text() == "." {
+            self.expected("the end of the type name");
+        }
     }
 
     fn type_parens(&mut self) {
@@ -220,11 +242,12 @@ impl Parser<'_> {
                 }
                 "(" if !mode.is_type() => {
                     // The first call on bare `write` can also carry a parenthesized type.
-                    let arguments = if write_in_index && self.cursor == first {
-                        Mode::WriteArgument
-                    } else {
-                        Mode::Value
-                    };
+                    let arguments =
+                        if write_in_index && self.cursor == first && self.one_unnamed_argument() {
+                            Mode::WriteArgument
+                        } else {
+                            Mode::Value
+                        };
                     self.group("(", ")", NodeKind::Arguments, arguments);
                 }
                 "[" if !mode.is_type() || arguments => {
@@ -252,6 +275,35 @@ impl Parser<'_> {
         if self.cursor != first {
             self.finish(base, NodeKind::Chain);
         }
+    }
+
+    fn one_unnamed_argument(&self) -> bool {
+        let close = self.closes[self.cursor];
+        let mut at = self.after(self.cursor);
+        if at >= close {
+            return false;
+        }
+        let text = self.source.text();
+        if self
+            .token_at(at)
+            .is_some_and(|token| token.kind == TokenKind::Word)
+            && self
+                .token_at(self.after(at))
+                .is_some_and(|token| token.text(text) == "=")
+        {
+            return false;
+        }
+        // Delimiter pairs let us skip nested groups without scanning their contents twice.
+        while at < close {
+            if self
+                .token_at(at)
+                .is_some_and(|token| matches!(token.text(text), "," | "for"))
+            {
+                return false;
+            }
+            at = self.after(at.max(self.closes[at]));
+        }
+        true
     }
 
     fn infix(&mut self, mark: Mark, minimum: u8, mode: Mode) {
@@ -321,6 +373,10 @@ impl Parser<'_> {
         self.postfix(mark, Mode::Type, false, true, false);
     }
 
+    pub(super) fn expression_operator_follows(&self) -> bool {
+        self.peek(1) == "if" || self.operator(Mode::Value, 1).is_some()
+    }
+
     fn operator(&self, mode: Mode, offset: usize) -> Option<(u8, NodeKind)> {
         let word = self.peek(offset);
         if mode.is_type() && !matches!(word, "+" | "|") {
@@ -381,6 +437,9 @@ impl Parser<'_> {
             self.expected(&format!("{open:?}"));
             return None;
         }
+        if !self.can_nest_form() {
+            return None;
+        }
         let outer = self.join_until;
         let pair = self.closes[self.cursor];
         self.join_until = outer.max(pair);
@@ -428,6 +487,12 @@ impl Parser<'_> {
         let Some((outer, pair)) = self.open_group(open) else {
             return;
         };
+        let allows_generator = kind != Parameters && mode != Mode::Index;
+        let mode = if mode == Mode::PlaceIndex {
+            Mode::Index
+        } else {
+            mode
+        };
         let mut comma = false;
         let empty = self.text() == close;
         if empty && require_item {
@@ -437,7 +502,7 @@ impl Parser<'_> {
             let before = self.cursor;
             let item = self.mark();
             self.item(kind, mode);
-            let generated = if !comma && kind != Parameters {
+            let generated = if !comma && allows_generator {
                 self.generator(item)
             } else {
                 false
@@ -514,7 +579,14 @@ impl Parser<'_> {
             self.type_expr();
             self.finish(mark, Parameter);
         } else {
-            self.form(0, mode);
+            self.form(
+                0,
+                if kind == Brackets && mode == Mode::Index {
+                    Mode::IndexItem
+                } else {
+                    mode
+                },
+            );
         }
     }
 
@@ -635,7 +707,7 @@ impl Parser<'_> {
         let mark = self.mark();
         self.path();
         if !self.failed && self.text() == "[" {
-            self.group("[", "]", NodeKind::Brackets, Mode::Index);
+            self.group("[", "]", NodeKind::Brackets, Mode::PlaceIndex);
             self.finish(mark, NodeKind::Chain);
         }
     }

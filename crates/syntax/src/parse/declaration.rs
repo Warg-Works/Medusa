@@ -9,12 +9,17 @@ impl Parser<'_> {
         let member = context == Lines::Members;
         while self.text() == "@" && !self.failed {
             self.attribute();
+            let end = self.raw[self.consumed - 1].end;
             if !self.eol() {
                 self.end_line();
             }
             self.skip_lines();
             if self.kind().is_none() || self.indent(indent) != indent {
-                self.expected("a declaration after the attribute");
+                self.error_at(
+                    "M1012",
+                    "Expected a declaration after the attribute, found end of the line".into(),
+                    end..end,
+                );
                 return Error;
             }
         }

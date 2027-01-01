@@ -5,7 +5,7 @@ use crate::tree::{NodeKind, TokenKind};
 
 impl Parser<'_> {
     pub(super) fn pattern(&mut self) {
-        if !self.enter() {
+        if !self.enter_form() {
             return;
         }
         let mark = self.mark();

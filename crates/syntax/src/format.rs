@@ -10,7 +10,7 @@ pub fn format(parsed: &Parsed) -> Option<String> {
         return None;
     }
     let mut pieces = Vec::new();
-    collect(parsed.tree.root(), 0, &mut pieces);
+    collect(parsed.tree.root(), 0, false, &mut pieces);
     Some(Rows::from_pieces(&wrap::lines(&pieces)).print())
 }
 
@@ -39,7 +39,9 @@ struct Piece<'a> {
     rank: Option<u8>,
     signature_parameters: bool,
     allow_trailing: bool,
+    write_arguments: bool,
     own_line: bool,
+    comment_only: bool,
     boundary: Boundary,
 }
 
@@ -55,14 +57,21 @@ impl<'a> Piece<'a> {
             rank: None,
             signature_parameters: false,
             allow_trailing: true,
+            write_arguments: false,
             own_line: false,
+            comment_only: false,
             boundary: Boundary::Source,
         }
     }
 
     fn token(token: Token<'a>, owner: NodeKind, depth: usize) -> Self {
         use NodeKind::*;
-        let mut piece = Self::new(token.text(), token.kind(), depth);
+        let text = if token.kind() == TokenKind::Comment {
+            token.text().trim_end_matches([' ', '\t'])
+        } else {
+            token.text()
+        };
+        let mut piece = Self::new(text, token.kind(), depth);
         piece.owner = owner;
         piece.rank = rank(owner, piece.text);
         piece.allow_trailing = !matches!(owner, Paren | Reduction);
@@ -77,6 +86,7 @@ impl<'a> Piece<'a> {
             }
             "-" | "+" | "~" if owner == Prefix => piece.tight_after = true,
             "*" if matches!(owner, Pack | Parameter | Generic) => piece.tight_after = true,
+            "@" if owner == Attribute => piece.tight_after = true,
             _ => {}
         }
         piece
@@ -106,7 +116,7 @@ impl<'a> Piece<'a> {
         }
         if left.tight_after
             || self.tight_before
-            || matches!(left.text, "." | "?." | "@")
+            || matches!(left.text, "." | "?.")
             || matches!(self.text, "," | ":" | "." | "?.")
         {
             return 0;
@@ -136,7 +146,7 @@ fn rank(owner: NodeKind, text: &str) -> Option<u8> {
     })
 }
 
-fn collect<'a>(node: Node<'a>, depth: usize, out: &mut Vec<Piece<'a>>) {
+fn collect<'a>(node: Node<'a>, depth: usize, index_start: bool, out: &mut Vec<Piece<'a>>) {
     use NodeKind::*;
     let kind = node.kind();
     if kind == Interpolated {
@@ -147,6 +157,21 @@ fn collect<'a>(node: Node<'a>, depth: usize, out: &mut Vec<Piece<'a>>) {
     // A place after `on` starts with a Path; an ordinary postfix chain does not.
     let place = kind == Chain
         && matches!(node.children().next(), Some(Element::Node(base)) if base.kind() == Path);
+    let write_arguments = if kind == Chain && index_start {
+        let mut children = node.children();
+        match (children.next(), children.next()) {
+            (Some(Element::Node(name)), Some(Element::Node(arguments)))
+                if name.kind() == Name
+                    && name.text() == "write"
+                    && arguments.kind() == Arguments =>
+            {
+                Some(arguments.id())
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     let mut nested = depth;
     let mut first_suite_child = kind == Suite;
     let mut after_file_block = false;
@@ -154,7 +179,15 @@ fn collect<'a>(node: Node<'a>, depth: usize, out: &mut Vec<Piece<'a>>) {
         match part {
             Element::Node(child) => {
                 let from = out.len();
-                collect(child, nested, out);
+                collect(
+                    child,
+                    nested,
+                    kind == Brackets || (index_start && from == start),
+                    out,
+                );
+                if write_arguments == Some(child.id()) {
+                    out[from].write_arguments = true;
+                }
                 if kind == Closure && child.kind() == Parameters {
                     out[from].tight_before = false;
                 }
@@ -189,6 +222,9 @@ fn collect<'a>(node: Node<'a>, depth: usize, out: &mut Vec<Piece<'a>>) {
                     // A detached document starts the block even without a declaration node.
                     piece.boundary = Boundary::BlockStart;
                     first_suite_child = false;
+                } else if kind == File && after_file_block && token.kind() == TokenKind::Doc {
+                    piece.boundary = Boundary::AfterTopBlock;
+                    after_file_block = false;
                 } else if kind == Suite && token.text() == ":" {
                     nested = depth + 1;
                 } else if kind == Parameters && token.text() == "=" {
@@ -280,7 +316,16 @@ impl Rows {
             }
             let trivia = matches!(piece.kind, Comment | BlockComment);
             if let Some(left) = previous {
-                writer.row.body.push_str(&"  "[..piece.spaces_after(left)]);
+                if writer.row.comment_only && !trivia {
+                    writer.row.depth = piece.depth + brackets;
+                    writer.row.boundary = piece.boundary;
+                }
+                let gap = if writer.row.comment_only && piece.kind == Comment {
+                    1
+                } else {
+                    piece.spaces_after(left)
+                };
+                writer.row.body.push_str(&"  "[..gap]);
                 writer.row.comment_only &= trivia;
             } else {
                 writer.row.depth = piece.depth + brackets;
@@ -363,6 +408,13 @@ impl Rows {
                 _ => {}
             }
             first_comment = index + 1;
+        }
+        if previous_depth > 0
+            && let Some(comment) = self.rows[first_comment..]
+                .iter_mut()
+                .find(|row| row.depth == 0)
+        {
+            comment.blank_before = true;
         }
         let mut out = String::new();
         for row in self.rows {

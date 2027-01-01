@@ -273,11 +273,7 @@ impl Lexer<'_> {
                     }
                 }
                 b'\r' if !rest.starts_with("\r\n") => {
-                    self.error(
-                        "M1003",
-                        self.offset..self.offset + 1,
-                        "Unexpected character U+000D",
-                    );
+                    self.bad_carriage_return();
                     self.offset += 1;
                 }
                 _ => self.offset += rest.chars().next().unwrap().len_utf8(),
@@ -293,6 +289,14 @@ impl Lexer<'_> {
         if start < self.offset {
             self.emit(TokenKind::StringText, start..self.offset);
         }
+    }
+
+    fn bad_carriage_return(&mut self) {
+        self.error(
+            "M1003",
+            self.offset..self.offset + 1,
+            "Unexpected character U+000D",
+        );
     }
 
     fn field(&mut self, delimiter: &str, limit: usize, depth: usize) -> Result<bool, BadString> {
@@ -364,6 +368,7 @@ impl Lexer<'_> {
                     braces += 1;
                 }
                 b'}' => braces -= 1,
+                b'\r' if !rest.starts_with("\r\n") => self.bad_carriage_return(),
                 _ => {}
             }
             self.offset += rest.chars().next().unwrap().len_utf8();

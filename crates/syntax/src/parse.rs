@@ -38,6 +38,7 @@ struct Parser<'a> {
     cursor: usize,
     consumed: usize,
     join_until: usize,
+    dedent_at: Option<usize>,
     depth: usize,
     failed: bool,
     diagnostics: Vec<Diagnostic>,
@@ -58,6 +59,7 @@ pub(crate) fn parse(
         cursor: 0,
         consumed: 0,
         join_until: 0,
+        dedent_at: None,
         depth: 0,
         failed: false,
         diagnostics: Vec::new(),
@@ -71,24 +73,32 @@ pub(crate) fn parse(
 }
 
 impl Parser<'_> {
-    fn lines(&mut self, context: Lines, indent: u32) {
+    fn lines(&mut self, context: Lines, indent: u32) -> bool {
         self.skip_lines();
         let mut unexpected = false;
+        let mut has_statement = false;
         while self.kind().is_some() {
             let actual = self.indent(indent);
             if actual < indent {
+                self.dedent_at = Some(self.cursor);
                 break;
             }
             if actual > indent && !unexpected {
-                self.indent_error("Unexpected indentation without a block header");
+                let message = if self.dedent_at == Some(self.cursor) {
+                    "No open block has this indentation"
+                } else {
+                    "Unexpected indentation without a block header"
+                };
+                self.indent_error(message);
             }
             unexpected = actual > indent;
-            self.line(context, indent);
+            has_statement |= self.line(context, indent);
             self.skip_lines();
         }
+        has_statement
     }
 
-    fn line(&mut self, context: Lines, indent: u32) {
+    fn line(&mut self, context: Lines, indent: u32) -> bool {
         self.failed = false;
         let mark = self.mark();
         let line_indent = self.indent(indent);
@@ -98,10 +108,10 @@ impl Parser<'_> {
                 self.bump();
                 self.end_line();
                 self.finish(mark, NodeKind::Error);
-                return;
+                return true;
             }
             if !self.document(indent) {
-                return;
+                return false;
             }
         }
         let kind = match context {
@@ -119,6 +129,7 @@ impl Parser<'_> {
             self.discard_block(line_indent);
         }
         self.finish(mark, kind);
+        true
     }
 
     fn document(&mut self, indent: u32) -> bool {
@@ -171,27 +182,33 @@ impl Parser<'_> {
         self.skip_lines();
         let expected = parent + 4;
         if self.kind().is_none() || self.indent(expected) <= parent {
-            if !self.failed
-                && let Some(colon) = colon
-            {
-                self.diagnostics.push(
-                    Diagnostic::error("M1006", "A block needs at least one statement")
-                        .at(Span::new(self.source, colon))
-                        .with_help("Write 'pass' for an empty operation."),
-                );
-            }
+            self.empty_block(colon);
             return false;
         }
-        if !self.enter() {
+        if !self.enter(MAX_NEST) {
             return self.discard_block(parent);
         }
         let indent = self.indent(expected);
         if indent != expected && !self.failed {
             self.indent_error("A block must be indented by 4 spaces");
         }
-        self.lines(context, indent);
+        if !self.lines(context, indent) {
+            self.empty_block(colon);
+        }
         self.depth -= 1;
         true
+    }
+
+    fn empty_block(&mut self, colon: Option<Range<u32>>) {
+        if !self.failed
+            && let Some(colon) = colon
+        {
+            self.diagnostics.push(
+                Diagnostic::error("M1006", "A block needs at least one statement")
+                    .at(Span::new(self.source, colon))
+                    .with_help("Write 'pass' for an empty operation."),
+            );
+        }
     }
 
     fn discard_block(&mut self, parent: u32) -> bool {
@@ -259,17 +276,30 @@ impl Parser<'_> {
         self.finish(mark, NodeKind::Placeholder);
     }
 
-    fn enter(&mut self) -> bool {
-        if self.depth == MAX_NEST {
-            self.error(
-                "M1013",
-                "Syntax nests more than 128 levels deep".to_string(),
-            );
-            false
+    fn enter_form(&mut self) -> bool {
+        // The outer call reads a form but does not itself nest it.
+        self.enter(MAX_NEST + 1)
+    }
+
+    fn enter(&mut self, limit: usize) -> bool {
+        if self.depth >= limit {
+            self.too_deep()
         } else {
             self.depth += 1;
             true
         }
+    }
+
+    fn can_nest_form(&mut self) -> bool {
+        self.depth <= MAX_NEST || self.too_deep()
+    }
+
+    fn too_deep(&mut self) -> bool {
+        self.error(
+            "M1013",
+            "Syntax nests more than 128 levels deep".to_string(),
+        );
+        false
     }
 
     fn mark(&self) -> Mark {

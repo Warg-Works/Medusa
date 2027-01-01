@@ -20,6 +20,8 @@ impl Drop for Staged {
 }
 
 pub(super) fn write(path: &Path, original: &Metadata, output: &[u8]) -> io::Result<()> {
+    // Renaming a file only checks the directory; ask for write access to the file itself.
+    OpenOptions::new().write(true).open(path)?;
     let (mut staged, mut file) = stage(path)?;
     file.write_all(output)?;
     file.set_permissions(original.permissions())?;
