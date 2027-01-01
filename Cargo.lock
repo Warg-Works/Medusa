@@ -13,10 +13,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "check"
+version = "0.0.0"
+dependencies = [
+ "report",
+ "syntax",
+]
+
+[[package]]
 name = "cli"
 version = "0.0.0"
 dependencies = [
  "backend",
+ "check",
  "plan",
  "report",
  "serde_json",
