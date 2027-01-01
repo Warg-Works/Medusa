@@ -45,6 +45,7 @@ struct Header<'a> {
     constant: bool,
     constant_type: Option<ValueType>,
     failed_constant_type: bool,
+    failed_signature: bool,
     later: Option<&'static str>,
     imported_module: bool,
     known: Option<Known>,
@@ -91,15 +92,11 @@ pub(super) fn check(
         };
         for name in names {
             let signature = if declaration.kind() == NodeKind::Function {
-                let Some(parameters) = child(declaration, NodeKind::Parameters) else {
-                    continue;
-                };
-                let Some(contract) = Signature::read(declaration, &types, syntax_errors, |_| false)
-                else {
-                    continue;
-                };
-                signatures.insert(declaration.id(), contract);
-                Some((signature(declaration, parameters, &types), declaration.id()))
+                child(declaration, NodeKind::Parameters).and_then(|parameters| {
+                    let contract = Signature::read(declaration, &types, syntax_errors, |_| false)?;
+                    signatures.insert(declaration.id(), contract);
+                    Some((signature(declaration, parameters, &types), declaration.id()))
+                })
             } else {
                 None
             };
@@ -115,19 +112,22 @@ pub(super) fn check(
                 && constant_type.is_none()
                 && (constant_annotation.is_some()
                     || damaged_initializer(declaration, syntax_errors).is_some());
-            if let Some(earlier) = register(
-                &mut headers,
-                name,
-                signature,
+            let failed_signature = declaration.kind() == NodeKind::Function && signature.is_none();
+            let header = Header {
+                first: name,
+                overloads: None,
                 constant,
                 constant_type,
                 failed_constant_type,
-                (declaration.kind() == NodeKind::Import).then_some("M9"),
-                declaration.kind() == NodeKind::Import
+                failed_signature,
+                later: (declaration.kind() == NodeKind::Import).then_some("M9"),
+                imported_module: declaration.kind() == NodeKind::Import
                     && words(declaration)
                         .next()
                         .is_some_and(|word| word.text() == "import"),
-            ) {
+                known: None,
+            };
+            if let Some(earlier) = register(&mut headers, header, signature) {
                 checked.diagnostics.push(
                     Diagnostic::error("M2003", format!("Duplicate declaration of {}", name.text()))
                         .at(Span::new(source, name.range()))
@@ -143,7 +143,7 @@ pub(super) fn check(
         &mut checked.diagnostics,
         syntax_errors,
     );
-    let records = members::Records::collect(&declarations, &headers, &types);
+    let records = members::Records::collect(&declarations, &headers, &types, syntax_errors);
     let operators = rules::Operators::collect(&declarations, &signatures, &types);
     let ordered_ids: HashSet<_> = constant_order.iter().map(|node| node.id()).collect();
     let ordered = constant_order.into_iter().chain(
@@ -252,35 +252,30 @@ pub(super) fn check(
 
 fn register<'a>(
     headers: &mut Headers<'a>,
-    name: Token<'a>,
+    mut new: Header<'a>,
     signature: Option<(Vec<ValueType>, usize)>,
-    constant: bool,
-    constant_type: Option<ValueType>,
-    failed_constant_type: bool,
-    later: Option<&'static str>,
-    imported_module: bool,
 ) -> Option<Token<'a>> {
-    match headers.entry(name.text()) {
+    match headers.entry(new.first.text()) {
         Entry::Vacant(slot) => {
-            slot.insert(Header {
-                first: name,
-                overloads: signature.map(|(key, id)| HashMap::from([(key, (name, id))])),
-                constant,
-                constant_type,
-                failed_constant_type,
-                later,
-                imported_module,
-                known: None,
-            });
+            new.overloads = signature.map(|(key, id)| HashMap::from([(key, (new.first, id))]));
+            slot.insert(new);
             None
         }
         Entry::Occupied(mut slot) => {
             let header = slot.get_mut();
+            if new.failed_signature {
+                return None;
+            }
+            if header.failed_signature {
+                new.overloads = signature.map(|(key, id)| HashMap::from([(key, (new.first, id))]));
+                *header = new;
+                return None;
+            }
             match (&mut header.overloads, signature) {
                 (Some(overloads), Some((key, id))) => match overloads.entry(key) {
                     Entry::Occupied(existing) => Some(existing.get().0),
                     Entry::Vacant(empty) => {
-                        empty.insert((name, id));
+                        empty.insert((new.first, id));
                         None
                     }
                 },
@@ -293,7 +288,7 @@ fn register<'a>(
 fn file_function(headers: &Headers<'_>, name: &str) -> bool {
     headers
         .get(name)
-        .is_some_and(|header| header.overloads.is_some())
+        .is_some_and(|header| header.overloads.is_some() || header.failed_signature)
 }
 
 pub(super) fn declaration_name(node: Node<'_>) -> Option<Token<'_>> {
@@ -545,6 +540,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                 .last()
                                 .is_some_and(|frame| call_base(frame.node, node));
                             if header.failed_constant_type
+                                || header.failed_signature
                                 || self.types.failed_type_name(name)
                                 || signature.is_some_and(|signature| signature.failed_type)
                             {
@@ -738,12 +734,17 @@ impl<'a, 'b> Body<'a, 'b> {
                                         TypeState::Later("M6")
                                     };
                                     self.bind_pattern(target, state);
-                                } else if let Some(iterable) = parts.next() {
+                                } else if let Some(iterable) = parts.next().filter(|iterable| {
+                                    !matches!(iterable.kind(), Suite | Error)
+                                        && !has_syntax_error(*iterable, self.syntax_errors)
+                                }) {
                                     pattern = Some(PendingPattern {
                                         target,
                                         iterable,
                                         ready: false,
                                     });
+                                } else {
+                                    self.bind_pattern(target, TypeState::Failed);
                                 }
                             }
                         }
@@ -1854,6 +1855,15 @@ impl<'a, 'b> Body<'a, 'b> {
                     Diagnostic::error("M2005", format!("Invalid binding name {}", name.text()))
                         .at(Span::new(self.source, name.range())),
                 );
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.entry(name.text()).or_insert(Binding {
+                        origin: Some(name),
+                        type_origin: None,
+                        kind: BindingKind::Fixed,
+                        state: TypeState::Failed,
+                        known: None,
+                    });
+                }
                 None
             }
         }

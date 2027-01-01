@@ -128,6 +128,12 @@ impl Parser<'_> {
         if self.failed && self.eol() {
             self.discard_block(line_indent);
         }
+        // A line with no matching indentation is not a module declaration.
+        let kind = if matches!(context, Lines::File) && line_indent > indent {
+            NodeKind::Error
+        } else {
+            kind
+        };
         self.finish(mark, kind);
         true
     }

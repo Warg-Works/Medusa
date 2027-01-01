@@ -43,6 +43,7 @@ impl<'a> Records<'a> {
         declarations: &[Node<'a>],
         headers: &Headers<'a>,
         types: &TypeNames<'a>,
+        syntax_errors: &[u32],
     ) -> Self {
         let mut records = HashMap::new();
         for &record in declarations {
@@ -72,6 +73,16 @@ impl<'a> Records<'a> {
                 match children.next() {
                     Some(member) if member.kind() == NodeKind::Group => {
                         if let Some(suite) = child(member, NodeKind::Suite) {
+                            if nodes(suite).next().is_none()
+                                && crate::has_syntax_error(member, syntax_errors)
+                                && let Some(name) = words(member).next()
+                            {
+                                fields.entry(name.text()).or_insert(Member {
+                                    ty: None,
+                                    name,
+                                    method: false,
+                                });
+                            }
                             levels.push(nodes(suite));
                         }
                     }
