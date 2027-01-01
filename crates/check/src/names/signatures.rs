@@ -331,6 +331,10 @@ impl<'a> Body<'a, '_> {
             if !seen.insert((input, self.types.canonical(ty))) {
                 continue;
             }
+            if let Some(owner) = self.inference.contextual_element_owner(input) {
+                self.inference.give_element(owner, ty, place.clone());
+                continue;
+            }
             let wrapped = self.wrapped_list_contract(input, &ty);
             if let Some(element) = self.types.list_element(wrapped.as_ref().unwrap_or(&ty)) {
                 if let Some(item) = self.inference.stored_element(input) {
@@ -355,6 +359,14 @@ impl<'a> Body<'a, '_> {
                     Shape::Dict(_, TypeState::Open(value), true) => {
                         if let Some((_, ty)) = super::indexing::dictionary(self.types, &ty) {
                             work.push((*value, ty));
+                        }
+                    }
+                    Shape::Items(head, items, true) => {
+                        if let Some(ty) = self.types.applied_part(&ty, head, 0) {
+                            work.extend(items.iter().filter_map(|item| match item {
+                                TypeState::Open(item) => Some((*item, ty)),
+                                _ => None,
+                            }));
                         }
                     }
                     Shape::Value(TypeState::Open(value)) => work.push((*value, ty)),

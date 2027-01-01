@@ -138,7 +138,11 @@ impl<'a> Body<'a, '_> {
         {
             return Some((TypeState::Open(item), true));
         }
+        let integer =
+            matches!(self.type_state(index), TypeState::Known(ty) if integer_type(&ty).is_some());
         match self.inference.shape(receiver)? {
+            Shape::Slice(item) if integer => Some((item.clone(), true)),
+            Shape::Items("list", parts, true) if integer => Some((parts.first()?.clone(), true)),
             Shape::Tuple(parts) => {
                 let TypeState::Known(ty) = self.type_state(index) else {
                     return None;
@@ -160,6 +164,27 @@ impl<'a> Body<'a, '_> {
             }
             _ => None,
         }
+    }
+
+    /// Preserve the item link after the slice bounds have been checked.
+    pub(super) fn open_slice(
+        &mut self,
+        input: Pending,
+        brackets: Node<'a>,
+        reachable: bool,
+    ) -> Option<Pending> {
+        let item = self.inference.read_element(input)?;
+        let result = self.defer([item], move |body| {
+            let ty = body.inference.known(item).ok_or(Stop::Missing)?;
+            let slice = body.types.apply("slice", [ty]);
+            if reachable {
+                body.guard_operation(brackets.range(), slice);
+            }
+            Ok(slice)
+        });
+        self.inference
+            .remember_shape(result, Shape::Slice(TypeState::Open(item)));
+        Some(result)
     }
 
     pub(super) fn check_index(

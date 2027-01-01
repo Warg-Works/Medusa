@@ -949,7 +949,17 @@ impl<'a, 'b> Body<'a, 'b> {
                     self.block = block;
                 }
                 let inputs = self.open_inputs([iterable]);
-                let state = if !inputs.is_empty()
+                let item = match (frame.node.kind(), self.states.at(iterable)) {
+                    (NodeKind::For, TypeState::Open(input))
+                        if self.inference.partial_type(input).is_some() =>
+                    {
+                        self.inference.read_element(input)
+                    }
+                    _ => None,
+                };
+                let state = if let Some(item) = item {
+                    TypeState::Open(item)
+                } else if !inputs.is_empty()
                     && indexing::as_range(iterable).is_none()
                     && !self.open_iterable_refused(iterable)
                 {
@@ -2047,6 +2057,17 @@ impl<'a, 'b> Body<'a, 'b> {
         };
         if let Some(list) = self.join_open_lists(&peers) {
             self.remember_pending(node, list);
+            return None;
+        }
+        if node.kind() == NodeKind::List
+            && let [generator] = &*values
+            && generator.kind() == NodeKind::Generator
+            && matches!(self.type_state(*generator), TypeState::Open(_))
+            && let Some(source) = collections::passthrough_source(*generator)
+            && let TypeState::Open(input) = self.type_state(source)
+            && let Some(reader) = self.inference.list_reader(input)
+        {
+            self.remember_pending(node, reader);
             return None;
         }
         if self.open_list_literal(node, expected, &values) {

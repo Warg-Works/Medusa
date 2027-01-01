@@ -19,6 +19,8 @@ use syntax::{Node, Token};
 pub(super) struct Pending {
     index: usize,
     element: bool,
+    // This view can take type evidence without making every index of the source do so.
+    reads_items: bool,
 }
 
 /// One body-local type variable, the work it unblocks and its source occurrences.
@@ -42,15 +44,17 @@ pub(super) enum Shape {
     Items(&'static str, Vec<TypeState>, bool),
     Dict(ValueType, TypeState, bool),
     Generator(TypeState),
+    Slice(TypeState),
 }
 
 impl Shape {
     fn parts(&self) -> &[TypeState] {
         match self {
             Self::Tuple(parts) | Self::Items(_, parts, _) => parts,
-            Self::Value(value) | Self::Dict(_, value, _) | Self::Generator(value) => {
-                std::slice::from_ref(value)
-            }
+            Self::Value(value)
+            | Self::Dict(_, value, _)
+            | Self::Generator(value)
+            | Self::Slice(value) => std::slice::from_ref(value),
         }
     }
 }
@@ -119,6 +123,16 @@ impl<'a, 'b> Inference<'a, 'b> {
         self.list_variable(Some(node.range()))
     }
 
+    /// The result is a separate value, but there is only one element type to solve.
+    pub(super) fn list_reader(&mut self, source: Pending) -> Option<Pending> {
+        let list = self.list(source).filter(|&list| self.is_open_list(list))?;
+        let reader = self.list_variable(None);
+        self.unify_lists(list, reader).then_some(Pending {
+            reads_items: true,
+            ..reader
+        })
+    }
+
     fn list_variable(&mut self, origin: Option<Range<u32>>) -> Pending {
         self.variable(VariableKind::List {
             name: None,
@@ -166,6 +180,7 @@ impl<'a, 'b> Inference<'a, 'b> {
         Pending {
             index,
             element: false,
+            reads_items: false,
         }
     }
 
@@ -225,8 +240,27 @@ impl<'a, 'b> Inference<'a, 'b> {
         let list = self.list(pending)?;
         Some(self.nested(list).unwrap_or(Pending {
             element: true,
+            reads_items: pending.reads_items,
             ..list
         }))
+    }
+
+    /// For a reader that passes through the type, unlike a plain index of `[]`.
+    pub(super) fn read_element(&self, pending: Pending) -> Option<Pending> {
+        self.stored_element(pending).or_else(|| {
+            self.element(Pending {
+                reads_items: true,
+                ..pending
+            })
+        })
+    }
+
+    pub(super) fn contextual_element_owner(&self, pending: Pending) -> Option<Pending> {
+        if pending.reads_items {
+            self.element_owner(pending)
+        } else {
+            None
+        }
     }
 
     pub(super) fn element_owner(&self, pending: Pending) -> Option<Pending> {
@@ -250,6 +284,7 @@ impl<'a, 'b> Inference<'a, 'b> {
         while self.variables[pending.index].parent != pending.index {
             pending.index = self.variables[pending.index].parent;
         }
+        pending.reads_items = false;
         pending
     }
 
@@ -468,6 +503,7 @@ impl<'a, 'b> Inference<'a, 'b> {
                                     return None;
                                 }
                                 Shape::Generator(_) => Part::Build(input, "generator", 1),
+                                Shape::Slice(_) => Part::Build(input, "slice", 1),
                                 Shape::Value(_) => Part::Build(input, "", 1),
                             };
                             let parts = match shape {
@@ -731,6 +767,7 @@ impl<'a, 'b> Inference<'a, 'b> {
             let list = Pending {
                 index,
                 element: false,
+                reads_items: false,
             };
             if let Some(child) = self.nested(list) {
                 parents[child.index].push(index);
@@ -747,6 +784,7 @@ impl<'a, 'b> Inference<'a, 'b> {
                 let pending = Pending {
                     index: next,
                     element: false,
+                    reads_items: false,
                 };
                 if later[next].is_none() && !self.failed(pending) && self.known(pending).is_none() {
                     later[next] = later[index];
@@ -764,6 +802,7 @@ impl<'a, 'b> Inference<'a, 'b> {
                 let list = self.root(Pending {
                     index,
                     element: false,
+                    reads_items: false,
                 });
                 if self.is_open_list(list) {
                     origins[list.index].push(place.clone());

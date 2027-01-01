@@ -75,6 +75,24 @@ pub(super) fn dictionary_generator(pair: Node<'_>) -> Option<Node<'_>> {
         .filter(|value| value.kind() == NodeKind::Generator)
 }
 
+/// A single unfiltered clause whose binding is also the whole item.
+pub(super) fn passthrough_source(generator: Node<'_>) -> Option<Node<'_>> {
+    let mut parts = nodes(generator);
+    let item = parts.next()?;
+    let clause = parts
+        .next()
+        .filter(|node| node.kind() == NodeKind::Clause)?;
+    let mut inputs = nodes(clause);
+    let binder = inputs.next()?;
+    let source = inputs.next()?;
+    (parts.next().is_none()
+        && inputs.next().is_none()
+        && item.kind() == NodeKind::Name
+        && binder.kind() == NodeKind::Name
+        && item.text() == binder.text())
+    .then_some(source)
+}
+
 pub(super) fn dictionary_operands(literal: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     nodes(literal).flat_map(|pair| {
         let mut items = nodes(pair);
@@ -177,8 +195,8 @@ impl<'a> Body<'a, '_> {
                     }
                     if self.inference.is_open_list(a) && self.inference.is_open_list(b) {
                         if let (Some(a), Some(b)) = (
-                            self.inference.element_shape(a),
-                            self.inference.element_shape(b),
+                            self.inference.stored_element(a),
+                            self.inference.stored_element(b),
                         ) {
                             work.push((TypeState::Open(a), TypeState::Open(b)));
                         }
@@ -193,6 +211,11 @@ impl<'a> Body<'a, '_> {
                             if self.types.same(*ka, *kb) =>
                         {
                             work.push((a.clone(), b.clone()));
+                        }
+                        (Some(Shape::Items(ha, a, true)), Some(Shape::Items(hb, b, true)))
+                            if ha == hb =>
+                        {
+                            work.push((a[0].clone(), b[0].clone()));
                         }
                         _ => return false,
                     }

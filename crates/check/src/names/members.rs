@@ -636,6 +636,17 @@ impl<'a> Postfix<'a> {
             && let Some(input) = receiver
             && let Some(member) = self.member
         {
+            if member.text() == "copy"
+                && nodes(link.part).next().is_none()
+                && !crate::has_syntax_error(link.part, body.syntax_errors)
+                && let Some(reader) = body.inference.list_reader(input)
+            {
+                self.pending = Some(reader);
+                self.member = None;
+                self.ty = None;
+                self.callable = None;
+                return;
+            }
             if member.text() == "append"
                 && append_argument(link.part).is_none()
                 && body
@@ -712,7 +723,8 @@ impl<'a> Postfix<'a> {
                 .ok();
             return;
         }
-        if let Some(element) = receiver.and_then(|pending| body.inference.element(pending))
+        if let Some(input) = receiver
+            && let Some(element) = body.inference.element(input)
             && link.part.kind() == NodeKind::Brackets
             && inputs.len() == 1
         {
@@ -725,7 +737,7 @@ impl<'a> Postfix<'a> {
                 false,
             );
             if kind == Some(open) {
-                // An index of an open list is a projection, not evidence for its type.
+                // An ordinary index does not supply evidence unless it reads a derived list.
                 if link.reachable {
                     let site = link.part.range();
                     body.defer_effect([element], move |body| {
@@ -735,6 +747,13 @@ impl<'a> Postfix<'a> {
                     });
                 }
                 self.pending = Some(element);
+                self.ty = None;
+                return;
+            }
+            if kind.is_some_and(|ty| body.types.has_head(&ty, "slice"))
+                && let Some(slice) = body.open_slice(input, link.part, link.reachable)
+            {
+                self.pending = Some(slice);
                 self.ty = None;
                 return;
             }
