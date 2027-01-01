@@ -63,7 +63,8 @@ that explains it. All errors of a file are reported together.
 | `M2002` | A name that nothing declares | Correct the spelling or declare it |
 | `M2007` | A type cannot be inferred, as for `values = []` | Annotate it: `values: list[i32] = []` |
 | `M2011` | Combining two number types could lose precision | Convert one explicitly, such as `f64(a)` |
-| `M2018` | A value cannot be indexed or iterated, or an index or slice bound is invalid | Check the collection type and the required index type or bounds |
+| `M2018` | A value cannot be indexed or iterated, or an index, range bound, or step is invalid | Check the collection type, index, bounds, or step at the marked place |
+| `M2021` | The name or value is not callable | Check what the name refers to and whether the type has a constructor |
 | `M2027` | `break` or `continue` has no enclosing loop in the same function or closure | Move it inside that loop body, or return from the function or closure |
 | `M2030` | An assignment or initializer does not fit the destination type | Supply a value of the declared type, or explicitly convert it where allowed |
 | `M2031` | Branches or loop paths leave a variable with different types | Keep one type, or use two variables |
@@ -74,10 +75,11 @@ that explains it. All errors of a file are reported together.
 
 ### Numbers without a type
 
-A number written without a type is `int` (the same as `i64`) or, with a decimal
-point, `float`. Its statement decides: a later line does not change the type. So
-with `values = [1, 2, 3]`, `return values[0]` from a function that returns `i32`
-is rejected. To get another type, write it:
+If the statement gives a numeric literal no type, it defaults to `int` (the
+same as `i64`) for an integer or `float` for a floating-point literal. Later
+statements do not change that type. After `values = [1, 2, 3]`, returning
+`values[0]` from a function that returns `i32` does not fit. Give the list a
+type where you create it:
 
 ```text
 fn f() -> i32:
@@ -90,19 +92,9 @@ An empty list is different. A later line can say what goes into it, as in
 
 ### What passes without a check
 
-Parts of the language are not checked yet, and `check` says nothing about them:
-
-- The values given to a record: `P(x="a", z=1)` passes for a record `P` whose
-  only field is `x: int`.
-- Some forms, such as `set()` and a field of a generic record (`w.n` for
-  `w: W[int]`).
-
-### Known faults
-
-`buffer(1)` and a range inside parentheses or a list, such as
-`for i in (0 to 3)` or `[0 to 3]`, pass without a check. A [development
-build](development.md) stops with a crash on them. Write a range without the
-parentheses: `for i in 0 to 3`.
+`check` does not yet verify the field names and types supplied to a record
+constructor. For example, `P(x="a", z=1)` passes for a record `P` whose only
+field is `x: int`.
 
 ## `build` and `run`
 
