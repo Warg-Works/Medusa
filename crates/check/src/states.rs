@@ -15,10 +15,25 @@ use syntax::Node;
 pub(super) enum Stop {
     Missing,
     NoValue,
-    Failed,
+    Failed(Failure),
     Never,
     Later(&'static str),
     Open(Pending),
+}
+
+/// The cause of a refused value, kept even through deferred checks.
+#[derive(Clone, Copy)]
+pub(super) enum Failure {
+    Message,
+    Waiting(usize),
+    Syntax,
+    Declaration,
+    Unclassified,
+    Unreported,
+}
+
+impl Stop {
+    pub(super) const UNCLASSIFIED_FAILURE: Self = Self::Failed(Failure::Unclassified);
 }
 
 pub(super) type CheckResult = Result<ValueType, Stop>;
@@ -28,9 +43,7 @@ pub(super) type CheckResult = Result<ValueType, Stop>;
 pub(super) enum TypeState {
     Known(ValueType),
     Open(Pending),
-    Failed,
-    /// A failure with no diagnostic or source error to account for it.
-    UnreportedFailure,
+    Failed(Failure),
     Never,
     Later(&'static str),
     NoValue,
@@ -38,10 +51,12 @@ pub(super) enum TypeState {
 }
 
 impl TypeState {
+    pub(super) const UNCLASSIFIED_FAILURE: Self = Self::Failed(Failure::Unclassified);
+
     pub(super) fn answer(self) -> CheckResult {
         match self {
             Self::Known(ty) => Ok(ty),
-            Self::Failed | Self::UnreportedFailure => Err(Stop::Failed),
+            Self::Failed(cause) => Err(Stop::Failed(cause)),
             Self::Never => Err(Stop::Never),
             Self::Later(module) => Err(Stop::Later(module)),
             Self::NoValue => Err(Stop::NoValue),
@@ -55,7 +70,7 @@ impl TypeState {
             Ok(ty) => Self::Known(ty),
             Err(Stop::Missing) => Self::Missing,
             Err(Stop::NoValue) => Self::NoValue,
-            Err(Stop::Failed) => Self::Failed,
+            Err(Stop::Failed(cause)) => Self::Failed(cause),
             Err(Stop::Never) => Self::Never,
             Err(Stop::Later(module)) => Self::Later(module),
             Err(Stop::Open(pending)) => Self::Open(pending),
@@ -64,10 +79,11 @@ impl TypeState {
 
     pub(super) fn resolve(&self, inference: &Inference<'_, '_>) -> Self {
         match self {
-            Self::Open(pending) if inference.failed(*pending) => Self::Failed,
             Self::Open(pending) => {
                 if let Some(stop) = inference.stopped(*pending) {
                     Self::checked(Err(stop))
+                } else if inference.failed(*pending) {
+                    Self::UNCLASSIFIED_FAILURE
                 } else {
                     inference
                         .known(*pending)
@@ -97,10 +113,14 @@ pub(super) struct Gaps {
 }
 
 impl Gaps {
+    pub(super) fn unreported(&mut self, range: Range<u32>) {
+        self.add(TypeState::Failed(Failure::Unreported), &range, false);
+    }
+
     fn add(&mut self, state: TypeState, range: &Range<u32>, recovering: bool) {
         match state {
             TypeState::Missing if !recovering => self.ranges.push(range.clone()),
-            TypeState::Failed
+            TypeState::Failed(Failure::Unclassified)
                 if self
                     .unexplained
                     .as_ref()
@@ -108,14 +128,14 @@ impl Gaps {
             {
                 self.unexplained = Some(range.clone());
             }
-            TypeState::UnreportedFailure => self.ranges.push(range.clone()),
+            TypeState::Failed(Failure::Unreported) => self.ranges.push(range.clone()),
             _ => {}
         }
     }
 
     pub(super) fn places(mut self, no_source_errors: bool) -> Vec<Range<u32>> {
         if no_source_errors && let Some(range) = self.unexplained.take() {
-            self.add(TypeState::UnreportedFailure, &range, false);
+            self.unreported(range);
         }
         self.ranges
             .sort_unstable_by_key(|range| (range.start, range.end));
@@ -149,11 +169,24 @@ impl States {
         self.expected_values.insert(site);
     }
 
-    pub(super) fn gaps(&self, inference: &Inference<'_, '_>, recovering: bool, gaps: &mut Gaps) {
+    pub(super) fn gaps(
+        &self,
+        inference: &Inference<'_, '_>,
+        recovering: bool,
+        pending_errors: &[Option<Range<u32>>],
+        gaps: &mut Gaps,
+    ) {
         for site in &self.expected_values {
             let (range, state) = &self.values[site];
             // Incomplete source can have values the parser never finished.
-            gaps.add(state.final_state(inference), range, recovering);
+            let state = state.final_state(inference);
+            if let TypeState::Failed(Failure::Waiting(id)) = state
+                && pending_errors.get(id).is_none()
+            {
+                gaps.unreported(range.clone());
+            } else {
+                gaps.add(state, range, recovering);
+            }
         }
     }
 

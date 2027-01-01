@@ -395,7 +395,7 @@ impl<'a, 'b> Body<'a, 'b> {
         arguments: Option<Node<'a>>,
     ) -> Result<(), Stop> {
         if self.has_failure(value) {
-            return Err(Stop::Failed);
+            return self.type_state(value).answer().map(|_| ());
         }
         let actual = match &input {
             Input::Named(Formal::Builtin(parameter)) => {
@@ -449,7 +449,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 Input::Positional(ty, origin) => (None, ArgumentExpected::Type(ty), *origin),
             };
             self.argument_type_error(value, name, expected, &actual, related);
-            return Err(Stop::Failed);
+            return Err(Stop::UNCLASSIFIED_FAILURE);
         }
         Ok(())
     }

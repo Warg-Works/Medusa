@@ -3,7 +3,7 @@
 use crate::declarations::{ValueName, check_constants, value_name};
 use crate::inference::{Inference, Pending};
 use crate::scalar::Known;
-use crate::states::{CheckResult, Gaps, Site, States, Stop, TypeState};
+use crate::states::{CheckResult, Failure, Gaps, Site, States, Stop, TypeState};
 use crate::types::{TypeNames, TypePosition, ValueType, scalar_name, type_positions};
 use crate::{Checked, has_syntax_error, syntax_error_in};
 use flow::{BlockId, OperationKind, OperationType};
@@ -195,7 +195,7 @@ pub(super) fn check(
                 deferred: HashMap::new(),
                 deferred_diagnostics: Vec::new(),
                 type_messages: Vec::new(),
-                item_clashes: Vec::new(),
+                pending_errors: Vec::new(),
                 arithmetic_prefixes: Vec::new(),
                 origins: HashMap::new(),
                 cast_arguments: HashSet::new(),
@@ -209,7 +209,6 @@ pub(super) fn check(
             };
             body.check_uses(declaration);
             body.check_unsettled_prefixes();
-            body.report_item_clashes();
             body.checked
                 .diagnostics
                 .append(&mut body.deferred_diagnostics);
@@ -241,8 +240,15 @@ pub(super) fn check(
             let unresolved = body.inference.publish(source, body.checked);
             #[cfg(feature = "testing")]
             body.fault.apply(&mut body.states);
-            body.states
-                .gaps(&body.inference, body_has_error || unresolved, &mut gaps);
+            body.states.gaps(
+                &body.inference,
+                body_has_error || unresolved,
+                &body.pending_errors,
+                &mut gaps,
+            );
+            for place in body.pending_errors.drain(..).flatten() {
+                gaps.unreported(place);
+            }
             body.states.publish(&body.inference, body.checked, &types);
             if body.graph.has_operations() {
                 body.checked.bodies.push((
@@ -258,7 +264,7 @@ pub(super) fn check(
                 && header.first.range() == name.range()
             {
                 let failed = header.failed_constant_type
-                    || matches!(state, TypeState::Failed)
+                    || matches!(state, TypeState::Failed(_))
                     || body_has_error;
                 // A failed value does not erase a written type, and reveals no value.
                 if failed {
@@ -512,7 +518,7 @@ struct Body<'a, 'b> {
     deferred: HashMap<Pending, deferred::Deferred<'a, 'b>>,
     deferred_diagnostics: Vec<Diagnostic>,
     type_messages: Vec<deferred::TypeMessage<'a, 'b>>,
-    item_clashes: Vec<collections::ItemClash<'a>>,
+    pending_errors: Vec<Option<std::ops::Range<u32>>>,
     arithmetic_prefixes: Vec<arithmetic::WaitingPrefix<'a>>,
     origins: HashMap<usize, Token<'a>>,
     cast_arguments: HashSet<usize>,
@@ -625,7 +631,8 @@ impl<'a, 'b> Body<'a, 'b> {
                                 || self.types.failed_type_name(name)
                                 || signature.is_some_and(|signature| signature.failed_type)
                             {
-                                self.mark_failed(node);
+                                self.states
+                                    .set(node, TypeState::Failed(Failure::Declaration));
                             } else if callee
                                 && (header.later.is_some()
                                     || header.overloads.is_some()
@@ -839,7 +846,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                         ready: false,
                                     });
                                 } else {
-                                    self.bind_pattern(target, TypeState::Failed);
+                                    self.bind_pattern(target, TypeState::Failed(Failure::Syntax));
                                 }
                             }
                         }
@@ -1082,8 +1089,10 @@ impl<'a, 'b> Body<'a, 'b> {
                     if end.is_none() && frame.outer_graph.is_none() {
                         self.states.set(frame.node, TypeState::Never);
                     }
-                    if nodes(frame.node).any(|child| self.has_failure(child)) {
-                        self.mark_failed(frame.node);
+                    if !self.has_failure(frame.node)
+                        && let Some(failure) = self.failed_operand(nodes(frame.node))
+                    {
+                        self.states.set(frame.node, TypeState::Failed(failure));
                     }
                     if self.has_failure(frame.node) {
                         self.abandon_failed_literal_inputs(frame.node);
@@ -1217,7 +1226,7 @@ impl<'a, 'b> Body<'a, 'b> {
 
     fn defer_binding(&mut self, name: Token<'a>, module: &'static str) {
         if let Some(binding) = self.declared_here(name)
-            && !matches!(binding.state, TypeState::Failed)
+            && !matches!(binding.state, TypeState::Failed(_))
         {
             binding.state = TypeState::Later(module);
             self.save_binding_use(name, TypeState::Later(module));
@@ -1257,7 +1266,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         (
                             child,
                             match state {
-                                TypeState::Failed | TypeState::Later(_) | TypeState::Never => {
+                                TypeState::Failed(_) | TypeState::Later(_) | TypeState::Never => {
                                     state.clone()
                                 }
                                 _ => TypeState::Later("M6"),
@@ -1361,7 +1370,7 @@ impl<'a, 'b> Body<'a, 'b> {
     fn remember(&mut self, node: Node<'_>, ty: ValueType) {
         if matches!(
             self.states.at(node),
-            TypeState::Failed | TypeState::Never | TypeState::Later(_)
+            TypeState::Failed(_) | TypeState::Never | TypeState::Later(_)
         ) {
             return;
         }
@@ -1372,7 +1381,7 @@ impl<'a, 'b> Body<'a, 'b> {
     fn remember_pending(&mut self, node: Node<'_>, pending: Pending) {
         if matches!(
             self.states.at(node),
-            TypeState::Failed | TypeState::Never | TypeState::Later(_)
+            TypeState::Failed(_) | TypeState::Never | TypeState::Later(_)
         ) {
             return;
         }
@@ -1394,11 +1403,20 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     fn has_failure(&self, node: Node<'_>) -> bool {
-        matches!(self.type_state(node), TypeState::Failed)
+        matches!(self.type_state(node), TypeState::Failed(_))
+    }
+
+    fn failed_operand<'n>(&self, mut operands: impl Iterator<Item = Node<'n>>) -> Option<Failure> {
+        operands.find_map(|child| match self.type_state(child) {
+            TypeState::Failed(cause) => Some(cause),
+            _ => None,
+        })
     }
 
     fn mark_failed(&mut self, node: Node<'_>) {
-        self.states.set(node, TypeState::Failed);
+        if !self.has_failure(node) {
+            self.states.set(node, TypeState::UNCLASSIFIED_FAILURE);
+        }
     }
 
     fn place_answer(&mut self, node: Node<'_>, answer: CheckResult) -> Option<ValueType> {
@@ -1724,7 +1742,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         .is_some_and(|origin| origin.range() == name.range())
                 {
                     if failed_type {
-                        binding.state = TypeState::Failed;
+                        binding.state = TypeState::Failed(Failure::Declaration);
                     }
                     binding.known = known.filter(|_| kind == BindingKind::Constant);
                     binding.callable = callable;
@@ -1939,8 +1957,9 @@ impl<'a, 'b> Body<'a, 'b> {
                     .origin
                     .is_some_and(|origin| origin.range() == name.range())
             {
-                binding.state = TypeState::Failed;
-                self.save_binding_use(name, TypeState::Failed);
+                let state = TypeState::Failed(Failure::Syntax);
+                binding.state = state.clone();
+                self.save_binding_use(name, state);
             }
         }
     }
@@ -1993,7 +2012,6 @@ impl<'a, 'b> Body<'a, 'b> {
             self.hold_peer_literals(values.iter().copied(), module);
         }
         if self.list_shape_conflict(node, expected, &values) {
-            self.mark_failed(node);
             return None;
         }
         self.constrain_value_items(node, expected, &values);
@@ -2125,7 +2143,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 origin: Some(name),
                 type_origin: None,
                 kind: BindingKind::Fixed,
-                state: TypeState::Failed,
+                state: TypeState::UNCLASSIFIED_FAILURE,
                 known: None,
                 callable: None,
             });
@@ -2392,7 +2410,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 .and_then(|scope| scope.get_mut(spelling))
             {
                 if failed {
-                    binding.state = TypeState::Failed;
+                    binding.state = TypeState::UNCLASSIFIED_FAILURE;
                 } else if never {
                     binding.state = TypeState::Never;
                 } else if let Some(pending) = pending {

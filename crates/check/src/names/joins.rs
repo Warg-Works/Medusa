@@ -315,7 +315,7 @@ impl<'a> Body<'a, '_> {
             self.scopes[scope]
                 .get_mut(name)
                 .expect("loop entry binding")
-                .state = TypeState::Failed;
+                .state = TypeState::UNCLASSIFIED_FAILURE;
         }
         self.graph.after(join.target)
     }
@@ -362,8 +362,8 @@ impl<'a> Body<'a, '_> {
         expected: Option<Expected>,
     ) -> CheckResult {
         let values = || breaks.iter().filter_map(|&jump| nodes(jump).next());
-        if values().any(|value| self.has_failure(value)) {
-            return Err(Stop::Failed);
+        if let Some(cause) = self.failed_operand(values()) {
+            return Err(Stop::Failed(cause));
         }
         let peer = expected
             .map(|expected| expected.ty)
@@ -404,7 +404,7 @@ impl<'a> Body<'a, '_> {
                     Span::new(self.source, other),
                 ),
             );
-            Err(Stop::Failed)
+            Err(Stop::UNCLASSIFIED_FAILURE)
         } else {
             Ok(ty)
         }
@@ -437,7 +437,7 @@ impl<'a> Body<'a, '_> {
             }
             if let Some(other) = result.conflict {
                 self.join_error(node, name, &result.first, &other, "exit");
-                result.first.state = TypeState::Failed;
+                result.first.state = TypeState::UNCLASSIFIED_FAILURE;
             } else if !result.waiting.is_empty() {
                 let inputs: Vec<_> = std::iter::once(&result.first)
                     .chain(&result.waiting)
@@ -479,7 +479,7 @@ impl<'a> Body<'a, '_> {
             .find(|other| types_disagree(&self.inference, first, other))
         {
             self.join_error(node, name, first, other, "exit");
-            return Err(Stop::Failed);
+            return Err(Stop::UNCLASSIFIED_FAILURE);
         }
         Ok(ty)
     }

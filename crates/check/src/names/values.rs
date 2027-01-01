@@ -242,7 +242,10 @@ impl<'a> Body<'a, '_> {
     pub(super) fn condition_value(&self, mut node: Node<'_>) -> Option<bool> {
         let mut invert = false;
         loop {
-            if matches!(self.type_state(node), TypeState::Failed | TypeState::Never) {
+            if matches!(
+                self.type_state(node),
+                TypeState::Failed(_) | TypeState::Never
+            ) {
                 return None;
             }
             if let Some(value) = self.known.get(&node.id()).and_then(|value| value.boolean()) {
@@ -298,7 +301,7 @@ impl<'a> Body<'a, '_> {
     pub(super) fn known_value(&self, node: Node<'_>) -> Option<Known> {
         if matches!(
             self.type_state(node),
-            TypeState::Failed | TypeState::Never | TypeState::Later(_)
+            TypeState::Failed(_) | TypeState::Never | TypeState::Later(_)
         ) {
             return None;
         }
@@ -369,7 +372,7 @@ impl<'a> Body<'a, '_> {
                     Diagnostic::error("M2012", message)
                         .at(Span::new(self.source, operator.range())),
                 );
-                Err(crate::states::Stop::Failed)
+                Err(Stop::UNCLASSIFIED_FAILURE)
             }
             Err(_) => Ok(None),
         }
@@ -414,7 +417,7 @@ impl<'a> Body<'a, '_> {
                 "+" | "-" => {
                     if !super::arithmetic::numeric(&ty) {
                         self.unary_type_error(operator, "a numeric operand", inner, ty);
-                        return Err(Stop::Failed);
+                        return Err(Stop::UNCLASSIFIED_FAILURE);
                     }
                     if operator.text() == "+" {
                         self.remember_value(node, known);
@@ -432,7 +435,7 @@ impl<'a> Body<'a, '_> {
                 "not" => {
                     if ty != ValueType::BOOL && !self.has_failure(inner) {
                         self.unary_type_error(operator, "bool", inner, ty);
-                        return Err(Stop::Failed);
+                        return Err(Stop::UNCLASSIFIED_FAILURE);
                     }
                     known
                         .and_then(Known::boolean)
@@ -441,7 +444,7 @@ impl<'a> Body<'a, '_> {
                 "~" => {
                     let Some((signed, width)) = integer_type(&ty) else {
                         self.unary_type_error(operator, "an integer operand", inner, ty);
-                        return Err(Stop::Failed);
+                        return Err(Stop::UNCLASSIFIED_FAILURE);
                     };
                     match known {
                         Some(Known::Integer(value)) => Some(Known::Integer(Integer::from_bits(
@@ -477,7 +480,7 @@ impl<'a> Body<'a, '_> {
                     }
                     _ if !self.has_failure(child) => {
                         self.unary_type_error(last, "bool", child, *ty);
-                        return Err(Stop::Failed);
+                        return Err(Stop::UNCLASSIFIED_FAILURE);
                     }
                     _ => {}
                 }
@@ -488,8 +491,8 @@ impl<'a> Body<'a, '_> {
         if let Some(module) = later {
             return Err(Stop::Later(module));
         }
-        if nodes(node).any(|child| self.has_failure(child)) {
-            return Err(Stop::Failed);
+        if let Some(cause) = self.failed_operand(nodes(node)) {
+            return Err(Stop::Failed(cause));
         }
         if !self.known.contains_key(&node.id()) {
             self.remember_logic_truth(node, logical(node).ok_or(Stop::Missing)?);

@@ -163,7 +163,7 @@ impl<'a> Body<'a, '_> {
                 body.write_place(target, Some(result));
             } else {
                 body.mark_failed(node);
-                return Err(Stop::Failed);
+                return Err(Stop::UNCLASSIFIED_FAILURE);
             }
             Err(Stop::NoValue)
         });

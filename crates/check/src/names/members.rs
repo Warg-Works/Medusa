@@ -537,7 +537,7 @@ impl<'a> Postfix<'a> {
                     self.ty = Some(ty);
                 }
                 TypeState::Later(module) => body.leave_to(self.chain, module),
-                TypeState::Failed => body.mark_failed(self.chain),
+                TypeState::Failed(cause) => body.states.set(self.chain, TypeState::Failed(cause)),
                 _ => return,
             }
             return;
@@ -1282,7 +1282,7 @@ impl<'a> Body<'a, '_> {
             error = error.with_help(help);
         }
         self.checked.diagnostics.push(error);
-        Err(Stop::Failed)
+        Err(Stop::UNCLASSIFIED_FAILURE)
     }
 
     fn call_value(

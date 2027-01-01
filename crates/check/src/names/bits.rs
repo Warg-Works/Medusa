@@ -50,7 +50,7 @@ impl Body<'_, '_> {
                 self.checked.diagnostics.push(
                     Diagnostic::error(code, message).at(Span::new(self.source, operator.range())),
                 );
-                return Err(Stop::Failed);
+                return Err(Stop::UNCLASSIFIED_FAILURE);
             }
             return Ok(None);
         }
@@ -88,7 +88,7 @@ impl Body<'_, '_> {
                 )
                 .at(Span::new(self.source, operator.range())),
             );
-            return Err(Stop::Failed);
+            return Err(Stop::UNCLASSIFIED_FAILURE);
         }
         Ok(result.map(Known::Integer))
     }

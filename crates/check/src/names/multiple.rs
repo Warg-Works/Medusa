@@ -73,7 +73,7 @@ impl<'a> Part<'a> {
                 let (ty, pending, failed, later) = match state.resolve(&body.inference) {
                     TypeState::Known(ty) => (Some(ty), None, false, None),
                     TypeState::Open(input) => (None, Some(input), false, None),
-                    TypeState::Failed => (None, None, true, None),
+                    TypeState::Failed(_) => (None, None, true, None),
                     TypeState::Later(module) => (None, None, false, Some(module)),
                     _ => (None, None, false, None),
                 };
@@ -262,7 +262,7 @@ impl<'a> Multiple<'a> {
                 .copied()
                 .map(Part::Direct)
                 .chain(std::iter::repeat_with(|| {
-                    Part::Projected(TypeState::Failed)
+                    Part::Projected(TypeState::UNCLASSIFIED_FAILURE)
                 }))
                 .take(self.targets.len())
                 .collect::<Vec<_>>();
@@ -336,7 +336,7 @@ fn unpack<'a>(
                 .into_iter()
                 .map(Part::Item)
                 .chain(std::iter::repeat_with(|| {
-                    Part::Projected(TypeState::Failed)
+                    Part::Projected(TypeState::UNCLASSIFIED_FAILURE)
                 }))
                 .take(count)
                 .collect();
@@ -421,7 +421,7 @@ impl<'a> Body<'a, '_> {
                         return parts.clone();
                     }
                     self.unpack_error(place, "The number of tuple items must match its targets");
-                    return vec![TypeState::Failed; count];
+                    return vec![TypeState::UNCLASSIFIED_FAILURE; count];
                 }
                 self.defer_parts(input, count, move |body| {
                     let ty = body.inference.known(input).ok_or(Stop::Missing)?;
@@ -450,7 +450,7 @@ impl<'a> Body<'a, '_> {
         if let Some(types) = self.destructure_tuple(ty) {
             if types.len() != count {
                 self.unpack_error(place, "The number of tuple items must match its targets");
-                return Err(Stop::Failed);
+                return Err(Stop::UNCLASSIFIED_FAILURE);
             }
             Ok(types)
         } else if let Some(element) = destructurable_sequence(self.types, ty) {
@@ -463,7 +463,7 @@ impl<'a> Body<'a, '_> {
                     self.types.display(ty)
                 ),
             );
-            Err(Stop::Failed)
+            Err(Stop::UNCLASSIFIED_FAILURE)
         }
     }
 }

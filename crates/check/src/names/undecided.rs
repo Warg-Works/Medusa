@@ -46,7 +46,7 @@ impl<'a> Body<'a, '_> {
     pub(super) fn leave_to(&mut self, node: Node<'_>, module: &'static str) {
         if !matches!(
             self.states.at(node),
-            TypeState::Failed | TypeState::Never | TypeState::Later(_)
+            TypeState::Failed(_) | TypeState::Never | TypeState::Later(_)
         ) {
             self.states.set(node, TypeState::Later(module));
         }

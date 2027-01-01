@@ -568,7 +568,7 @@ impl<'a> Body<'a, '_> {
             for &wrapper in &site.wrappers {
                 if !matches!(
                     self.states.at(wrapper),
-                    TypeState::Failed | TypeState::Later(_) | TypeState::Never
+                    TypeState::Failed(_) | TypeState::Later(_) | TypeState::Never
                 ) {
                     self.states.set(wrapper, TypeState::Known(ty));
                 }
@@ -600,8 +600,11 @@ impl<'a> Body<'a, '_> {
             };
             self.checked.diagnostics.push(diagnostic);
             self.mark_failed(node);
-            self.states
-                .set_site(StateSite::Literal(start), token_range, TypeState::Failed);
+            self.states.set_site(
+                StateSite::Literal(start),
+                token_range,
+                TypeState::UNCLASSIFIED_FAILURE,
+            );
         }
         fits
     }
@@ -624,7 +627,7 @@ impl<'a> Body<'a, '_> {
                 self.states.set_site(
                     StateSite::Literal(start),
                     site.token.range(),
-                    TypeState::Failed,
+                    TypeState::UNCLASSIFIED_FAILURE,
                 );
             }
         }

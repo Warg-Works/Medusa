@@ -54,7 +54,7 @@ impl<'a> Body<'a, '_> {
                 .at(Span::new(body.source, operator.range())),
             );
         });
-        Err(Stop::Failed)
+        Err(Stop::UNCLASSIFIED_FAILURE)
     }
 
     pub(super) fn check_condition(&mut self, condition: Node<'a>) {
@@ -125,7 +125,7 @@ impl<'a> Body<'a, '_> {
     pub(super) fn require_bool(&mut self, condition: Node<'a>) -> bool {
         if matches!(
             self.type_state(condition),
-            TypeState::Failed | TypeState::Later(_)
+            TypeState::Failed(_) | TypeState::Later(_)
         ) {
             return false;
         }

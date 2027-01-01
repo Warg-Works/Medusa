@@ -573,7 +573,7 @@ impl<'a, 'b> Inference<'a, 'b> {
         );
         let var = &mut self.variables[pending.index];
         if let VariableKind::Operation(result) = &mut var.kind {
-            var.failed = matches!(answer, Err(Stop::Failed));
+            var.failed = matches!(answer, Err(Stop::Failed(_)));
             *result = Some(answer);
             self.release(pending);
         }

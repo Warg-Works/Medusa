@@ -242,7 +242,7 @@ impl<'a> Body<'a, '_> {
             if parameter.failed_type
                 && let Some(binding) = self.declared_here(name)
             {
-                binding.state = crate::states::TypeState::Failed;
+                binding.state = TypeState::Failed(crate::states::Failure::Declaration);
             }
         }
     }

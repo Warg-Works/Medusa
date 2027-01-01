@@ -7,9 +7,10 @@ use super::{
 };
 use crate::{
     inference::{Pending, Ready},
-    states::{CheckResult, Stop, TypeState},
+    states::{CheckResult, Failure, Stop, TypeState},
     types::ValueType,
 };
+use report::Diagnostic;
 use std::collections::HashSet;
 use syntax::Node;
 
@@ -67,6 +68,30 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                 );
             }));
         }
+    }
+
+    /// Fail a value now; the diagnostic must be written even if its type evidence fails.
+    pub(super) fn value_error<const N: usize>(
+        &mut self,
+        node: Node<'_>,
+        types: [MessageType; N],
+        diagnostic: impl FnOnce(&Self, [ValueType; N]) -> Diagnostic + 'b,
+    ) {
+        if types.iter().all(|ty| ty.input.is_none()) {
+            self.checked
+                .diagnostics
+                .push(diagnostic(self, types.map(|ty| ty.fallback)));
+            self.states.set(node, TypeState::Failed(Failure::Message));
+            return;
+        }
+        let id = self.pending_errors.len();
+        self.pending_errors.push(Some(node.range()));
+        self.states
+            .set(node, TypeState::Failed(Failure::Waiting(id)));
+        self.type_message(types, move |body, types| {
+            body.checked.diagnostics.push(diagnostic(body, types));
+            body.pending_errors[id] = None;
+        });
     }
 
     pub(super) fn finish_type_messages(&mut self) {
@@ -239,14 +264,16 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
         check: impl FnOnce(&mut Self) -> Option<ValueType>,
     ) -> CheckResult {
         let result = check(self);
-        if nodes(node).any(|operand| self.has_failure(operand)) {
-            return Err(Stop::Failed);
+        if let Some(cause) = self.failed_operand(nodes(node)) {
+            return Err(Stop::Failed(cause));
         }
         if result.is_none() {
             self.inherit_undecided(node);
         }
         match self.states.at(node) {
-            state @ (TypeState::Failed | TypeState::Never | TypeState::Later(_)) => state.answer(),
+            state @ (TypeState::Failed(_) | TypeState::Never | TypeState::Later(_)) => {
+                state.answer()
+            }
             _ => result.ok_or(Stop::Missing),
         }
     }
@@ -273,11 +300,11 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                     let Some(work) = self.deferred.get_mut(&output) else {
                         continue;
                     };
-                    let stop = if self.inference.failed(input) {
-                        Some(Stop::Failed)
-                    } else {
-                        self.inference.stopped(input)
-                    };
+                    let stop = self.inference.stopped(input).or_else(|| {
+                        self.inference
+                            .failed(input)
+                            .then_some(Stop::UNCLASSIFIED_FAILURE)
+                    });
                     if let Some(stop) = stop.filter(|_| !work.observe_stops) {
                         let work = self.deferred.remove(&output).expect("stopped check");
                         for part in work.projections {

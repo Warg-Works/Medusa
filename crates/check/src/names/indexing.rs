@@ -293,7 +293,7 @@ impl<'a> Body<'a, '_> {
                     format!("Cannot iterate a value of type {}", self.types.display(&ty)),
                 );
                 self.mark_failed(iterable);
-                Err(Stop::Failed)
+                Err(Stop::UNCLASSIFIED_FAILURE)
             }
             _ => iterable_item(self.types, &ty).ok_or(Stop::Missing),
         }
@@ -341,10 +341,11 @@ impl<'a> Body<'a, '_> {
 
     /// The integer and step rules apply to values, loops and slices alike.
     fn check_range_inputs(&mut self, range: Node<'a>) -> Result<(), Stop> {
-        if has_syntax_error(range, self.syntax_errors)
-            || range_values(range).any(|part| self.has_failure(part))
-        {
-            return Err(Stop::Failed);
+        if has_syntax_error(range, self.syntax_errors) {
+            return Err(Stop::Failed(crate::states::Failure::Syntax));
+        }
+        if let Some(cause) = self.failed_operand(range_values(range)) {
+            return Err(Stop::Failed(cause));
         }
         if range_values(range).any(|part| self.never(part)) {
             return Err(Stop::Never);
@@ -355,10 +356,10 @@ impl<'a> Body<'a, '_> {
         for part in nodes(range) {
             let step = part.kind() == NodeKind::Step;
             let Some(value) = (if step { nodes(part).next() } else { Some(part) }) else {
-                return Err(Stop::Failed);
+                return Err(Stop::UNCLASSIFIED_FAILURE);
             };
             if !self.range_integer(value, step) {
-                return Err(Stop::Failed);
+                return Err(Stop::UNCLASSIFIED_FAILURE);
             }
             if step
                 && matches!(self.known_value(value), Some(Known::Integer(n)) if n.magnitude == 0)
@@ -367,7 +368,7 @@ impl<'a> Body<'a, '_> {
                     value.range(),
                     "The step of a range must not be 0".to_owned(),
                 );
-                return Err(Stop::Failed);
+                return Err(Stop::UNCLASSIFIED_FAILURE);
             }
         }
         Ok(())
@@ -375,11 +376,14 @@ impl<'a> Body<'a, '_> {
 
     fn range_counter(&mut self, range: Node<'a>) -> CheckResult {
         let mut bounds = nodes(range).filter(|part| part.kind() != NodeKind::Step);
-        let (lower, upper) = bounds.next().zip(bounds.next()).ok_or(Stop::Failed)?;
+        let (lower, upper) = bounds
+            .next()
+            .zip(bounds.next())
+            .ok_or(Stop::UNCLASSIFIED_FAILURE)?;
         let (TypeState::Known(a), TypeState::Known(b)) =
             (self.type_state(lower), self.type_state(upper))
         else {
-            return Err(Stop::Failed);
+            return Err(Stop::UNCLASSIFIED_FAILURE);
         };
         let counter = match (
             self.literals.untyped(lower).is_some(),
@@ -396,7 +400,7 @@ impl<'a> Body<'a, '_> {
                 None
             }),
         };
-        counter.ok_or(Stop::Failed)
+        counter.ok_or(Stop::UNCLASSIFIED_FAILURE)
     }
 
     fn range_integer(&mut self, value: Node<'a>, step: bool) -> bool {

@@ -4,6 +4,7 @@ use super::{
     Body,
     arithmetic::numeric,
     context::{Direct, Expected},
+    deferred::MessageType,
     indexing::dictionary,
     nodes,
 };
@@ -17,7 +18,7 @@ use std::{collections::HashSet, ops::Range};
 use syntax::{Node, NodeKind};
 
 /// A clash known from the list's nesting; later evidence can improve its wording.
-pub(super) struct ItemClash<'a> {
+struct ItemClash<'a> {
     item: Node<'a>,
     origin: Option<Range<u32>>,
     wanted: ValueType,
@@ -457,8 +458,10 @@ impl<'a> Body<'a, '_> {
                         self.types.display(&expected.ty)
                     ),
                 );
-                self.literal_item_error(item, diagnostic, expected.origin.clone());
-                self.mark_failed(node);
+                let origin = expected.origin.clone();
+                self.value_error(node, [], move |body, []| {
+                    body.at_item(item.range(), diagnostic, origin)
+                });
                 return None;
             }
         }
@@ -545,26 +548,22 @@ impl<'a> Body<'a, '_> {
         };
         if let Some(conflict) = conflict {
             self.inference.report_type_error(conflict.open);
-            self.item_clashes.push(conflict);
+            let message_types = [
+                MessageType::at(
+                    conflict.wanted,
+                    (!conflict.open_is_item).then_some(conflict.open),
+                ),
+                MessageType::at(
+                    conflict.found,
+                    conflict.open_is_item.then_some(conflict.open),
+                ),
+            ];
+            self.value_error(literal, message_types, move |body, [wanted, found]| {
+                body.item_diagnostic(conflict.item.range(), wanted, found, conflict.origin)
+            });
             true
         } else {
             false
-        }
-    }
-
-    pub(super) fn report_item_clashes(&mut self) {
-        for mut clash in std::mem::take(&mut self.item_clashes) {
-            if self.inference.failed(clash.open) {
-                continue;
-            }
-            if let Some(ty) = self.inference.known(clash.open) {
-                if clash.open_is_item {
-                    clash.found = ty;
-                } else {
-                    clash.wanted = ty;
-                }
-            }
-            self.item_error(clash.item, &clash.wanted, &clash.found, clash.origin);
         }
     }
 
@@ -612,8 +611,8 @@ impl<'a> Body<'a, '_> {
             self.states.set(node, TypeState::Never);
             return None;
         }
-        if items.clone().any(|item| self.has_failure(item)) {
-            self.mark_failed(node);
+        if let Some(cause) = self.failed_operand(items.clone()) {
+            self.states.set(node, TypeState::Failed(cause));
             return None;
         }
         if let TypeState::Later(module) = self.first_later(items.clone()) {
@@ -734,15 +733,14 @@ impl<'a> Body<'a, '_> {
         for item in items {
             if self.has_failure(item) || self.never(item) || !self.literal_context(item, Some(&ty))
             {
-                if self.has_failure(item) {
-                    self.mark_failed(owner);
+                if let TypeState::Failed(cause) = self.type_state(item) {
+                    self.states.set(owner, TypeState::Failed(cause));
                 }
                 return None;
             }
             let actual = self.type_for_contract(item, &ty)?;
             if !self.types.same(actual, ty) {
-                self.item_error(item, &ty, &actual, origin);
-                self.mark_failed(owner);
+                self.item_error(owner, item, &ty, &actual, origin);
                 return None;
             }
         }
@@ -776,12 +774,12 @@ impl<'a> Body<'a, '_> {
                 && !self.types.same(item, *supplied)
             {
                 self.item_error(
+                    literal,
                     nodes(generator).next()?,
                     supplied,
                     &item,
                     expected.and_then(|expected| expected.origin.clone()),
                 );
-                self.mark_failed(literal);
                 return None;
             }
             return Some(self.bracket_type(literal.kind(), item));
@@ -805,8 +803,7 @@ impl<'a> Body<'a, '_> {
             }
             let actual = self.type_for_contract(item, &element)?;
             if !self.types.same(actual, element) {
-                self.item_error(item, &element, &actual, origin);
-                self.mark_failed(literal);
+                self.item_error(literal, item, &element, &actual, origin);
                 return None;
             }
         }
@@ -825,7 +822,6 @@ impl<'a> Body<'a, '_> {
                 && count != have as u128
             {
                 self.length_error(literal, "Array", count, have);
-                self.mark_failed(literal);
                 return None;
             }
             Some(expected.ty)
@@ -883,7 +879,6 @@ impl<'a> Body<'a, '_> {
         if let Some(parts) = expected_items {
             if parts.len() != items.len() {
                 self.length_error(literal, "Tuple", parts.len() as u128, items.len());
-                self.mark_failed(literal);
                 return None;
             }
             let mut wrong = false;
@@ -891,12 +886,9 @@ impl<'a> Body<'a, '_> {
                 if let Some(actual) = self.type_for_contract(item, &part)
                     && !self.types.same(actual, part)
                 {
-                    self.item_error(item, &part, &actual, origin.clone());
+                    self.item_error(literal, item, &part, &actual, origin.clone());
                     wrong = true;
                 }
-            }
-            if wrong {
-                self.mark_failed(literal);
             }
             return (!wrong).then(|| expected.expect("tuple annotation").ty);
         }
@@ -918,6 +910,7 @@ impl<'a> Body<'a, '_> {
 
     fn item_error(
         &mut self,
+        owner: Node<'_>,
         item: Node<'_>,
         expected: &ValueType,
         actual: &ValueType,
@@ -925,17 +918,32 @@ impl<'a> Body<'a, '_> {
     ) {
         let expected = *expected;
         let place = item.range();
-        self.type_message([self.message_type(item, *actual)], move |body, [actual]| {
-            let diagnostic = Diagnostic::error(
+        self.value_error(
+            owner,
+            [self.message_type(item, *actual)],
+            move |body, [actual]| body.item_diagnostic(place, expected, actual, origin),
+        );
+    }
+
+    fn item_diagnostic(
+        &self,
+        place: Range<u32>,
+        expected: ValueType,
+        actual: ValueType,
+        origin: Option<Range<u32>>,
+    ) -> Diagnostic {
+        self.at_item(
+            place,
+            Diagnostic::error(
                 "M2008",
                 format!(
                     "Element has type {}, expected {}",
-                    body.types.display(&actual),
-                    body.types.display(&expected)
+                    self.types.display(&actual),
+                    self.types.display(&expected)
                 ),
-            );
-            body.literal_item_error_at(place, diagnostic, origin);
-        });
+            ),
+            origin,
+        )
     }
 
     fn length_error(&mut self, item: Node<'_>, kind: &str, expected: u128, actual: usize) {
@@ -943,30 +951,24 @@ impl<'a> Body<'a, '_> {
             "M2008",
             format!("{kind} needs {expected} items, found {actual}"),
         );
-        self.literal_item_error(item, diagnostic, None);
+        let place = item.range();
+        self.value_error(item, [], move |body, []| {
+            body.at_item(place, diagnostic, None)
+        });
     }
 
-    fn literal_item_error(
-        &mut self,
-        item: Node<'_>,
-        diagnostic: Diagnostic,
-        origin: Option<Range<u32>>,
-    ) {
-        self.literal_item_error_at(item.range(), diagnostic, origin);
-    }
-
-    fn literal_item_error_at(
-        &mut self,
+    fn at_item(
+        &self,
         place: Range<u32>,
         diagnostic: Diagnostic,
         origin: Option<Range<u32>>,
-    ) {
+    ) -> Diagnostic {
         let mut diagnostic = diagnostic.at(Span::new(self.source, place));
         if let Some(origin) = origin {
             diagnostic =
                 diagnostic.with_related("Element type set here", Span::new(self.source, origin));
         }
-        self.checked.diagnostics.push(diagnostic);
+        diagnostic
     }
 }
 

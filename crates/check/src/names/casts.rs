@@ -133,7 +133,7 @@ impl<'a> Body<'a, '_> {
                         .at(Span::new(self.source, site.callee.range()))
                         .with_help("Convert through the base type first."),
                 );
-                return Err(Stop::Failed);
+                return Err(Stop::UNCLASSIFIED_FAILURE);
             }
             return self.cast_error(site.callee, message);
         };
@@ -220,7 +220,7 @@ impl<'a> Body<'a, '_> {
         self.checked
             .diagnostics
             .push(Diagnostic::error("M2013", message).at(Span::new(self.source, callee.range())));
-        Err(Stop::Failed)
+        Err(Stop::UNCLASSIFIED_FAILURE)
     }
 }
 

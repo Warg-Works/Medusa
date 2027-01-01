@@ -125,7 +125,7 @@ impl<'a> Body<'a, '_> {
                     )
                     .at(Span::new(self.source, operator.range())),
                 );
-                return Err(Stop::Failed);
+                return Err(Stop::UNCLASSIFIED_FAILURE);
             }
             return Ok(None);
         }
@@ -160,7 +160,7 @@ impl<'a> Body<'a, '_> {
                     )
                     .at(Span::new(self.source, operator.range())),
                 );
-                return Err(Stop::Failed);
+                return Err(Stop::UNCLASSIFIED_FAILURE);
             }
             Ok(None)
         } else {

@@ -1,6 +1,6 @@
 //! Simulate a missing checker result at publication in the test build only.
 
-use crate::states::{States, TypeState};
+use crate::states::{Failure, States, TypeState};
 use syntax::{Node, Token};
 
 /// The binding name and broken state requested by a CLI test.
@@ -15,7 +15,7 @@ impl Fault {
         let (kind, name) = fault.split_once(':')?;
         let state = match kind {
             "no-answer" => TypeState::Missing,
-            "no-message" => TypeState::UnreportedFailure,
+            "no-message" => TypeState::Failed(Failure::Unreported),
             _ => return None,
         };
         Some(Self {
