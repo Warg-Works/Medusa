@@ -15,6 +15,7 @@ enum Mode {
     Value,
     Index,
     IndexItem,
+    PlaceIndex,
     WriteArgument,
     Shape,
     Type,
@@ -486,6 +487,12 @@ impl Parser<'_> {
         let Some((outer, pair)) = self.open_group(open) else {
             return;
         };
+        let allows_generator = kind != Parameters && mode != Mode::Index;
+        let mode = if mode == Mode::PlaceIndex {
+            Mode::Index
+        } else {
+            mode
+        };
         let mut comma = false;
         let empty = self.text() == close;
         if empty && require_item {
@@ -495,7 +502,7 @@ impl Parser<'_> {
             let before = self.cursor;
             let item = self.mark();
             self.item(kind, mode);
-            let generated = if !comma && kind != Parameters {
+            let generated = if !comma && allows_generator {
                 self.generator(item)
             } else {
                 false
@@ -700,7 +707,7 @@ impl Parser<'_> {
         let mark = self.mark();
         self.path();
         if !self.failed && self.text() == "[" {
-            self.group("[", "]", NodeKind::Brackets, Mode::Index);
+            self.group("[", "]", NodeKind::Brackets, Mode::PlaceIndex);
             self.finish(mark, NodeKind::Chain);
         }
     }
