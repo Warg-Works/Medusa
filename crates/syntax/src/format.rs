@@ -64,7 +64,12 @@ impl<'a> Piece<'a> {
 
     fn token(token: Token<'a>, owner: NodeKind, depth: usize) -> Self {
         use NodeKind::*;
-        let mut piece = Self::new(token.text(), token.kind(), depth);
+        let text = if token.kind() == TokenKind::Comment {
+            token.text().trim_end_matches([' ', '\t'])
+        } else {
+            token.text()
+        };
+        let mut piece = Self::new(text, token.kind(), depth);
         piece.owner = owner;
         piece.rank = rank(owner, piece.text);
         piece.allow_trailing = !matches!(owner, Paren | Reduction);
@@ -289,7 +294,12 @@ impl Rows {
                     writer.row.depth = piece.depth + brackets;
                     writer.row.boundary = piece.boundary;
                 }
-                writer.row.body.push_str(&"  "[..piece.spaces_after(left)]);
+                let gap = if writer.row.comment_only && piece.kind == Comment {
+                    1
+                } else {
+                    piece.spaces_after(left)
+                };
+                writer.row.body.push_str(&"  "[..gap]);
                 writer.row.comment_only &= trivia;
             } else {
                 writer.row.depth = piece.depth + brackets;
