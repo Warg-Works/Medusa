@@ -34,9 +34,7 @@ impl<'a> Part<'a> {
         match self {
             Self::Direct(node) | Self::Item(node) => {
                 body.literal_context(node, expected);
-                let conversion = direct
-                    .then(|| body.conversions.get(&node.id()))
-                    .flatten();
+                let conversion = direct.then(|| body.conversions.get(&node.id())).flatten();
                 let failed = body.has_failure(node);
                 let converted = conversion.is_some();
                 let ty = if failed {

@@ -1692,7 +1692,11 @@ impl<'a, 'b> Body<'a, 'b> {
             self.declare(
                 name,
                 kind,
-                if failed || pending.is_some() { None } else { ty },
+                if failed || pending.is_some() {
+                    None
+                } else {
+                    ty
+                },
             );
             if let Some(binding) = self
                 .scopes
