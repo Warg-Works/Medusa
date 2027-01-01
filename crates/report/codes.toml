@@ -156,6 +156,10 @@ example = "Required positional parameter size follows an optional parameter"
 meaning = "A parameter default is not a pure compile-time expression of its declared type."
 example = "Default for enabled has type i64, expected bool"
 
+[M2024]
+meaning = "An argument is missing or cannot bind to the declared parameters."
+example = "Missing required argument enabled"
+
 [M6001]
 meaning = "The native library and compiler disagree on a required version."
 example = "The native library has LLVM 22.1, but Medusa needs LLVM 23.1."

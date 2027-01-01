@@ -13,6 +13,7 @@ use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
 mod arithmetic;
 mod bits;
+mod calls;
 mod casts;
 mod comparison;
 mod context;
@@ -27,7 +28,7 @@ pub(crate) use casts::cast_site;
 /// The declarations for one visible file name, indexed by overload signature.
 struct Header<'a> {
     first: Token<'a>,
-    overloads: Option<HashMap<Vec<ValueType>, Token<'a>>>,
+    overloads: Option<HashMap<Vec<ValueType>, (Token<'a>, usize)>>,
     constant: bool,
     constant_type: Option<ValueType>,
     known: Option<Known>,
@@ -81,7 +82,7 @@ pub(super) fn check(
                     continue;
                 };
                 signatures.insert(declaration.id(), contract);
-                Some(signature(declaration, parameters, &types))
+                Some((signature(declaration, parameters, &types), declaration.id()))
             } else {
                 None
             };
@@ -164,7 +165,7 @@ pub(super) fn check(
 fn register<'a>(
     headers: &mut Headers<'a>,
     name: Token<'a>,
-    signature: Option<Vec<ValueType>>,
+    signature: Option<(Vec<ValueType>, usize)>,
     constant: bool,
     constant_type: Option<ValueType>,
 ) -> Option<Token<'a>> {
@@ -172,7 +173,7 @@ fn register<'a>(
         Entry::Vacant(slot) => {
             slot.insert(Header {
                 first: name,
-                overloads: signature.map(|key| HashMap::from([(key, name)])),
+                overloads: signature.map(|(key, id)| HashMap::from([(key, (name, id))])),
                 constant,
                 constant_type,
                 known: None,
@@ -182,10 +183,10 @@ fn register<'a>(
         Entry::Occupied(mut slot) => {
             let header = slot.get_mut();
             match (&mut header.overloads, signature) {
-                (Some(overloads), Some(key)) => match overloads.entry(key) {
-                    Entry::Occupied(existing) => Some(*existing.get()),
+                (Some(overloads), Some((key, id))) => match overloads.entry(key) {
+                    Entry::Occupied(existing) => Some(existing.get().0),
                     Entry::Vacant(empty) => {
-                        empty.insert(name);
+                        empty.insert((name, id));
                         None
                     }
                 },
@@ -519,6 +520,11 @@ impl<'a> Body<'a, '_> {
                     let first_arguments = frame.node.kind() == Chain
                         && node.kind() == Arguments
                         && !std::mem::replace(&mut frame.saw_arguments, true);
+                    if first_arguments
+                        && let Some((callee, signature)) = self.direct_call(frame.node, node)
+                    {
+                        self.bind_arguments(callee, node, signature);
+                    }
                     let expected = frame
                         .child_context
                         .as_ref()
