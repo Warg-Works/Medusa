@@ -19,6 +19,7 @@ pub(super) struct Deferred<'a, 'b> {
     check: Check<'a, 'b>,
     remaining: usize,
     block: BlockId,
+    projections: Vec<Pending>,
 }
 
 impl<'a: 'b, 'b> Body<'a, 'b> {
@@ -64,6 +65,7 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                 check: Box::new(check),
                 remaining: inputs.len(),
                 block: self.block,
+                projections: Vec::new(),
             },
         );
         for input in inputs {
@@ -71,6 +73,29 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                 .wait_for(input, Ready::Operation { input, output });
         }
         output
+    }
+
+    /// Check the shape once, then settle all of the independently used parts.
+    pub(super) fn defer_parts(
+        &mut self,
+        input: Pending,
+        count: usize,
+        check: impl FnOnce(&mut Self) -> Option<Vec<ValueType>> + 'b,
+    ) -> Vec<Pending> {
+        let outputs: Vec<_> = (0..count).map(|_| self.inference.operation()).collect();
+        let parts = outputs.clone();
+        let operation = self.defer([input], move |body| {
+            let mut types = check(body).into_iter().flatten();
+            for part in parts {
+                body.inference.resolve(part, types.next());
+            }
+            None
+        });
+        self.deferred
+            .get_mut(&operation)
+            .expect("projection check")
+            .projections = outputs.clone();
+        outputs
     }
 
     pub(super) fn defer_value(
@@ -119,7 +144,10 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                         continue;
                     };
                     if self.inference.failed(input) {
-                        self.deferred.remove(&output);
+                        let work = self.deferred.remove(&output).expect("failed check");
+                        for part in work.projections {
+                            self.inference.resolve(part, None);
+                        }
                         self.inference.resolve(output, None);
                     } else {
                         work.remaining -= 1;

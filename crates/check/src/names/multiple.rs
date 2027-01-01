@@ -1,10 +1,10 @@
 //! Evaluate assignment values before unpacking and writing targets left to right.
 
 use super::{
-    Body, calls::top_level, context::Expected, flow::BlockId, indexing::index_context,
-    members::sequence_element, nodes, rules::Rule, words,
+    Body, context::Expected, flow::BlockId, indexing::index_context, members::sequence_element,
+    nodes, rules::Rule, words,
 };
-use crate::{inference::Pending, scalar::Known, types::ValueType};
+use crate::{inference::Pending, scalar::Known, states::TypeState, types::ValueType};
 use report::{Diagnostic, Span};
 use std::{collections::HashSet, ops::Range};
 use syntax::{Element, Node, NodeKind};
@@ -13,8 +13,7 @@ use syntax::{Element, Node, NodeKind};
 pub(super) enum Part<'a> {
     Direct(Node<'a>),
     Item(Node<'a>),
-    Projected(Option<ValueType>),
-    Later(&'static str),
+    Projected(TypeState),
 }
 
 /// Binding data from the already evaluated right-hand side.
@@ -47,18 +46,20 @@ impl<'a> Part<'a> {
                     later: body.later_module(node),
                 }
             }
-            part => {
-                let (ty, later) = match part {
-                    Self::Projected(ty) => (ty, None),
-                    Self::Later(module) => (None, Some(module)),
-                    _ => unreachable!("direct or item was handled above"),
+            Self::Projected(state) => {
+                let (ty, pending, failed, later) = match state.resolve(&body.inference) {
+                    TypeState::Known(ty) => (Some(ty), None, false, None),
+                    TypeState::Open(input) => (None, Some(input), false, None),
+                    TypeState::Failed => (None, None, true, None),
+                    TypeState::Later(module) => (None, None, false, Some(module)),
+                    _ => (None, None, false, None),
                 };
                 Value {
                     ty,
-                    pending: None,
+                    pending,
                     known: None,
                     converted: false,
-                    failed: false,
+                    failed,
                     empty_list: false,
                     site: None,
                     later,
@@ -192,6 +193,17 @@ impl<'a> Multiple<'a> {
                 }
                 body.assign_value(name, kind, value);
             }
+        } else if !value.failed
+            && let Some(input) = value.pending
+        {
+            let target_input = body.open_type(target);
+            body.defer(std::iter::once(input).chain(target_input), move |body| {
+                let actual = body.inference.known(input)?;
+                let expected = body.expression_type(target)?;
+                let actual = body.fit_type(target, actual, &expected, false);
+                body.write_place(target, Some(actual));
+                None
+            });
         } else if !value.failed {
             body.write_place(target, value.ty);
         }
@@ -217,7 +229,9 @@ impl<'a> Multiple<'a> {
                 .iter()
                 .copied()
                 .map(Part::Direct)
-                .chain(std::iter::repeat_with(|| Part::Projected(None)))
+                .chain(std::iter::repeat_with(|| {
+                    Part::Projected(TypeState::Failed)
+                }))
                 .take(self.targets.len())
                 .collect::<Vec<_>>();
             pending.extend(self.targets.iter().copied().zip(parts).rev());
@@ -238,7 +252,10 @@ impl<'a> Multiple<'a> {
                 _ => {
                     if let Some(fields) = record_fields(target) {
                         let start = pending.len();
-                        pending.extend(nodes(fields).map(|field| (field, Part::Projected(None))));
+                        pending.extend(
+                            nodes(fields)
+                                .map(|field| (field, Part::Projected(TypeState::Later("M6")))),
+                        );
                         pending[start..].reverse();
                     } else {
                         writes.push(Write {
@@ -272,7 +289,7 @@ fn unpack<'a>(
     place: Range<u32>,
 ) -> Vec<Part<'a>> {
     let count = targets.len();
-    let (ty, place) = match part {
+    let (state, place) = match part {
         Part::Direct(node) | Part::Item(node) if node.kind() == NodeKind::Tuple => {
             let mut values: Vec<_> = nodes(node).collect();
             if values.len() != count {
@@ -286,31 +303,27 @@ fn unpack<'a>(
             return values
                 .into_iter()
                 .map(Part::Item)
-                .chain(std::iter::repeat_with(|| Part::Projected(None)))
+                .chain(std::iter::repeat_with(|| {
+                    Part::Projected(TypeState::Failed)
+                }))
                 .take(count)
                 .collect();
         }
         Part::Direct(node) | Part::Item(node) => {
-            let ty = body.expression_type(node);
-            let later = body.later_module(node).or_else(|| {
-                match body.type_rule(ty.as_deref()?, true, |base| {
-                    super::collections::tuple_items(base).is_some()
-                        || destructurable_sequence(base).is_some()
-                }) {
-                    Rule::Later(module) => Some(module),
-                    _ => None,
-                }
-            });
-            if let Some(module) = later {
+            let state = body.type_state(node);
+            if let TypeState::Known(ty) = &state
+                && let Rule::Later(module) = body.destructure_rule(ty)
+            {
                 body.leave_to(node, module);
-                return (0..count).map(|_| Part::Later(module)).collect();
+                return (0..count)
+                    .map(|_| Part::Projected(TypeState::Later(module)))
+                    .collect();
             }
-            (ty, node.range())
+            (state, node.range())
         }
-        Part::Projected(ty) => (ty, place),
-        Part::Later(module) => return (0..count).map(|_| Part::Later(module)).collect(),
+        Part::Projected(state) => (state, place),
     };
-    body.destructure_types(ty.as_deref(), count, place)
+    body.project_parts(state, count, place)
         .into_iter()
         .map(Part::Projected)
         .collect()
@@ -338,39 +351,66 @@ fn place_type(body: &Body<'_, '_>, target: Node<'_>) -> Option<ValueType> {
     }
 }
 
-impl Body<'_, '_> {
+impl<'a> Body<'a, '_> {
     pub(super) fn unpack_error(&mut self, place: Range<u32>, message: &str) {
         self.checked
             .diagnostics
             .push(Diagnostic::error("M2034", message).at(Span::new(self.source, place)));
     }
 
-    pub(super) fn destructure_types(
+    fn destructure_rule(&self, ty: &str) -> Rule {
+        self.type_rule(ty, true, |base| {
+            super::collections::tuple_items(base).is_some()
+                || destructurable_sequence(base).is_some()
+        })
+    }
+
+    pub(super) fn project_parts(
         &mut self,
-        ty: Option<&str>,
+        state: TypeState,
         count: usize,
         place: Range<u32>,
-    ) -> Vec<Option<ValueType>> {
-        let Some(ty) = ty else {
-            return vec![None; count];
-        };
-        if let Some(items) = ty
-            .strip_prefix("tuple[")
-            .and_then(|items| items.strip_suffix(']'))
-        {
-            let mut types: Vec<_> = top_level(items, ',')
-                .map(|item| Some(item.trim().into()))
-                .collect();
+    ) -> Vec<TypeState> {
+        match state.resolve(&self.inference) {
+            TypeState::Known(ty) => {
+                if let Rule::Later(module) = self.destructure_rule(&ty) {
+                    vec![TypeState::Later(module); count]
+                } else if let Some(types) = self.destructure_types(&ty, count, place) {
+                    types.into_iter().map(TypeState::Known).collect()
+                } else {
+                    vec![TypeState::Failed; count]
+                }
+            }
+            TypeState::Open(input) => self
+                .defer_parts(input, count, move |body| {
+                    let ty = body.inference.known(input)?;
+                    body.destructure_types(&ty, count, place)
+                })
+                .into_iter()
+                .map(TypeState::Open)
+                .collect(),
+            other => vec![other; count],
+        }
+    }
+
+    fn destructure_types(
+        &mut self,
+        ty: &str,
+        count: usize,
+        place: Range<u32>,
+    ) -> Option<Vec<ValueType>> {
+        if let Some(items) = super::collections::tuple_items(ty) {
+            let types: Vec<_> = items.map(ValueType::from).collect();
             if types.len() != count {
                 self.unpack_error(place, "The number of tuple items must match its targets");
-                types.resize(count, None);
+                return None;
             }
-            types
+            Some(types)
         } else if let Some(element) = destructurable_sequence(ty) {
-            vec![Some(element.into()); count]
+            Some(vec![element.into(); count])
         } else {
             self.unpack_error(place, &format!("Cannot take apart a value of type {ty}"));
-            vec![None; count]
+            None
         }
     }
 }

@@ -626,15 +626,14 @@ impl<'a, 'b> Body<'a, 'b> {
                             if let Some(target) = parts.next() {
                                 skip = Some(target.id());
                                 if kind == Arm {
-                                    let ty = (target.kind() == Name)
-                                        .then(|| self.expression_type(match_subject?))
-                                        .flatten();
-                                    let later = if target.kind() != Name {
-                                        Some("M6")
+                                    let state = if target.kind() == Name {
+                                        match_subject.map_or(TypeState::Missing, |subject| {
+                                            self.type_state(subject)
+                                        })
                                     } else {
-                                        match_subject.and_then(|subject| self.later_module(subject))
+                                        TypeState::Later("M6")
                                     };
-                                    self.bind_pattern(target, ty, None, false, later);
+                                    self.bind_pattern(target, state);
                                 } else if let Some(iterable) = parts.next() {
                                     pattern = Some(PendingPattern {
                                         target,
@@ -740,17 +739,21 @@ impl<'a, 'b> Body<'a, 'b> {
                 if let Some(block) = frame.path.end {
                     self.block = block;
                 }
-                if let Some(input) = self.open_type(iterable) {
+                let state = if let Some(input) = self.open_type(iterable) {
                     let output = self.defer([input], move |body| {
                         body.iterable_element(iterable).ok().flatten()
                     });
-                    self.bind_pattern(pattern.target, None, Some(output), false, None);
+                    TypeState::Open(output)
                 } else {
-                    let element = self.iterable_element(iterable);
-                    let failed = element.is_err();
-                    let later = self.later_module(iterable);
-                    self.bind_pattern(pattern.target, element.ok().flatten(), None, failed, later);
-                }
+                    match self.iterable_element(iterable) {
+                        Ok(Some(ty)) => TypeState::Known(ty),
+                        Err(()) => TypeState::Failed,
+                        Ok(None) => self
+                            .later_module(iterable)
+                            .map_or(TypeState::Missing, TypeState::Later),
+                    }
+                };
+                self.bind_pattern(pattern.target, state);
             }
             let child = frame.children.next();
             if let Some(postfix) = &mut frame.postfix {
@@ -963,63 +966,51 @@ impl<'a, 'b> Body<'a, 'b> {
         }
     }
 
-    fn bind_pattern(
-        &mut self,
-        pattern: Node<'a>,
-        ty: Option<ValueType>,
-        input: Option<Pending>,
-        failed: bool,
-        later: Option<&'static str>,
-    ) {
-        let mut pending = vec![(pattern, ty, input)];
-        while let Some((node, ty, input)) = pending.pop() {
+    fn bind_pattern(&mut self, pattern: Node<'a>, state: TypeState) {
+        let mut pending = vec![(pattern, state)];
+        while let Some((node, state)) = pending.pop() {
             match node.kind() {
                 NodeKind::Name => {
                     if let Some(name) = words(node).next() {
+                        let ty = match &state {
+                            TypeState::Known(ty) => Some(ty.clone()),
+                            _ => None,
+                        };
                         self.declare(name, BindingKind::Fixed, ty);
-                        if let Some(binding) = self
-                            .scopes
-                            .last_mut()
-                            .and_then(|scope| scope.get_mut(name.text()))
-                            && binding
-                                .origin
-                                .is_some_and(|origin| origin.range() == name.range())
-                        {
-                            if failed {
-                                binding.state = TypeState::Failed;
-                            } else if let Some(input) = input {
-                                binding.state = TypeState::Open(input);
-                                self.inference.observe(input, name.range());
-                            } else if matches!(binding.state, TypeState::Missing)
-                                && let Some(module) = later
-                            {
-                                self.defer_binding(name, module);
+                        if let Some(binding) = self.declared_here(name) {
+                            binding.state = state.clone();
+                            match state {
+                                TypeState::Open(input) => {
+                                    self.inference.observe(input, name.range())
+                                }
+                                TypeState::Later(module) => self.defer_binding(name, module),
+                                _ => {}
                             }
                         }
                     }
                 }
-                NodeKind::Paren => {
-                    pending.extend(nodes(node).map(|child| (child, ty.clone(), input)))
-                }
+                NodeKind::Paren => pending.extend(nodes(node).map(|child| (child, state.clone()))),
                 NodeKind::Arguments | NodeKind::Argument | NodeKind::Destructure => {
                     let start = pending.len();
-                    pending.extend(nodes(node).map(|child| (child, None, None)));
+                    pending.extend(nodes(node).map(|child| {
+                        (
+                            child,
+                            match state {
+                                TypeState::Failed | TypeState::Later(_) => state.clone(),
+                                _ => TypeState::Later("M6"),
+                            },
+                        )
+                    }));
                     pending[start..].reverse();
                 }
                 NodeKind::Tuple => {
                     let targets: Vec<_> = nodes(node).collect();
-                    let parts = self.destructure_types(ty.as_deref(), targets.len(), node.range());
-                    pending.extend(
-                        targets
-                            .into_iter()
-                            .zip(parts)
-                            .map(|(child, ty)| (child, ty, None))
-                            .rev(),
-                    );
+                    let parts = self.project_parts(state, targets.len(), node.range());
+                    pending.extend(targets.into_iter().zip(parts).rev());
                 }
                 NodeKind::Alternatives => {
                     if let Some(first) = nodes(node).next() {
-                        pending.push((first, ty, input));
+                        pending.push((first, state));
                     }
                 }
                 _ => {}
