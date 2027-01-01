@@ -79,13 +79,19 @@ impl<'a> Body<'a, '_> {
         first.map(|(_, ty)| ty)
     }
 
-    pub(super) fn require_bool(&mut self, condition: Node<'_>) -> bool {
-        if self.failed.contains(&condition.id()) {
+    pub(super) fn require_bool(&mut self, condition: Node<'a>) -> bool {
+        if self.failed.contains(&condition.id()) || self.later_module(condition).is_some() {
             return false;
         }
         if let Some(ty) = self.expression_type(condition)
             && ty.as_ref() != "bool"
         {
+            if let super::rules::Rule::Later(module) =
+                self.type_rule(&ty, false, |base| base == "bool")
+            {
+                self.leave_to(condition, module);
+                return false;
+            }
             self.checked.diagnostics.push(
                 Diagnostic::error("M2032", format!("Condition requires bool, found {ty}"))
                     .at(Span::new(self.source, condition.range())),
@@ -98,7 +104,7 @@ impl<'a> Body<'a, '_> {
 
     pub(super) fn conditional_type(
         &mut self,
-        node: Node<'_>,
+        node: Node<'a>,
         expected: Option<&Expected>,
     ) -> Option<ValueType> {
         let mut parts = nodes(node);

@@ -21,10 +21,10 @@ impl<'a> Body<'a, '_> {
             TypeState::Failed
         } else if self.never(node) {
             TypeState::Never
-        } else if self.expression_type(node).is_some() {
-            TypeState::Known
         } else if let Some(&(_, module)) = self.later.get(&node.id()) {
             TypeState::Later(module)
+        } else if self.expression_type(node).is_some() {
+            TypeState::Known
         } else if let Some(&pending) = self.pending.get(&node.id()) {
             if self.inference.failed(pending) {
                 TypeState::Failed

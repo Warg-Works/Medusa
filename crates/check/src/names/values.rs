@@ -321,7 +321,7 @@ impl<'a> Body<'a, '_> {
 
     pub(super) fn unary_or_paren(
         &mut self,
-        node: Node<'_>,
+        node: Node<'a>,
         inner: Node<'_>,
         reachable: bool,
     ) -> Option<ValueType> {
@@ -336,7 +336,20 @@ impl<'a> Body<'a, '_> {
                 known
             } else {
                 let operator = tokens(node).next()?;
-                match operator.text() {
+                let op = operator.text();
+                if matches!(op, "+" | "-" | "~" | "not")
+                    && let super::rules::Rule::Later(module) =
+                        self.operator_rule(op, &ty, None, |base, _| match op {
+                            "+" | "-" => super::arithmetic::numeric(base),
+                            "~" => integer_type(base).is_some(),
+                            "not" => base == "bool",
+                            _ => false,
+                        })
+                {
+                    self.leave_to(node, module);
+                    return None;
+                }
+                match op {
                     "+" | "-" => {
                         if !super::arithmetic::numeric(&ty) {
                             self.checked.diagnostics.push(
@@ -397,24 +410,39 @@ impl<'a> Body<'a, '_> {
         Some(ty)
     }
 
-    pub(super) fn check_logic(&mut self, node: Node<'_>) -> Option<ValueType> {
+    pub(super) fn check_logic(&mut self, node: Node<'a>) -> Option<ValueType> {
         let stop = logical(node)?;
         let first = tokens(node).next()?;
         let mut operators = std::iter::once(first).chain(tokens(node));
         let mut value = Some(!stop);
         let mut last = first;
+        let mut later = None;
         for child in nodes(node) {
             last = operators.next().unwrap_or(last);
-            if let Some(ty) = self.expression_type(child)
-                && ty.as_ref() != "bool"
-                && !self.failed.contains(&child.id())
+            if let Some(ty) = self
+                .expression_type(child)
+                .filter(|ty| ty.as_ref() != "bool")
             {
-                self.boolean_error(last, &ty);
-                return None;
+                match self.type_rule(&ty, false, |base| base == "bool") {
+                    super::rules::Rule::Later(module) => {
+                        later.get_or_insert(module);
+                    }
+                    _ if !self.failed.contains(&child.id()) => {
+                        self.boolean_error(last, &ty);
+                        return None;
+                    }
+                    _ => {}
+                }
+            } else if let Some(module) = self.later_module(child) {
+                later.get_or_insert(module);
             }
             if value == Some(!stop) {
                 value = self.known_value(child).and_then(Known::boolean);
             }
+        }
+        if let Some(module) = later {
+            self.leave_to(node, module);
+            return None;
         }
         self.remember_value(node, value.map(Known::Bool));
         Some("bool".into())

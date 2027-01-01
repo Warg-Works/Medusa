@@ -88,10 +88,18 @@ impl<'a> Body<'a, '_> {
             self.element_evidence(owner, value);
         }
         let actual = if compound(operator.text()).is_some() {
+            if let Some(module) = self
+                .later_module(target)
+                .or_else(|| self.later_module(value))
+            {
+                self.leave_to(node, module);
+                return;
+            }
             let (Some(expected), Some(input)) = (expected, self.expression_type(value)) else {
                 return;
             };
-            let Some(result) = self.binary_result(operator, Some(target), value, &expected, &input)
+            let Some(result) =
+                self.binary_result(node, operator, Some(target), value, &expected, &input)
             else {
                 return;
             };

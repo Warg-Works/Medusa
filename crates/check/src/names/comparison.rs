@@ -3,9 +3,9 @@
 use super::{
     Body,
     arithmetic::{arithmetic_input, common_type, numeric},
-    calls::top_level,
     indexing::dictionary,
     members::sequence_element,
+    rules::{Rule, option_inner},
 };
 use crate::{inference::Pending, numbers::integer_type, scalar::Known};
 use report::{Diagnostic, Span};
@@ -16,13 +16,6 @@ use syntax::{Element, Node, NodeKind, Token};
 struct Operator<'a> {
     first: Token<'a>,
     end: u32,
-}
-
-/// The item to compare, or why this checker cannot read the container.
-enum Membership<'a> {
-    Item(&'a str),
-    Later(&'static str),
-    NotContainer,
 }
 
 /// Comparison state shared by the type walk and its short-circuit decisions.
@@ -130,7 +123,10 @@ impl<'a> Body<'a, '_> {
                 self.check_membership(expression, operator, left, right);
                 return (false, None);
             }
-            return (self.comparison_pair(operator.first, left, right), None);
+            return (
+                self.comparison_pair(expression, operator.first, left, right),
+                None,
+            );
         }
         self.literals.hold(left);
         self.literals.hold(right);
@@ -139,11 +135,13 @@ impl<'a> Body<'a, '_> {
                 body.check_membership(expression, operator, left, right)?;
                 Some("bool".into())
             } else {
-                body.comparison_pair(operator.first, left, right);
-                None
+                body.comparison_pair(expression, operator.first, left, right);
+                body.later_module(expression)
+                    .is_none()
+                    .then(|| "bool".into())
             }
         });
-        (false, membership.then_some(pending))
+        (false, Some(pending))
     }
 
     fn check_membership(
@@ -165,12 +163,19 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         let container = self.expression_type(right)?;
-        let actual = match self.membership(&container) {
-            Membership::Later(module) => {
+        let actual = match self.type_rule(&container, true, |base| {
+            base == "str" || membership_item(base).is_some()
+        }) {
+            Rule::Later(module) => {
                 self.leave_to(expression, module);
                 return None;
             }
-            Membership::Item(item) => {
+            Rule::Local if container.as_ref() == "str" => {
+                self.leave_to(expression, "M8");
+                return None;
+            }
+            Rule::Local => {
+                let item = membership_item(&container).expect("known membership type");
                 let actual = self.type_with_peer(left, item, true)?;
                 if actual.as_ref() == item
                     || (integer_type(&actual).is_some() && integer_type(item).is_some())
@@ -182,7 +187,7 @@ impl<'a> Body<'a, '_> {
                 }
                 actual
             }
-            Membership::NotContainer => self.expression_type(left)?,
+            Rule::Refused => self.expression_type(left)?,
         };
         let name = if operator.first.text() == "not" {
             "not in"
@@ -199,53 +204,68 @@ impl<'a> Body<'a, '_> {
         None
     }
 
-    fn membership<'t>(&self, ty: &'t str) -> Membership<'t> {
-        let mut inner = ty;
-        let mut optional = false;
-        loop {
-            let answer = if top_level(inner, '|').nth(1).is_some() {
-                Membership::Later("M6")
-            } else if let Some(base) = inner
-                .strip_suffix('?')
-                .or_else(|| inner.strip_prefix("option[")?.strip_suffix(']'))
-            {
-                inner = base;
-                optional = true;
-                continue;
-            } else if let Some(item) = sequence_element(inner)
-                .or_else(|| dictionary(inner).map(|(key, _)| key))
-                .or_else(|| inner.strip_prefix("set[")?.strip_suffix(']'))
-                .or((inner == "bytes").then_some("u8"))
-            {
-                Membership::Item(item)
-            } else if inner == "str" {
-                Membership::Later("M8")
-            } else if matches!(inner.split('[').next(), Some("tensor" | "vec" | "matrix")) {
-                Membership::Later("M12")
-            } else if self
-                .local(inner)
-                .is_some_and(|binding| binding.later == Some("M7"))
-            {
-                Membership::Later("M7")
-            } else if let Some(module) = self.headers.get(inner).and_then(|header| header.later) {
-                Membership::Later(module)
-            } else {
-                Membership::NotContainer
-            };
-            return if optional && !matches!(answer, Membership::NotContainer) {
-                Membership::Later("M6")
-            } else {
-                answer
-            };
-        }
-    }
-
-    fn comparison_pair(&mut self, operator: Token<'a>, left: Node<'a>, right: Node<'a>) -> bool {
+    fn comparison_pair(
+        &mut self,
+        expression: Node<'a>,
+        operator: Token<'a>,
+        left: Node<'a>,
+        right: Node<'a>,
+    ) -> bool {
         let op = operator.text();
-        if !matches!(op, "<" | "<=" | ">" | ">=" | "==" | "!=")
-            || self.failed.contains(&left.id())
-            || self.failed.contains(&right.id())
+        if self.failed.contains(&left.id()) || self.failed.contains(&right.id()) {
+            return false;
+        }
+        if let Some(module) = self.later_module(left).or_else(|| self.later_module(right)) {
+            self.leave_to(expression, module);
+            self.literals.hold(left);
+            self.literals.hold(right);
+            return false;
+        }
+        let identity = op == "is";
+        let equality = matches!(op, "==" | "!=");
+        let (a, b) = (self.expression_type(left), self.expression_type(right));
+        // `None` can be an operand of an absence test before it has a value type.
+        if identity
+            && [a.as_deref(), b.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|ty| option_inner(ty).is_some())
         {
+            self.leave_to(expression, "M6");
+            return false;
+        }
+        let (Some(a), Some(b)) = (a, b) else {
+            return false;
+        };
+        match self.operator_rule(op, &a, Some(&b), |a, b| {
+            let b = b.expect("comparison operand");
+            if identity || (numeric(a) && numeric(b)) {
+                true
+            } else if (self.types.is_nominal(a) || self.types.is_nominal(b)) && !equality {
+                false
+            } else {
+                a == b && (a != "bool" || equality)
+            }
+        }) {
+            Rule::Later(module) => {
+                self.leave_to(expression, module);
+                self.literals.hold(left);
+                self.literals.hold(right);
+                return false;
+            }
+            Rule::Refused
+                if !identity
+                    && (self.type_view(&a).wrapper.is_some()
+                        || self.type_view(&b).wrapper.is_some()
+                        || (!equality
+                            && (self.types.is_nominal(&a) || self.types.is_nominal(&b)))) =>
+            {
+                self.operator_type_error(operator, "compatible comparable operands", &a, &b);
+                return false;
+            }
+            _ => {}
+        }
+        if identity {
             return false;
         }
         let Some(peer) = self.peer_type([left, right]) else {
@@ -285,4 +305,11 @@ impl<'a> Body<'a, '_> {
         }
         false
     }
+}
+
+fn membership_item(ty: &str) -> Option<&str> {
+    sequence_element(ty)
+        .or_else(|| dictionary(ty).map(|(key, _)| key))
+        .or_else(|| ty.strip_prefix("set[")?.strip_suffix(']'))
+        .or((ty == "bytes").then_some("u8"))
 }

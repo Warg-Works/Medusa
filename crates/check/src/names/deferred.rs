@@ -65,9 +65,13 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
             return false;
         }
         let output = self.defer(inputs, move |body| {
-            let ty = check(body)?;
-            body.evaluate(node, ty.clone());
-            Some(ty)
+            let ty = check(body);
+            if let Some(ty) = &ty {
+                body.evaluate(node, ty.clone());
+            } else {
+                body.inherit_undecided(node);
+            }
+            ty
         });
         self.remember_pending(node, output);
         true

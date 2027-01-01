@@ -1,6 +1,6 @@
 //! Select a lossless common scalar type without widening either source binding.
 
-use super::{Body, bits::integer_bits, nodes, tokens, words};
+use super::{Body, bits::integer_bits, nodes, rules::Rule, tokens, words};
 use crate::{
     numbers::integer_type,
     scalar::{Integer, Known},
@@ -118,9 +118,20 @@ impl<'a> Body<'a, '_> {
             }
             let op = operator.text();
             let integer_pair = integer_type(&ty).is_some() && integer_type(&right_ty).is_some();
-            if (integer_bits(op) && !integer_pair) || !numeric(&ty) || !numeric(&right_ty) {
+            if op == "@"
+                || (integer_bits(op) && !integer_pair)
+                || !numeric(&ty)
+                || !numeric(&right_ty)
+            {
                 ty = self
-                    .binary_result(operator, first_pair.then_some(left), right, &ty, &right_ty)?
+                    .binary_result(
+                        node,
+                        operator,
+                        first_pair.then_some(left),
+                        right,
+                        &ty,
+                        &right_ty,
+                    )?
                     .into();
                 first_pair = false;
                 known = None;
@@ -168,8 +179,14 @@ impl<'a> Body<'a, '_> {
                 }
             }
             let right_ty = self.expression_type(right)?;
-            let common =
-                self.binary_result(operator, first_pair.then_some(left), right, &ty, &right_ty)?;
+            let common = self.binary_result(
+                node,
+                operator,
+                first_pair.then_some(left),
+                right,
+                &ty,
+                &right_ty,
+            )?;
             if first_pair {
                 known = self.known_value(first);
             }
@@ -189,6 +206,7 @@ impl<'a> Body<'a, '_> {
 
     pub(super) fn binary_result<'t>(
         &mut self,
+        expression: Node<'a>,
         operator: Token<'_>,
         left: Option<Node<'a>>,
         right: Node<'a>,
@@ -197,26 +215,24 @@ impl<'a> Body<'a, '_> {
     ) -> Option<&'t str> {
         let op = operator.text().trim_end_matches('=');
         let action = arithmetic_action(op)?;
-        let integers = integer_type(a).is_some() && integer_type(b).is_some();
-        let expected = if (integer_bits(op) || matches!(op, "//" | "%")) && !integers {
-            Some("integer operands")
-        } else if op == "+" && a == "str" && b == "str" {
-            return Some("str");
-        } else if !numeric(a) || !numeric(b) {
-            Some(if op == "+" {
-                "numeric operands or two strings"
+        if let Some(expected) = binary_requirement(op, a, b) {
+            if let Rule::Later(module) = self.operator_rule(op, a, Some(b), |a, b| {
+                binary_requirement(op, a, b.expect("binary operand")).is_none()
+            }) {
+                self.leave_to(expression, module);
+                if let Some(left) = left {
+                    self.literals.hold(left);
+                }
+                self.literals.hold(right);
             } else {
-                "numeric operands"
-            })
-        } else if op == "/" && integers {
-            Some("a floating operand")
-        } else {
-            None
-        };
-        if let Some(expected) = expected {
-            self.operator_type_error(operator, expected, a, b);
+                self.operator_type_error(operator, expected, a, b);
+            }
             return None;
         }
+        if op == "+" && a == "str" && b == "str" {
+            return Some("str");
+        }
+        let integers = integer_type(a).is_some() && integer_type(b).is_some();
         if matches!(op, "<<" | ">>") || (op == "**" && integers) {
             return Some(a);
         }
@@ -293,11 +309,33 @@ impl<'a> Body<'a, '_> {
     }
 }
 
+fn binary_requirement(op: &str, a: &str, b: &str) -> Option<&'static str> {
+    let integers = integer_type(a).is_some() && integer_type(b).is_some();
+    if op == "@" {
+        Some("tensor, vector or matrix operands")
+    } else if (integer_bits(op) || matches!(op, "//" | "%")) && !integers {
+        Some("integer operands")
+    } else if op == "+" && a == "str" && b == "str" {
+        None
+    } else if !numeric(a) || !numeric(b) {
+        Some(if op == "+" {
+            "numeric operands or two strings"
+        } else {
+            "numeric operands"
+        })
+    } else if op == "/" && integers {
+        Some("a floating operand")
+    } else {
+        None
+    }
+}
+
 pub(super) fn arithmetic_action(operator: &str) -> Option<&'static str> {
     Some(match operator {
         "+" => "Adding",
         "-" => "Subtracting",
         "*" => "Multiplying",
+        "@" => "Multiplying tensors",
         "/" | "//" => "Dividing",
         "%" => "Taking the remainder of",
         "**" => "Raising a power of",

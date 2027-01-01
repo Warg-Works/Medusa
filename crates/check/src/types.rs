@@ -13,6 +13,8 @@ pub(super) type ValueType = Arc<str>;
 pub(super) struct TypeNames<'a> {
     aliases: HashMap<&'a str, Option<ValueType>>,
     distinct: HashMap<&'a str, Option<ValueType>>,
+    refinements: HashSet<&'a str>,
+    nominals: HashSet<&'a str>,
     file_names: HashSet<&'a str>,
 }
 
@@ -41,6 +43,8 @@ impl<'a> TypeNames<'a> {
         let mut types = Self {
             aliases: HashMap::new(),
             distinct: HashMap::new(),
+            refinements: HashSet::new(),
+            nominals: HashSet::new(),
             file_names: declarations
                 .iter()
                 .flat_map(|&node| {
@@ -86,6 +90,11 @@ impl<'a> TypeNames<'a> {
                 }
                 NodeKind::Type => {
                     types.distinct.insert(name.text(), None);
+                    if nodes(node).any(|part| part.kind() == NodeKind::Suite) {
+                        types.refinements.insert(name.text());
+                    } else {
+                        types.nominals.insert(name.text());
+                    }
                     if let Some(base) = nodes(node)
                         .find(|part| {
                             !matches!(part.kind(), NodeKind::Attribute | NodeKind::Generics)
@@ -94,6 +103,9 @@ impl<'a> TypeNames<'a> {
                     {
                         bases.push((name.text(), base));
                     }
+                }
+                NodeKind::Record | NodeKind::Component | NodeKind::Enum => {
+                    types.nominals.insert(name.text());
                 }
                 _ => {}
             }
@@ -283,6 +295,16 @@ impl<'a> TypeNames<'a> {
 
     pub(super) fn distinct_base(&self, name: &str) -> Option<&str> {
         self.distinct.get(name)?.as_deref()
+    }
+
+    pub(super) fn refinement_base(&self, name: &str) -> Option<&str> {
+        self.refinements
+            .contains(name)
+            .then(|| self.distinct_base(name))?
+    }
+
+    pub(super) fn is_nominal(&self, name: &str) -> bool {
+        self.nominals.contains(name)
     }
 }
 

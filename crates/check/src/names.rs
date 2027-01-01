@@ -29,6 +29,7 @@ mod joins;
 mod literals;
 mod members;
 mod multiple;
+mod rules;
 mod signatures;
 mod undecided;
 mod values;
@@ -132,6 +133,7 @@ pub(super) fn check(
         syntax_errors,
     );
     let records = members::Records::collect(&declarations, &headers, &types);
+    let operators = rules::Operators::collect(&declarations, &signatures, &types);
     let ordered_ids: HashSet<_> = constant_order.iter().map(|node| node.id()).collect();
     let ordered = constant_order.into_iter().chain(
         declarations
@@ -147,6 +149,7 @@ pub(super) fn check(
                 signatures: &signatures,
                 types: &types,
                 records: &records,
+                operators: &operators,
                 checked,
                 syntax_errors,
                 scopes: Vec::new(),
@@ -401,6 +404,7 @@ struct Body<'a, 'b> {
     signatures: &'b HashMap<usize, Signature<'a>>,
     types: &'b TypeNames<'a>,
     records: &'b members::Records<'a>,
+    operators: &'b rules::Operators<'a>,
     checked: &'b mut Checked,
     syntax_errors: &'b [u32],
     scopes: Vec<Scope<'a>>,
@@ -1823,6 +1827,10 @@ pub(super) fn builtin(name: &str) -> bool {
             | "result"
             | "shared"
             | "weak"
+            | "ptr"
+            | "cell"
+            | "atomic"
+            | "mutex"
             | "array"
             | "tuple"
             | "list"
