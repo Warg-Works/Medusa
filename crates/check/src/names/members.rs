@@ -717,7 +717,9 @@ impl<'a> Body<'a, '_> {
                             |element| format!("list[{element}]").into(),
                         )
                     }),
-                    "is_empty" => Some("bool".into()),
+                    "is_empty" => self
+                        .check_builtin_arguments(member, args, &[])
+                        .then(|| "bool".into()),
                     "append" => self.list_append(chain, member, args, list_element(receiver)?),
                     _ => {
                         self.leave_to(chain, library_module(receiver));

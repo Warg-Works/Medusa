@@ -170,7 +170,7 @@ impl<'a> Path<'a> {
     ) {
         use NodeKind::*;
         if let Some(comparison) = &mut self.comparison {
-            comparison.operand(body, child);
+            comparison.operand(body, parent, child);
         }
         let end = if self.attached { end } else { None };
         match (parent.kind(), child.kind()) {
@@ -190,14 +190,18 @@ impl<'a> Path<'a> {
     }
 
     pub(super) fn finish(&mut self, body: &mut Body<'a, '_>, node: Node<'a>) {
-        if let Some(comparison) = &self.comparison {
-            body.remember_value(node, comparison.result());
-        }
         if let Some(merge) = self.merge {
             if let Some(end) = self.end {
                 body.graph.jump(end, merge);
             }
             self.end = body.graph.after(merge);
+        }
+        if let Some(comparison) = &mut self.comparison {
+            body.remember_value(node, comparison.result());
+            if let Some(end) = self.end {
+                body.block = end;
+            }
+            comparison.postpone_result(body, node);
         }
     }
 }

@@ -869,6 +869,9 @@ impl<'a, 'b> Body<'a, 'b> {
         if let Some(generics) = child(node, Generics) {
             for name in nodes(generics).filter_map(|item| words(item).next()) {
                 self.declare(name, BindingKind::Fixed, None);
+                if let Some(binding) = self.declared_here(name) {
+                    binding.later = Some("M7");
+                }
             }
         }
         if matches!(node.kind(), Function | Closure) {
@@ -1245,7 +1248,11 @@ impl<'a, 'b> Body<'a, 'b> {
                     self.arithmetic_type(node, expected.as_deref(), reachable)
                 }
             }
-            NodeKind::Comparison => Some("bool".into()),
+            NodeKind::Comparison
+                if self.later_module(node).is_none() && self.open_type(node).is_none() =>
+            {
+                Some("bool".into())
+            }
             NodeKind::Conditional
             | NodeKind::Match
             | NodeKind::List
