@@ -16,6 +16,7 @@ mod bits;
 mod calls;
 mod casts;
 mod comparison;
+mod conditions;
 mod context;
 mod deferred;
 mod division;
@@ -839,7 +840,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     binding.known = known;
                 }
             } else if let Some(rhs) = children.nth(1) {
-                self.assign(name, kind, rhs);
+                self.assign(name, kind, rhs, reachable);
             }
         }
         let ty = match node.kind() {
@@ -885,21 +886,18 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
             }
             NodeKind::Comparison => Some("bool".into()),
-            NodeKind::Conditional => {
-                let mut branches = nodes(node);
-                if let (Some(first), Some(test), Some(last)) =
-                    (branches.next(), branches.next(), branches.next())
-                {
-                    let selected = self
-                        .known_value(test)
-                        .and_then(Known::boolean)
-                        .map(|yes| if yes { first } else { last });
-                    self.remember_value(node, selected.and_then(|arm| self.known_value(arm)));
-                    self.expression_type(first)
-                        .filter(|ty| self.expression_type(last).as_ref() == Some(ty))
-                } else {
-                    None
+            NodeKind::Conditional => self.conditional_type(node, expected),
+            NodeKind::If | NodeKind::ElseIf | NodeKind::While => {
+                if let Some(condition) = nodes(node).next() {
+                    self.require_bool(condition);
                 }
+                None
+            }
+            NodeKind::Arm | NodeKind::Clause => {
+                if let Some(condition) = conditions::guard(node) {
+                    self.require_bool(condition);
+                }
+                None
             }
             NodeKind::List => self.list_literal(node),
             NodeKind::Tuple if nodes(node).next().is_none() => Some("unit".into()),
@@ -928,7 +926,7 @@ impl<'a, 'b> Body<'a, 'b> {
         }
     }
 
-    fn assign(&mut self, name: Token<'a>, kind: BindingKind, rhs: Node<'_>) {
+    fn assign(&mut self, name: Token<'a>, kind: BindingKind, rhs: Node<'_>, reachable: bool) {
         let spelling = name.text();
         if spelling == "_" {
             return;
@@ -946,7 +944,8 @@ impl<'a, 'b> Body<'a, 'b> {
             .rev()
             .find_map(|scope| scope.get_mut(spelling))
         {
-            if binding.kind == BindingKind::Variable
+            if reachable
+                && binding.kind == BindingKind::Variable
                 && ty.is_some()
                 && (binding.ty.is_none() || self.conversions.contains(&rhs.id()))
             {

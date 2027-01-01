@@ -172,6 +172,14 @@ example = "Argument enabled has type i64, expected bool"
 meaning = "A reachable exit does not return the declared result type."
 example = "Function enabled can reach its end without returning bool"
 
+[M2032]
+meaning = "A condition is not Boolean."
+example = "Condition requires bool, found i64"
+
+[M2033]
+meaning = "The two arms of a conditional expression do not have compatible types."
+example = "Conditional expression has arms of type i64 and bool"
+
 [M6001]
 meaning = "The native library and compiler disagree on a required version."
 example = "The native library has LLVM 22.1, but Medusa needs LLVM 23.1."
