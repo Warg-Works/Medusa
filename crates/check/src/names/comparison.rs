@@ -95,11 +95,8 @@ impl<'a> Comparison<'a> {
         if self.waiting.is_empty() {
             return;
         }
-        let pending = body.defer(std::mem::take(&mut self.waiting), move |body| {
-            if matches!(body.type_state(expression), TypeState::Later(_)) {
-                return None;
-            }
-            Some("bool".into())
+        let pending = body.defer_check(std::mem::take(&mut self.waiting), move |body| {
+            body.run_value_check(expression, |_| Some("bool".into()))
         });
         body.remember_pending(expression, pending);
     }
@@ -127,14 +124,15 @@ impl<'a> Body<'a, '_> {
         }
         self.literals.hold(left);
         self.literals.hold(right);
-        let pending = self.defer(inputs, move |body| {
-            if membership {
-                body.check_membership(expression, operator, left, right)?;
+        let pending = self.defer_check(inputs, move |body| {
+            body.run_value_check(expression, |body| {
+                if membership {
+                    body.check_membership(expression, operator, left, right)?;
+                } else {
+                    body.comparison_pair(expression, operator.first, left, right);
+                }
                 Some("bool".into())
-            } else {
-                body.comparison_pair(expression, operator.first, left, right);
-                (!matches!(body.type_state(expression), TypeState::Later(_))).then(|| "bool".into())
-            }
+            })
         });
         (false, Some(pending))
     }
@@ -270,6 +268,14 @@ impl<'a> Body<'a, '_> {
             _ => {}
         }
         if identity {
+            return false;
+        }
+        if equality
+            && a != b
+            && super::list_element(&a).is_some()
+            && super::list_element(&b).is_some()
+        {
+            self.operator_type_error(operator, "lists of the same type", &a, &b);
             return false;
         }
         let Some(peer) = self.peer_type([left, right]) else {

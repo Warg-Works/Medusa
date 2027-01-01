@@ -6,13 +6,13 @@ use super::{
 };
 use crate::{
     inference::{Pending, Ready},
-    states::TypeState,
+    states::{CheckResult, Stop, TypeState},
     types::ValueType,
 };
 use std::collections::HashSet;
 use syntax::Node;
 
-type Check<'a, 'b> = Box<dyn FnOnce(&mut Body<'a, 'b>) -> Option<ValueType> + 'b>;
+type Check<'a, 'b> = Box<dyn FnOnce(&mut Body<'a, 'b>) -> CheckResult + 'b>;
 
 /// One check scheduled once, with one notification per distinct unresolved input.
 pub(super) struct Deferred<'a, 'b> {
@@ -48,7 +48,7 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
             }
         }
         if open.is_empty() {
-            check(self).map_or(TypeState::NoValue, TypeState::Known)
+            TypeState::checked(check(self).ok_or(Stop::NoValue))
         } else {
             TypeState::Open(self.defer(open, check))
         }
@@ -58,6 +58,14 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
         &mut self,
         inputs: impl IntoIterator<Item = Pending>,
         check: impl FnOnce(&mut Self) -> Option<ValueType> + 'b,
+    ) -> Pending {
+        self.defer_check(inputs, move |body| check(body).ok_or(Stop::Failed))
+    }
+
+    pub(super) fn defer_check(
+        &mut self,
+        inputs: impl IntoIterator<Item = Pending>,
+        check: impl FnOnce(&mut Self) -> CheckResult + 'b,
     ) -> Pending {
         let inputs: HashSet<_> = inputs.into_iter().collect();
         debug_assert!(!inputs.is_empty());
@@ -112,15 +120,36 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
         if inputs.is_empty() {
             return false;
         }
-        let output = self.defer(inputs, move |body| {
-            let ty = check(body);
-            if ty.is_none() {
-                body.inherit_undecided(node);
-            }
-            ty
+        let output = self.defer_check(inputs, move |body| {
+            body.run_value_check(node, |body| {
+                let ty = check(body);
+                if ty.is_none() {
+                    body.inherit_undecided(node);
+                }
+                ty
+            })
         });
         self.remember_pending(node, output);
         true
+    }
+
+    /// Preserve the stop written by an expression check when its result is saved.
+    pub(super) fn run_value_check(
+        &mut self,
+        node: Node<'_>,
+        check: impl FnOnce(&mut Self) -> Option<ValueType>,
+    ) -> CheckResult {
+        let errors = self.checked.diagnostics.len();
+        let result = check(self);
+        if self.checked.diagnostics.len() != errors {
+            return Err(Stop::Failed);
+        }
+        match self.states.at(node) {
+            TypeState::Failed => Err(Stop::Failed),
+            TypeState::Never => Err(Stop::Never),
+            TypeState::Later(module) => Err(Stop::Later(module)),
+            _ => result.ok_or(Stop::NoValue),
+        }
     }
 
     pub(super) fn settle_open_types(&mut self) {
@@ -133,6 +162,10 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                     argument,
                     site,
                 } => {
+                    if let Some(Stop::Later(module)) = self.inference.stopped(argument) {
+                        self.inference.list_may_need(receiver, module);
+                        continue;
+                    }
                     let ty = self.inference.known(argument);
                     let failed = self.inference.failed(argument);
                     self.inference
@@ -142,12 +175,17 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                     let Some(work) = self.deferred.get_mut(&output) else {
                         continue;
                     };
-                    if self.inference.failed(input) {
-                        let work = self.deferred.remove(&output).expect("failed check");
+                    let stop = if self.inference.failed(input) {
+                        Some(Stop::Failed)
+                    } else {
+                        self.inference.stopped(input)
+                    };
+                    if let Some(stop) = stop {
+                        let work = self.deferred.remove(&output).expect("stopped check");
                         for part in work.projections {
-                            self.inference.resolve(part, None);
+                            self.inference.resolve_check(part, Err(stop));
                         }
-                        self.inference.resolve(output, None);
+                        self.inference.resolve_check(output, Err(stop));
                     } else {
                         work.remaining -= 1;
                         if work.remaining == 0 {
@@ -156,7 +194,7 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                             self.late_slot = Some(output);
                             let result = (work.check)(self);
                             self.late_slot = None;
-                            self.inference.resolve(output, result);
+                            self.inference.resolve_check(output, result);
                         }
                     }
                 }

@@ -26,6 +26,32 @@ pub(super) fn match_values(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
 }
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn check_fallback(&mut self, node: Node<'a>) -> Option<ValueType> {
+        let mut operands = nodes(node);
+        let left = operands.next()?;
+        let right = operands.next()?;
+        let operator = tokens(node).next()?;
+        match self.type_state(left) {
+            TypeState::Known(ty) => {
+                if self.types.is_option(&ty) {
+                    self.leave_to(node, "M6");
+                    self.hold_peer_literals([right], "M6");
+                } else {
+                    self.checked.diagnostics.push(
+                        Diagnostic::error(
+                            "M2014",
+                            format!("?? requires an optional value, found {ty}"),
+                        )
+                        .at(Span::new(self.source, operator.range())),
+                    );
+                }
+            }
+            TypeState::Later(module) => self.leave_to(node, module),
+            _ => {}
+        }
+        None
+    }
+
     pub(super) fn check_condition(&mut self, condition: Node<'a>) {
         if let TypeState::Open(input) = self.type_state(condition) {
             self.defer([input], move |body| {

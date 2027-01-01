@@ -10,6 +10,17 @@ use std::{
 };
 use syntax::Node;
 
+/// Why a completed check did not produce a type.
+#[derive(Clone, Copy)]
+pub(super) enum Stop {
+    NoValue,
+    Failed,
+    Never,
+    Later(&'static str),
+}
+
+pub(super) type CheckResult = Result<ValueType, Stop>;
+
 /// A value's state before the graph and occurrence table are published.
 #[derive(Clone)]
 pub(super) enum TypeState {
@@ -23,12 +34,28 @@ pub(super) enum TypeState {
 }
 
 impl TypeState {
+    pub(super) fn checked(result: CheckResult) -> Self {
+        match result {
+            Ok(ty) => Self::Known(ty),
+            Err(Stop::NoValue) => Self::NoValue,
+            Err(Stop::Failed) => Self::Failed,
+            Err(Stop::Never) => Self::Never,
+            Err(Stop::Later(module)) => Self::Later(module),
+        }
+    }
+
     pub(super) fn resolve(&self, inference: &Inference<'_>) -> Self {
         match self {
             Self::Open(pending) if inference.failed(*pending) => Self::Failed,
-            Self::Open(pending) => inference
-                .known(*pending)
-                .map_or_else(|| self.clone(), Self::Known),
+            Self::Open(pending) => {
+                if let Some(stop) = inference.stopped(*pending) {
+                    Self::checked(Err(stop))
+                } else {
+                    inference
+                        .known(*pending)
+                        .map_or_else(|| self.clone(), Self::Known)
+                }
+            }
             _ => self.clone(),
         }
     }

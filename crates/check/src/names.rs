@@ -1343,6 +1343,19 @@ impl<'a, 'b> Body<'a, 'b> {
                     self.check_logic(node)
                 }
             }
+            NodeKind::Binary
+                if tokens(node)
+                    .next()
+                    .is_some_and(|token| token.text() == "??") =>
+            {
+                if self.defer_value(node, nodes(node).take(1), move |body| {
+                    body.check_fallback(node)
+                }) {
+                    None
+                } else {
+                    self.check_fallback(node)
+                }
+            }
             NodeKind::Binary => {
                 if let TypeState::Later(module) = self.first_later(nodes(node)) {
                     self.hold_peer_literals(nodes(node), module);
@@ -1583,11 +1596,39 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     fn assign(&mut self, name: Token<'a>, kind: BindingKind, rhs: Node<'a>) {
-        let expected = self.local(name.text()).and_then(|binding| {
-            match binding.state.resolve(&self.inference) {
-                TypeState::Known(ty) => Some(ty),
-                _ => None,
-            }
+        let prior = self
+            .local(name.text())
+            .map(|binding| binding.state.resolve(&self.inference));
+        if let Some(TypeState::Open(prior)) = prior
+            && self.literals.untyped(rhs).is_some()
+        {
+            self.literals.hold(rhs);
+            let pending = self.defer_check([prior], move |body| {
+                body.run_value_check(rhs, |body| {
+                    let ty = body.inference.known(prior)?;
+                    body.literal_context(rhs, Some(&ty));
+                    body.type_for_contract(rhs, &ty)
+                })
+            });
+            self.assign_value(
+                name,
+                kind,
+                multiple::Value {
+                    ty: None,
+                    pending: Some(pending),
+                    known: self.known_value(rhs),
+                    converted: false,
+                    failed: false,
+                    empty_list: false,
+                    site: Some(rhs.range()),
+                    later: None,
+                },
+            );
+            return;
+        }
+        let expected = prior.and_then(|state| match state {
+            TypeState::Known(ty) => Some(ty),
+            _ => None,
         });
         let value = multiple::Part::Direct(rhs).value(self, expected.as_deref());
         self.assign_value(name, kind, value);

@@ -198,6 +198,17 @@ impl<'a> Postfix<'a> {
             self.pending = None;
             return;
         }
+        if self.direct
+            && part.kind() == NodeKind::Brackets
+            && child.is_some_and(|next| next.kind() == NodeKind::Arguments)
+            && self.base.kind() == NodeKind::Name
+            && self.base.text() == "parse"
+            && body.local("parse").is_none()
+            && !body.headers.contains_key("parse")
+        {
+            self.end = part.range().end;
+            return;
+        }
         if part.kind() == NodeKind::Member
             && child.is_some_and(|child| child.kind() == NodeKind::Arguments)
         {
@@ -376,7 +387,9 @@ impl<'a> Postfix<'a> {
             )
             .collect();
         if inputs.is_empty() {
-            self.ty = self.check_link(body, link);
+            self.ty = body
+                .run_value_check(self.chain, |body| self.check_link(body, link))
+                .ok();
             return;
         }
         if link.part.kind() == NodeKind::Brackets
@@ -427,21 +440,19 @@ impl<'a> Postfix<'a> {
             body.literals.hold(value);
         }
         let mut prefix = self.clone();
-        self.pending = Some(body.defer(inputs, move |body| {
-            let errors = body.checked.diagnostics.len();
-            if let Some(receiver) = receiver {
-                prefix.ty = body.inference.known(receiver);
-                if link.part.kind() == NodeKind::Arguments {
-                    if prefix.check_constant_list_write(body, link.part) {
-                        return None;
+        self.pending = Some(body.defer_check(inputs, move |body| {
+            body.run_value_check(prefix.chain, |body| {
+                if let Some(receiver) = receiver {
+                    prefix.ty = body.inference.known(receiver);
+                    if link.part.kind() == NodeKind::Arguments {
+                        if prefix.check_constant_list_write(body, link.part) {
+                            return None;
+                        }
+                        prefix.bind_late(body, link.part, link.local.or(prefix.origin));
                     }
-                    prefix.bind_late(body, link.part, link.local.or(prefix.origin));
                 }
-            }
-            let ty = prefix.check_link(body, link);
-            (body.checked.diagnostics.len() == errors)
-                .then_some(ty)
-                .flatten()
+                prefix.check_link(body, link)
+            })
         }));
         self.member = None;
         self.ty = None;
@@ -878,14 +889,32 @@ impl<'a> Body<'a, '_> {
             }
             return self.extremum(arguments);
         }
-        let mut supplied = nodes(arguments);
-        let input = supplied
-            .next()
-            .and_then(|value| match self.type_state(value) {
-                TypeState::Known(ty) => Some(ty),
-                _ => None,
-            });
-        builtin_result(name, input.as_deref(), supplied.next().is_none()).map(ValueType::from)
+        let mut supplied = nodes(arguments).filter_map(super::argument_value);
+        let first = supplied.next();
+        let input = first.and_then(|value| match self.type_state(value) {
+            TypeState::Known(ty) => Some(ty),
+            _ => None,
+        });
+        let single = supplied.next().is_none();
+        let result = builtin_result(name, input.as_deref(), single).map(ValueType::from);
+        if name == "sum"
+            && single
+            && result.is_none()
+            && let (Some(value), Some(ty)) = (first, input)
+        {
+            if ty.starts_with("set[") {
+                self.leave_to(chain, "M8");
+            } else {
+                self.argument_type_error(
+                    value,
+                    Some("values"),
+                    "a collection of numbers",
+                    &ty,
+                    None,
+                );
+            }
+        }
+        result
     }
 
     fn call_value(

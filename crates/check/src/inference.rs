@@ -4,6 +4,7 @@ use crate::types::ValueType;
 use crate::{
     Checked,
     numbers::{Number, integer_type},
+    states::{CheckResult, Stop},
 };
 use report::{Diagnostic, Source, Span};
 use std::{collections::VecDeque, ops::Range, sync::Arc};
@@ -35,7 +36,7 @@ enum VariableKind<'a> {
         evidence: Option<Evidence>,
         nested: Option<(Pending, Range<u32>)>,
     },
-    Operation(Option<ValueType>),
+    Operation(Option<CheckResult>),
 }
 
 /// An element's type, its shared list spelling and the first evidence for it.
@@ -148,6 +149,13 @@ impl<'a> Inference<'a> {
 
     pub(super) fn failed(&self, pending: Pending) -> bool {
         self.variables[self.root(pending).index].failed
+    }
+
+    pub(super) fn stopped(&self, pending: Pending) -> Option<Stop> {
+        match &self.variables[self.root(pending).index].kind {
+            VariableKind::Operation(Some(Err(stop))) => Some(*stop),
+            _ => None,
+        }
     }
 
     pub(super) fn element(&self, pending: Pending) -> Option<Pending> {
@@ -422,7 +430,7 @@ impl<'a> Inference<'a> {
     }
 
     pub(super) fn wait_for(&mut self, input: Pending, work: Ready<'a>) {
-        if self.known(input).is_some() || self.failed(input) {
+        if self.known(input).is_some() || self.failed(input) || self.stopped(input).is_some() {
             self.ready.push_back(work);
         } else {
             let input = self.root(input);
@@ -441,10 +449,14 @@ impl<'a> Inference<'a> {
     }
 
     pub(super) fn resolve(&mut self, pending: Pending, ty: Option<ValueType>) {
+        self.resolve_check(pending, ty.ok_or(Stop::Failed));
+    }
+
+    pub(super) fn resolve_check(&mut self, pending: Pending, answer: CheckResult) {
         let var = &mut self.variables[pending.index];
         if let VariableKind::Operation(result) = &mut var.kind {
-            var.failed = ty.is_none();
-            *result = ty;
+            var.failed = matches!(answer, Err(Stop::Failed));
+            *result = Some(answer);
             self.release(pending);
         }
     }
@@ -593,7 +605,7 @@ impl Variable<'_> {
         }
         match &self.kind {
             VariableKind::List { evidence, .. } => Some(evidence.as_ref()?.projected(pending)),
-            VariableKind::Operation(ty) => ty.as_ref(),
+            VariableKind::Operation(ty) => ty.as_ref()?.as_ref().ok(),
         }
     }
 }
