@@ -26,6 +26,7 @@ pub(super) struct TypeNames<'a> {
     table: RefCell<Table>,
     aliases: HashMap<&'a str, Option<TypeId>>,
     generic_aliases: HashSet<&'a str>,
+    failed_names: HashSet<&'a str>,
     distinct: HashMap<&'a str, Option<ValueType>>,
     refinements: HashSet<&'a str>,
     nominals: HashSet<&'a str>,
@@ -61,6 +62,7 @@ impl<'a> TypeNames<'a> {
             table: RefCell::new(Table::default()),
             aliases: HashMap::new(),
             generic_aliases: HashSet::new(),
+            failed_names: HashSet::new(),
             distinct: HashMap::new(),
             refinements: HashSet::new(),
             nominals: HashSet::new(),
@@ -83,12 +85,20 @@ impl<'a> TypeNames<'a> {
         let mut indices = HashMap::new();
         let mut names_seen = HashSet::new();
         let mut bases = Vec::new();
+        let mut type_dependencies = HashMap::<&str, Vec<&str>>::new();
         for &node in declarations {
             let Some(name) = declaration_name(node) else {
                 continue;
             };
             if !names_seen.insert(name.text()) {
                 continue;
+            }
+            for used in declaration_type_references(node) {
+                if !builtin(used) && !types.file_names.contains(used) {
+                    types.failed_names.insert(name.text());
+                } else {
+                    type_dependencies.entry(used).or_default().push(name.text());
+                }
             }
             match node.kind() {
                 NodeKind::Alias => {
@@ -137,6 +147,16 @@ impl<'a> TypeNames<'a> {
                     types.traits.insert(name.text());
                 }
                 _ => {}
+            }
+        }
+        let mut poisoned: Vec<_> = types.failed_names.iter().copied().collect();
+        while let Some(name) = poisoned.pop() {
+            if let Some(dependents) = type_dependencies.remove(name) {
+                poisoned.extend(
+                    dependents
+                        .into_iter()
+                        .filter(|&name| types.failed_names.insert(name)),
+                );
             }
         }
         for alias in &mut aliases {
@@ -289,6 +309,10 @@ impl<'a> TypeNames<'a> {
         })
     }
 
+    pub(super) fn failed_type_name(&self, name: &str) -> bool {
+        self.failed_names.contains(name) || self.aliases.get(name).is_some_and(Option::is_none)
+    }
+
     fn lower(&self, node: Node<'_>) -> Option<TypeId> {
         let mut table = self.table.borrow_mut();
         let mut work = vec![Lower::Visit(node, false)];
@@ -299,6 +323,9 @@ impl<'a> TypeNames<'a> {
                     let node = ungroup(node);
                     if node.kind() == NodeKind::Name {
                         let name = node.text();
+                        if !path && self.failed_names.contains(name) {
+                            return None;
+                        }
                         let id = if !path && let Some(alias) = self.aliases.get(name) {
                             (*alias)?
                         } else {
@@ -334,7 +361,9 @@ impl<'a> TypeNames<'a> {
     }
 
     pub(super) fn cast_target(&self, name: &str) -> Option<ValueType> {
-        if let Some(alias) = self.aliases.get(name) {
+        if self.failed_names.contains(name) {
+            None
+        } else if let Some(alias) = self.aliases.get(name) {
             Some(self.table.borrow().text((*alias)?).clone())
         } else if self.distinct.contains_key(name) || scalar_type(name) {
             Some(scalar_name(name).into())
@@ -524,6 +553,29 @@ fn is_union(node: Node<'_>) -> bool {
     tokens(node)
         .filter(|token| token.kind() != TokenKind::Newline)
         .all(|token| token.text() == "|")
+}
+
+fn declaration_type_references(node: Node<'_>) -> impl Iterator<Item = &str> {
+    let body = matches!(node.kind(), NodeKind::Alias | NodeKind::Type)
+        .then(|| {
+            nodes(node).find(|part| {
+                !matches!(
+                    part.kind(),
+                    NodeKind::Attribute | NodeKind::Generics | NodeKind::Suite
+                )
+            })
+        })
+        .flatten();
+    let parameters: HashSet<_> = nodes(node)
+        .find(|part| part.kind() == NodeKind::Generics)
+        .into_iter()
+        .flat_map(nodes)
+        .filter_map(|parameter| crate::names::words(parameter).next().map(Token::text))
+        .collect();
+    body.into_iter()
+        .flat_map(type_references)
+        .map(Node::text)
+        .filter(move |name| !parameters.contains(name))
 }
 
 fn type_references(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {

@@ -104,11 +104,15 @@ pub(super) fn check(
             };
             let constant = declaration.kind() == NodeKind::Constant
                 && value_name(name.text()) == ValueName::Constant;
-            let constant_type = constant
-                .then(|| annotated_value(declaration).and_then(|(ty, _)| types.annotation(ty)))
+            let constant_annotation = constant
+                .then(|| annotated_value(declaration).map(|(ty, _)| ty))
                 .flatten();
-            let failed_initializer =
-                constant && damaged_initializer(declaration, syntax_errors).is_some();
+            let constant_type = constant_annotation
+                .filter(|&ty| types.known_annotation(ty, |_| false))
+                .and_then(|ty| types.annotation(ty));
+            let failed_initializer = constant
+                && (damaged_initializer(declaration, syntax_errors).is_some()
+                    || (constant_annotation.is_some() && constant_type.is_none()));
             if let Some(earlier) = register(
                 &mut headers,
                 name,
@@ -181,9 +185,10 @@ pub(super) fn check(
                     let name = declaration_name(declaration)?;
                     let value = nodes(declaration).last()?;
                     let known = match annotated_value(declaration) {
-                        Some((annotation, _)) => types
+                        Some((annotation, _)) if !body.has_failure(annotation) => types
                             .annotation(annotation)
                             .and_then(|ty| body.initializer_value(name, value, &ty)),
+                        Some(_) => None,
                         None => body.known_value(value),
                     };
                     let ty = match body.type_state(value) {
@@ -492,6 +497,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                 .last()
                                 .is_some_and(|frame| call_base(frame.node, node));
                             if header.failed_initializer
+                                || self.types.failed_type_name(name)
                                 || signature.is_some_and(|signature| signature.failed_type)
                             {
                                 self.mark_failed(node);
@@ -1190,6 +1196,12 @@ impl<'a, 'b> Body<'a, 'b> {
                 );
                 self.mark_failed(node);
                 failed = true;
+            } else if node.kind() == NodeKind::Name
+                && self.local(node.text()).is_none()
+                && self.types.failed_type_name(node.text())
+            {
+                self.mark_failed(node);
+                failed = true;
             }
             pending.extend(nodes(node));
         }
@@ -1256,9 +1268,11 @@ impl<'a, 'b> Body<'a, 'b> {
                 return;
             };
             if node.kind() == NodeKind::Field {
-                let ty = children
-                    .next()
+                let annotation = children.next();
+                let ty = annotation
+                    .filter(|&annotation| !self.has_failure(annotation))
                     .and_then(|annotation| self.types.annotation(annotation));
+                let failed_type = annotation.is_some() && ty.is_none();
                 let known = children
                     .next()
                     .and_then(|value| self.initializer_value(name, value, ty.as_deref()?));
@@ -1280,6 +1294,9 @@ impl<'a, 'b> Body<'a, 'b> {
                         .origin
                         .is_some_and(|origin| origin.range() == name.range())
                 {
+                    if failed_type {
+                        binding.state = TypeState::Failed;
+                    }
                     binding.known = known.filter(|_| kind == BindingKind::Constant);
                 }
             } else if let Some(rhs) = children.nth(1) {

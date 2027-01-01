@@ -91,7 +91,7 @@ impl<'a> Signature<'a> {
             })
         };
         for entry in &mut entries {
-            if !known(entry.annotation) {
+            if entry.ty.is_none() || !known(entry.annotation) {
                 entry.ty = None;
                 entry.failed_type = true;
             }
@@ -102,7 +102,7 @@ impl<'a> Signature<'a> {
             || Some("unit".into()),
             |node| (!bad_result).then(|| types.annotation(node)).flatten(),
         );
-        let failed_type = bad_result || entries.iter().any(|entry| entry.failed_type);
+        let failed_type = result.is_none() || entries.iter().any(|entry| entry.failed_type);
         let callable_type = if generics.is_empty() {
             result
                 .as_deref()

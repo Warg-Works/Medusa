@@ -89,6 +89,12 @@ impl<'a> Body<'a, '_> {
         Some(match parent.kind() {
             Field | Constant | Parameter => {
                 let (annotation, value) = annotated_value(parent)?;
+                if !self
+                    .types
+                    .known_annotation(annotation, |name| self.local(name).is_some())
+                {
+                    return None;
+                }
                 (
                     Route::One(value.id()),
                     Expected::literal(self.types.annotation(annotation)?)

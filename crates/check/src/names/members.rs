@@ -13,7 +13,7 @@ use super::{
 use crate::states::TypeState;
 use crate::types::{TypeNames, ValueType};
 use report::{Diagnostic, Span};
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::ops::Range;
 use syntax::{Node, NodeKind, Token, TokenKind};
 
@@ -59,6 +59,11 @@ impl<'a> Records<'a> {
                 continue;
             }
             let mut fields = HashMap::new();
+            let type_parameters: HashSet<_> = child(record, NodeKind::Generics)
+                .into_iter()
+                .flat_map(nodes)
+                .filter_map(|parameter| words(parameter).next().map(Token::text))
+                .collect();
             let mut levels = Vec::new();
             if let Some(suite) = child(record, NodeKind::Suite) {
                 levels.push(nodes(suite));
@@ -77,6 +82,11 @@ impl<'a> Records<'a> {
                             entry.insert(Member {
                                 ty: nodes(member)
                                     .find(|node| node.kind() != NodeKind::Attribute)
+                                    .filter(|&annotation| {
+                                        types.known_annotation(annotation, |name| {
+                                            name == "Self" || type_parameters.contains(name)
+                                        })
+                                    })
                                     .and_then(|annotation| types.annotation(annotation)),
                                 name,
                                 method: false,
@@ -961,7 +971,11 @@ impl<'a> Body<'a, '_> {
         if let Some(fields) = self.records.0.get(receiver) {
             if let Some(field) = fields.get(name) {
                 let Some(ty) = field.ty.clone() else {
-                    self.leave_to(chain, "M6");
+                    if field.method {
+                        self.leave_to(chain, "M6");
+                    } else {
+                        self.mark_failed(chain);
+                    }
                     return None;
                 };
                 let Some(args) = args else { return Some(ty) };
