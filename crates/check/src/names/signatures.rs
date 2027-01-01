@@ -8,7 +8,7 @@ use crate::states::TypeState;
 use crate::{
     declarations::compile_time,
     has_syntax_error, intact_parameters,
-    types::{TypeNames, ValueType},
+    types::{TypeNames, TypePosition, ValueType, type_positions},
 };
 use report::{Diagnostic, Span};
 use std::{collections::HashSet, ops::Range};
@@ -86,6 +86,11 @@ impl<'a> Signature<'a> {
         }
         let parameter_names: HashSet<_> = entries.iter().map(|entry| entry.name.text()).collect();
         let known = |annotation| {
+            if type_positions(annotation, false).any(|(node, position)| {
+                parameter_names.contains(node.text()) && position != TypePosition::Dimension
+            }) {
+                return false;
+            }
             types.known_annotation(annotation, |name| {
                 local(name) || parameter_names.contains(name)
             })
@@ -247,7 +252,10 @@ impl<'a> Body<'a, '_> {
         let Some(name) = words(node).last() else {
             return;
         };
-        if self.has_failure(value) || has_syntax_error(node, self.syntax_errors) {
+        if self.has_failure(annotation)
+            || self.has_failure(value)
+            || has_syntax_error(node, self.syntax_errors)
+        {
             return;
         }
         let pure = compile_time(

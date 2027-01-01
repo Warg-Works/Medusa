@@ -147,7 +147,7 @@ fn fp8(name: &str) -> bool {
 }
 
 /// These named tensor options describe placement, not value-name references.
-fn tensor_option(node: Node<'_>) -> bool {
+pub(super) fn tensor_option(node: Node<'_>) -> bool {
     node.kind() == NodeKind::Argument
         && words(node)
             .next()

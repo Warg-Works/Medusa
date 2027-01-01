@@ -4,7 +4,7 @@ use crate::declarations::{ValueName, check_constants, value_name};
 use crate::inference::{Inference, Pending};
 use crate::scalar::Known;
 use crate::states::{Site, States, TypeState};
-use crate::types::{TypeNames, ValueType, scalar_name};
+use crate::types::{TypeNames, TypePosition, ValueType, scalar_name, type_positions};
 use crate::{Checked, has_syntax_error, syntax_error_in};
 use flow::{BlockId, OperationKind, OperationType};
 use report::{Diagnostic, Source, Span};
@@ -967,6 +967,12 @@ impl<'a, 'b> Body<'a, 'b> {
                         .as_ref()
                         .and_then(|multiple| multiple.context(self, node))
                         .or_else(|| {
+                            if matches!(frame.node.kind(), Field | Constant | Parameter)
+                                && annotated_value(frame.node)
+                                    .is_some_and(|(annotation, _)| self.has_failure(annotation))
+                            {
+                                return None;
+                            }
                             frame
                                 .child_context
                                 .as_ref()
@@ -1376,7 +1382,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     .then_some(NonValueName::Type)
             };
         }
-        if matches!(name, "checked" | "wrapping" | "saturating" | "memory") {
+        if builtin_module(name) {
             Some(NonValueName::Module)
         } else {
             builtin_type_name(name).then_some(NonValueName::Type)
@@ -1513,6 +1519,9 @@ impl<'a, 'b> Body<'a, 'b> {
                 .then(|| crate::types::dimensions_start(name))
                 .flatten();
             for (i, item) in nodes(group).enumerate() {
+                if direct && name == "tensor" && crate::availability::tensor_option(item) {
+                    continue;
+                }
                 self.check_type_position(item, dimensions.is_some_and(|first| i >= first));
                 if self.has_failure(item) {
                     self.mark_failed(group);
@@ -1527,52 +1536,51 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     fn check_type_position(&mut self, annotation: Node<'a>, dimension: bool) {
-        let mut pending = vec![annotation];
-        let mut tensor_options = HashSet::new();
         let mut failed = false;
-        while let Some(node) = pending.pop() {
-            self.states.set(node, TypeState::NoValue);
-            if tensor_options.contains(&node.id()) {
+        self.states.set(annotation, TypeState::NoValue);
+        for (node, position) in type_positions(annotation, dimension) {
+            if has_syntax_error(node, self.syntax_errors) {
                 continue;
             }
-            if node.kind() == NodeKind::Chain {
-                tensor_options.extend(crate::availability::tensor_options(node).map(Node::id));
-                if let Some(inner) = crate::types::write_type_argument(node) {
-                    pending.push(inner);
-                    continue;
+            let name = node.text();
+            let local = self.local(name);
+            let invalid = if let Some(binding) = local {
+                (position != TypePosition::Dimension
+                    && binding.kind != BindingKind::TypeParameter
+                    && !(name == "Self" && binding.origin.is_none()))
+                .then_some((
+                    binding.origin,
+                    if binding.kind == BindingKind::Constant {
+                        "constant"
+                    } else {
+                        "variable"
+                    },
+                ))
+            } else {
+                self.types.value_name_in_type(name, position)
+            };
+            let diagnostic = if let Some((declared, kind)) = invalid {
+                let mut error =
+                    Diagnostic::error("M2036", format!("{name} is a {kind}, not a type"))
+                        .at(Span::new(self.source, node.range()));
+                if let Some(declared) = declared {
+                    error = error
+                        .with_related("Declared here", Span::new(self.source, declared.range()));
                 }
-            }
-            if node.kind() == NodeKind::Name
-                && !builtin(node.text())
-                && self.local(node.text()).is_none()
-                && !self.headers.contains_key(node.text())
-                && !has_syntax_error(node, self.syntax_errors)
-            {
-                self.checked.diagnostics.push(
-                    Diagnostic::error("M2002", format!("Unknown name {}", node.text()))
+                Some(error)
+            } else if local.is_none() && !builtin(name) && !self.headers.contains_key(name) {
+                Some(
+                    Diagnostic::error("M2002", format!("Unknown name {name}"))
                         .at(Span::new(self.source, node.range())),
-                );
-                self.mark_failed(node);
-                failed = true;
-            } else if node.kind() == NodeKind::Name
-                && self.local(node.text()).is_none()
-                && self.types.failed_type_name(node.text())
-            {
-                self.mark_failed(node);
-                failed = true;
-            }
-            pending.extend(nodes(node));
-        }
-        for (name, declared, kind) in self.types.invalid_type_names(annotation, dimension) {
-            if self.local(name.text()).is_none() && !has_syntax_error(name, self.syntax_errors) {
-                self.checked.diagnostics.push(
-                    Diagnostic::error("M2036", format!("{} is a {kind}, not a type", name.text()))
-                        .at(Span::new(self.source, name.range()))
-                        .with_related("Declared here", Span::new(self.source, declared.range())),
-                );
-                self.mark_failed(name);
-                failed = true;
-            }
+                )
+            } else if local.is_some() || !self.types.failed_type_name(name) {
+                continue;
+            } else {
+                None
+            };
+            self.checked.diagnostics.extend(diagnostic);
+            self.mark_failed(node);
+            failed = true;
         }
         if failed {
             self.mark_failed(annotation);
@@ -2434,7 +2442,8 @@ fn annotation_child(parent: Node<'_>, node: Node<'_>) -> bool {
     let is_node = |part: Node<'_>| part.id() == node.id();
     match parent.kind() {
         Function => context::function_values(parent).0.is_some_and(is_node),
-        Field | Parameter | Type | Alias => first().is_some_and(is_node),
+        Field | Parameter | Type | Alias | Enum => first().is_some_and(is_node),
+        Generic => tokens(parent).any(|token| token.text() == ":") && first().is_some_and(is_node),
         Constant => tokens(parent).any(|token| token.text() == ":") && first().is_some_and(is_node),
         Record | Component | Trait | Impl => !matches!(node.kind(), Attribute | Generics | Suite),
         _ => false,
@@ -2500,7 +2509,11 @@ fn explicit_type_prelude(name: &str) -> bool {
     matches!(name, "parse" | "bitcast" | "project" | "sizeof" | "alignof")
 }
 
-fn builtin_type_name(name: &str) -> bool {
+pub(super) fn builtin_module(name: &str) -> bool {
+    matches!(name, "checked" | "wrapping" | "saturating" | "memory")
+}
+
+pub(super) fn builtin_type_name(name: &str) -> bool {
     crate::types::scalar_type(name)
         || matches!(
             name,

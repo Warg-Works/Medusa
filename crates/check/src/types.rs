@@ -1,7 +1,10 @@
 //! Expand transparent aliases and preserve the identity of distinct scalar types.
 
 use crate::has_syntax_error;
-use crate::names::{builtin, declaration_name, import_names, nodes, tokens};
+use crate::names::{
+    builtin, builtin_module, builtin_type_name, declaration_name, import_names, nodes, tokens,
+    words,
+};
 use report::{Diagnostic, Source, Span};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -80,15 +83,8 @@ impl<'a> TypeNames<'a> {
             component_traits: HashMap::new(),
             value_names: declarations
                 .iter()
-                .filter_map(|&node| {
-                    let kind = match node.kind() {
-                        NodeKind::Function => "function",
-                        NodeKind::Constant => "constant",
-                        _ => return None,
-                    };
-                    let name = declaration_name(node)?;
-                    Some((name.text(), (name, kind)))
-                })
+                .copied()
+                .flat_map(value_declarations)
                 .collect(),
             file_names: declarations
                 .iter()
@@ -114,9 +110,9 @@ impl<'a> TypeNames<'a> {
             if !names_seen.insert(name.text()) {
                 continue;
             }
-            for (used, dimension) in declaration_type_references(node) {
+            for (used, position) in declaration_type_references(node) {
                 if (!builtin(used) && !types.file_names.contains(used))
-                    || types.value_name_in_type(used, dimension).is_some()
+                    || types.value_name_in_type(used, position).is_some()
                 {
                     types.failed_names.insert(name.text());
                 } else {
@@ -305,26 +301,33 @@ impl<'a> TypeNames<'a> {
     }
 
     pub(super) fn annotation(&self, node: Node<'_>) -> Option<ValueType> {
-        if self.invalid_type_names(node, false).next().is_some() {
+        if type_positions(node, false)
+            .any(|(name, position)| self.value_name_in_type(name.text(), position).is_some())
+        {
             return None;
         }
         self.lower(node)
     }
 
-    pub(super) fn invalid_type_names<'n>(
+    pub(super) fn value_name_in_type(
         &self,
-        node: Node<'n>,
-        dimension: bool,
-    ) -> impl Iterator<Item = (Node<'n>, Token<'a>, &'static str)> {
-        type_positions(node, dimension).filter_map(|(name, dimension)| {
-            let (declared, kind) = self.value_name_in_type(name.text(), dimension)?;
-            Some((name, declared, kind))
-        })
-    }
-
-    fn value_name_in_type(&self, name: &str, dimension: bool) -> Option<(Token<'a>, &'static str)> {
-        let &(declared, kind) = self.value_names.get(name)?;
-        (!dimension || kind != "constant").then_some((declared, kind))
+        name: &str,
+        position: TypePosition,
+    ) -> Option<(Option<Token<'a>>, &'static str)> {
+        let (declared, kind) = if let Some(&(declared, kind)) = self.value_names.get(name) {
+            (Some(declared), kind)
+        } else if self.file_names.contains(name) || builtin_type_name(name) || !builtin(name) {
+            return None;
+        } else if builtin_module(name) {
+            (None, "module")
+        } else {
+            (None, "function")
+        };
+        match (position, kind) {
+            (TypePosition::Dimension, "constant") | (TypePosition::Qualifier, "module") => None,
+            (TypePosition::Qualifier, _) if name == "std" && declared.is_none() => None,
+            _ => Some((declared, kind)),
+        }
     }
 
     pub(super) fn is_declared_type(&self, name: &str) -> bool {
@@ -591,9 +594,11 @@ impl<'a> TypeNames<'a> {
     }
 
     pub(super) fn known_annotation(&self, node: Node<'_>, local: impl Fn(&str) -> bool) -> bool {
-        type_references(node).all(|node| {
+        type_positions(node, false).all(|(node, position)| {
             let name = node.text();
-            builtin(name) || self.file_names.contains(name) || local(name)
+            local(name)
+                || ((builtin(name) || self.file_names.contains(name))
+                    && self.value_name_in_type(name, position).is_none())
         })
     }
 
@@ -928,7 +933,25 @@ fn is_union(node: Node<'_>) -> bool {
         .all(|token| token.text() == "|")
 }
 
-fn declaration_type_references(node: Node<'_>) -> impl Iterator<Item = (&str, bool)> {
+fn value_declarations(node: Node<'_>) -> impl Iterator<Item = (&str, (Token<'_>, &'static str))> {
+    let (names, kind) = match node.kind() {
+        NodeKind::Function => (declaration_name(node).into_iter().collect(), "function"),
+        NodeKind::Constant => (declaration_name(node).into_iter().collect(), "constant"),
+        NodeKind::Import
+            if words(node)
+                .next()
+                .is_some_and(|word| word.text() == "import") =>
+        {
+            (import_names(node), "module")
+        }
+        _ => (Vec::new(), ""),
+    };
+    names
+        .into_iter()
+        .map(move |name| (name.text(), (name, kind)))
+}
+
+fn declaration_type_references(node: Node<'_>) -> impl Iterator<Item = (&str, TypePosition)> {
     let body = matches!(node.kind(), NodeKind::Alias | NodeKind::Type)
         .then(|| {
             nodes(node).find(|part| {
@@ -947,20 +970,31 @@ fn declaration_type_references(node: Node<'_>) -> impl Iterator<Item = (&str, bo
         .collect();
     body.into_iter()
         .flat_map(|node| type_positions(node, false))
-        .map(|(name, dimension)| (name.text(), dimension))
+        .map(|(name, position)| (name.text(), position))
         .filter(move |(name, _)| !parameters.contains(name))
 }
 
-/// A name in a built-in shape position can refer to a constant rather than a type.
-fn type_positions(node: Node<'_>, dimension: bool) -> impl Iterator<Item = (Node<'_>, bool)> {
-    let mut work = vec![(node, dimension, None)];
+/// Shape positions can refer to sizes, and qualified paths can begin with modules.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TypePosition {
+    Type,
+    Dimension,
+    Qualifier,
+}
+
+pub(super) fn type_positions(
+    node: Node<'_>,
+    dimension: bool,
+) -> impl Iterator<Item = (Node<'_>, TypePosition)> {
+    use TypePosition::{Dimension, Qualifier, Type};
+    let mut work = vec![(node, if dimension { Dimension } else { Type }, None)];
     std::iter::from_fn(move || {
-        while let Some((node, dimension, dimensions_from)) = work.pop() {
+        while let Some((node, position, dimensions_from)) = work.pop() {
             if node.kind() == NodeKind::Name {
-                return Some((node, dimension));
+                return Some((node, position));
             }
             if let Some(inner) = write_type_argument(node) {
-                work.push((inner, dimension, None));
+                work.push((inner, position, None));
                 continue;
             }
             let mut children = nodes(node).peekable();
@@ -969,7 +1003,9 @@ fn type_positions(node: Node<'_>, dimension: bool) -> impl Iterator<Item = (Node
                 .then(|| children.peek().copied())
                 .flatten()
                 .filter(|base| base.kind() == NodeKind::Name)
-                .and_then(|base| dimensions_start(base.text()));
+                .and_then(|base| {
+                    dimensions_start(base.text()).map(|first| (first, base.text() == "tensor"))
+                });
             let mut index = 0;
             while let Some(child) = children.next() {
                 let qualified_prefix = node.kind() == NodeKind::Chain
@@ -977,15 +1013,22 @@ fn type_positions(node: Node<'_>, dimension: bool) -> impl Iterator<Item = (Node
                     && children
                         .peek()
                         .is_some_and(|link| link.kind() == NodeKind::Member);
-                if !qualified_prefix {
+                if !dimensions_from
+                    .is_some_and(|(_, tensor)| tensor && crate::availability::tensor_option(child))
+                {
+                    let position = if position == Dimension
+                        || dimensions_from.is_some_and(|(first, _)| index >= first)
+                    {
+                        Dimension
+                    } else if qualified_prefix {
+                        Qualifier
+                    } else {
+                        Type
+                    };
                     work.push((
                         child,
-                        dimension || dimensions_from.is_some_and(|first| index >= first),
-                        if child.kind() == NodeKind::Brackets {
-                            shape
-                        } else {
-                            None
-                        },
+                        position,
+                        shape.filter(|_| child.kind() == NodeKind::Brackets),
                     ));
                 }
                 index += 1;
