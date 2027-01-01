@@ -89,7 +89,7 @@ impl<'a> Body<'a, '_> {
             }
             let ty = self.type_with_contract(value, expected)?;
             if let Some((earlier, earlier_ty)) = &first {
-                if ty != *earlier_ty {
+                if !self.types.same(ty, *earlier_ty) {
                     if self.types.applied_generic_alias(earlier_ty)
                         || self.types.applied_generic_alias(&ty)
                     {
@@ -227,7 +227,7 @@ impl<'a> Body<'a, '_> {
             // The result's contract owns a mismatch on an as-yet untyped list.
             return Some(empty);
         }
-        if a != b {
+        if !self.types.same(a, b) {
             if self.types.applied_generic_alias(&a) || self.types.applied_generic_alias(&b) {
                 self.leave_to(node, "M7");
                 return None;

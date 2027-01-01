@@ -90,16 +90,16 @@ impl<'a> Body<'a, '_> {
         expected: &ValueType,
         literal: bool,
     ) -> Rule {
-        if actual == expected {
+        if self.types.same(*actual, *expected) {
             return Rule::Local;
         }
         let mut pairs = vec![(*actual, *expected, None)];
         let mut seen = HashSet::new();
         while let Some((actual, expected, wrapper)) = pairs.pop() {
-            if actual == expected {
+            if self.types.same(actual, expected) {
                 return wrapper.map_or(Rule::Local, Rule::Later);
             }
-            if !seen.insert((actual, expected)) {
+            if !seen.insert((self.types.canonical(actual), self.types.canonical(expected))) {
                 continue;
             }
             if self.types.applied_generic_alias(&actual)
@@ -326,7 +326,7 @@ impl TypeNames<'_> {
         let mut leaves = Vec::new();
         let mut seen = HashSet::new();
         while let Some(ty) = stack.pop() {
-            if !seen.insert(ty) {
+            if !seen.insert(self.canonical(ty)) {
                 continue;
             }
             match self.rule_parts(&ty) {

@@ -1284,7 +1284,7 @@ impl<'a> Body<'a, '_> {
         }
         let value = append_argument(args)?;
         if let Some(actual) = self.type_for_contract(value, expected)
-            && actual != *expected
+            && !self.types.same(actual, *expected)
         {
             let mut error = Diagnostic::error(
                 "M2008",

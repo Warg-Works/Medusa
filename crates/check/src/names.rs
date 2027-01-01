@@ -152,7 +152,7 @@ pub(super) fn check(
             && let Some(ty) = &signature.callable_type
         {
             flexible_calls
-                .entry(*ty)
+                .entry(types.canonical(*ty))
                 .and_modify(|first| *first = (*first).min(id))
                 .or_insert(id);
         }
@@ -373,6 +373,7 @@ fn signature<'a>(
                     } else {
                         types
                             .annotation(node)
+                            .map(|ty| types.canonical(ty))
                             .map_or_else(|| Syntax(node.text()), Type)
                     });
                 }
@@ -2087,7 +2088,7 @@ impl<'a, 'b> Body<'a, 'b> {
             }
             if let Some(expected) = &current
                 && let Some(actual) = &ty
-                && actual != expected
+                && !self.types.same(*actual, *expected)
                 && !failed
                 && !retyping
             {
@@ -2105,7 +2106,8 @@ impl<'a, 'b> Body<'a, 'b> {
                         .get_mut(spelling)
                         .expect("existing binding");
                     if retyping
-                        && !matches!(&state, TypeState::Known(ty) if Some(ty) == current.as_ref())
+                        && !matches!(&state, TypeState::Known(ty)
+                            if current.is_some_and(|current| self.types.same(*ty, current)))
                     {
                         binding.type_origin = Some(name);
                     }
@@ -2131,14 +2133,20 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.defer(inputs, move |body| {
                     let actual = body.inference.known(output)?;
                     let operation = match previous.resolve(&body.inference) {
-                        TypeState::Known(previous) if previous == actual => OperationKind::Assign,
+                        TypeState::Known(previous) if body.types.same(previous, actual) => {
+                            OperationKind::Assign
+                        }
                         _ => OperationKind::Retype,
                     };
                     body.operation(operation, name.range(), origin, OperationType::At(site));
                     None
                 });
             } else {
-                let operation = if retyping && ty != current {
+                let operation = if retyping
+                    && match (ty, current) {
+                        (Some(ty), Some(current)) => !self.types.same(ty, current),
+                        _ => ty != current,
+                    } {
                     OperationKind::Retype
                 } else {
                     OperationKind::Assign

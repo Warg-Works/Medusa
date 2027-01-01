@@ -61,6 +61,37 @@ pub(super) enum Form {
     Syntax(Box<[Piece]>),
 }
 
+impl Form {
+    fn canonicalize(&mut self, part: impl Fn(&mut TypeId)) {
+        match self {
+            Self::Name(_) | Self::Number(_) | Self::Open => {}
+            Self::Option(inner, spelling) => {
+                part(inner);
+                *spelling = OptionSpelling::Suffix;
+            }
+            Self::Input(_, ty, _) | Self::Pack(ty) | Self::Write(ty) | Self::Dyn(ty) => part(ty),
+            Self::Qualified(root, member) => {
+                part(root);
+                part(member);
+            }
+            Self::Apply(base, args)
+            | Self::GenericAlias(base, args)
+            | Self::Callable(_, args, base) => {
+                part(base);
+                args.iter_mut().for_each(part);
+            }
+            Self::Union(parts) | Self::Delimited(_, parts) => parts.iter_mut().for_each(part),
+            Self::Syntax(pieces) => {
+                for piece in pieces {
+                    if let Piece::Part(ty) = piece {
+                        part(ty);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A list of type arguments or callable inputs before its parent consumes it.
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum Delimiter {
@@ -92,6 +123,7 @@ pub(crate) struct Table {
 /// A form and its lazily rendered text; only output consumers read the text.
 struct Entry {
     form: Arc<Form>,
+    canonical: TypeId,
     bytes: usize,
     first: Option<char>,
     has_generic_alias: bool,
@@ -148,12 +180,37 @@ impl Table {
         self.entries[id.0].has_open
     }
 
+    pub(crate) fn canonical(&self, id: TypeId) -> TypeId {
+        self.entries[id.0].canonical
+    }
+
     pub(super) fn intern(&mut self, form: Form) -> TypeId {
         if let Some(&id) = self.indices.get(&form) {
             return id;
         }
-        let id = TypeId(self.entries.len());
         let pieces = self.pieces(&form);
+        let canonical = if matches!(form, Form::Option(_, OptionSpelling::Brackets))
+            || pieces
+                .iter()
+                .any(|piece| matches!(piece, Piece::Part(ty) if self.canonical(*ty) != *ty))
+        {
+            // Every child already has its canonical entry, even in a deep alias.
+            let mut normalized = form.clone();
+            normalized.canonicalize(|ty| *ty = self.canonical(*ty));
+            Some(if let Some(&id) = self.indices.get(&normalized) {
+                id
+            } else {
+                let parts = self.pieces(&normalized);
+                self.insert(normalized, parts, None)
+            })
+        } else {
+            None
+        };
+        self.insert(form, pieces, canonical)
+    }
+
+    fn insert(&mut self, form: Form, pieces: Vec<Piece>, canonical: Option<TypeId>) -> TypeId {
+        let id = TypeId(self.entries.len());
         let has_generic_alias = matches!(form, Form::GenericAlias(..))
             || pieces
                 .iter()
@@ -176,6 +233,7 @@ impl Table {
         self.indices.insert(form.clone(), id);
         self.entries.push(Entry {
             form,
+            canonical: canonical.unwrap_or(id),
             bytes,
             first,
             has_generic_alias,

@@ -361,7 +361,7 @@ impl<'a> Body<'a, '_> {
             if let Some((place, ty)) = value {
                 match &first {
                     None => first = Some((place, ty)),
-                    Some((_, first_ty)) if first_ty != &ty => {
+                    Some((_, first_ty)) if !self.types.same(*first_ty, ty) => {
                         conflict.get_or_insert((place, ty));
                     }
                     _ => {}
@@ -531,7 +531,7 @@ fn compare_path<'a>(
 fn types_disagree(inference: &Inference<'_, '_>, a: &Binding<'_>, b: &Binding<'_>) -> bool {
     matches!(
         (a.state.resolve(inference), b.state.resolve(inference)),
-        (TypeState::Known(a), TypeState::Known(b)) if a != b
+        (TypeState::Known(a), TypeState::Known(b)) if !inference.same_known_type(a, b)
     )
 }
 

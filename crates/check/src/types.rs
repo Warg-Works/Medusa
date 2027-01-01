@@ -511,6 +511,14 @@ impl<'a> TypeNames<'a> {
             .unwrap_or_else(|| self.table.borrow_mut().intern(Form::Name(name.into())))
     }
 
+    pub(super) fn canonical(&self, ty: ValueType) -> TypeId {
+        self.table.borrow().canonical(ty)
+    }
+
+    pub(super) fn same(&self, left: ValueType, right: ValueType) -> bool {
+        left == right || self.canonical(left) == self.canonical(right)
+    }
+
     pub(super) fn with_name<T>(&self, ty: &ValueType, f: impl FnOnce(&str) -> T) -> Option<T> {
         self.table.borrow().name(*ty).map(f)
     }
@@ -682,7 +690,7 @@ impl<'a> TypeNames<'a> {
         self.with_name(component, |name| {
             self.component_traits
                 .get(name)
-                .is_some_and(|traits| traits.contains(trait_type))
+                .is_some_and(|traits| traits.iter().any(|&ty| self.same(ty, *trait_type)))
         })
         .unwrap_or(false)
     }

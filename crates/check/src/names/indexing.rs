@@ -84,7 +84,7 @@ impl<'a> Body<'a, '_> {
                 };
                 Some((parts.get(offset)?.clone(), false))
             }
-            Shape::Dict(key, value) if matches!(self.type_state(index), TypeState::Known(ty) if ty == *key) => {
+            Shape::Dict(key, value) if matches!(self.type_state(index), TypeState::Known(ty) if self.types.same(ty, *key)) => {
                 Some((value.clone(), true))
             }
             _ => None,
@@ -188,7 +188,7 @@ impl<'a> Body<'a, '_> {
             let TypeState::Known(actual) = self.type_state(index) else {
                 return Ok(Some(element));
             };
-            if actual != key {
+            if !self.types.same(actual, key) {
                 return Err(IndexError::at(
                     index,
                     format!(

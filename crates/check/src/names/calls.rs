@@ -154,7 +154,8 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     pub(super) fn flexible_signature(&self, ty: &ValueType) -> Option<&'b Signature<'a>> {
-        self.signatures.get(self.flexible_calls.get(ty)?)
+        self.signatures
+            .get(self.flexible_calls.get(&self.types.canonical(*ty))?)
     }
 
     fn bind_arguments(
@@ -378,7 +379,7 @@ impl<'a, 'b> Body<'a, 'b> {
             _ => {
                 let Some(expected) = input.ty() else { return };
                 self.type_for_contract(value, expected)
-                    .filter(|ty| ty != expected)
+                    .filter(|ty| !self.types.same(*ty, *expected))
             }
         };
         if let Some(actual) = actual {

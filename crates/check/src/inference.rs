@@ -399,6 +399,10 @@ impl<'a, 'b> Inference<'a, 'b> {
         self.list(pending).is_some() && self.known(pending).is_none() && !self.failed(pending)
     }
 
+    pub(super) fn same_known_type(&self, a: ValueType, b: ValueType) -> bool {
+        self.types.same(a, b)
+    }
+
     /// The unresolved shape suffices to reject a contract with too few list layers.
     pub(super) fn incompatible_list(
         &self,
@@ -558,7 +562,7 @@ impl<'a, 'b> Inference<'a, 'b> {
             return;
         };
         let conflict = if let Some(first) = first {
-            (first.element != ty && !fits_integer_literal(evidence, &first.element))
+            (!self.types.same(first.element, ty) && !fits_integer_literal(evidence, &first.element))
                 .then(|| (self.types.display(&first.element), first.place.clone()))
         } else {
             wrong_shape

@@ -281,7 +281,7 @@ impl<'a> Body<'a, '_> {
         }
         if let Some(expected) = self.types.annotation(annotation)
             && let Some(actual) = self.type_for_contract(value, &expected)
-            && actual != expected
+            && !self.types.same(actual, expected)
         {
             self.default_error(
                 name,
@@ -318,7 +318,7 @@ impl<'a> Body<'a, '_> {
         let mut work = vec![(input, *expected)];
         let mut seen = HashSet::new();
         while let Some((input, ty)) = work.pop() {
-            if !seen.insert((input, ty)) {
+            if !seen.insert((input, self.types.canonical(ty))) {
                 continue;
             }
             let wrapped = self.wrapped_list_contract(input, &ty);
@@ -474,7 +474,7 @@ impl<'a> Body<'a, '_> {
         expected: &ValueType,
         literal: bool,
     ) -> ValueType {
-        if actual != *expected
+        if !self.types.same(actual, *expected)
             && let super::rules::Rule::Later(module) = self.place_rule(&actual, expected, literal)
         {
             self.leave_to(node, module);

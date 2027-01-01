@@ -64,7 +64,7 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         let actual = self.type_for_contract(value, expected)?;
-        if actual != *expected {
+        if !self.types.same(actual, *expected) {
             self.assignment_error(name.text(), name.range(), expected, &actual, Some(name));
             return None;
         }
@@ -206,7 +206,7 @@ impl<'a> Body<'a, '_> {
         });
         if let Some(expected) = &expected
             && let Some(actual) = actual
-            && &actual != expected
+            && !self.types.same(actual, *expected)
         {
             self.assignment_error(
                 target.text(),

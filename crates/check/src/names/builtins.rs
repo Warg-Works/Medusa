@@ -265,7 +265,7 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(self.types
         let first = self.type_with_peer(a, &peer, false)?;
         let actual = self.type_with_peer(b, &peer, false)?;
         match self.ordering_rule("<", &first, &actual) {
-            Rule::Local if first == actual => return Some(first),
+            Rule::Local if self.types.same(first, actual) => return Some(first),
             Rule::Local => self.argument_type_error(
                 b,
                 Some("b"),

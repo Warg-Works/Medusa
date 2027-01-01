@@ -195,7 +195,7 @@ impl<'a> Body<'a, '_> {
             Rule::Local => {
                 let item = membership_item(self.types, &container).expect("known membership type");
                 let actual = self.type_with_peer(left, &item, true)?;
-                if actual == item
+                if self.types.same(actual, item)
                     || (integer_type(&actual).is_some() && integer_type(&item).is_some())
                     || (numeric(&actual)
                         && numeric(&item)
@@ -276,7 +276,7 @@ impl<'a> Body<'a, '_> {
         } else {
             self.operator_rule(op, &a, Some(&b), |a, b| {
                 let b = b.expect("comparison operand");
-                identity || (numeric(a) && numeric(b)) || a == b
+                identity || (numeric(a) && numeric(b)) || self.types.same(*a, *b)
             })
         };
         match rule {
@@ -299,7 +299,7 @@ impl<'a> Body<'a, '_> {
             return false;
         }
         if equality
-            && a != b
+            && !self.types.same(a, b)
             && self.types.list_element(&a).is_some()
             && self.types.list_element(&b).is_some()
         {

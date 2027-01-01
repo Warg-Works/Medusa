@@ -222,7 +222,7 @@ impl<'a> Body<'a, '_> {
             if let Some(node) = result {
                 self.remember_value(node, converted);
             }
-        } else if reachable && from != base {
+        } else if reachable && !self.types.same(from, base) {
             self.guard_operation(site.callee.range(), to);
         }
         Some(to)
@@ -243,8 +243,10 @@ fn conversion_rule(
     base: &ValueType,
 ) -> Option<Rule> {
     let integer = integer_type(base).is_some();
-    if (types.is_distinct(to) && (from == to || from == base))
-        || types.distinct_base(from) == Some(*to)
+    if (types.is_distinct(to) && (types.same(*from, *to) || types.same(*from, *base)))
+        || types
+            .distinct_base(from)
+            .is_some_and(|base| types.same(base, *to))
         || (*from == ValueType::CHAR && *base == ValueType::CHAR)
     {
         Some(Rule::Identity)

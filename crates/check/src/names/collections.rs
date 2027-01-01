@@ -178,9 +178,9 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         let candidates = self.types.literal_targets(&expected.ty);
-        let mut candidates = candidates
-            .into_iter()
-            .filter(|ty| ty != &expected.ty && has_collection_shape(self.types, node.kind(), ty));
+        let mut candidates = candidates.into_iter().filter(|ty| {
+            !self.types.same(*ty, expected.ty) && has_collection_shape(self.types, node.kind(), ty)
+        });
         let first = candidates.next()?;
         let ty = match candidates.next() {
             None => first,
@@ -492,7 +492,7 @@ impl<'a> Body<'a, '_> {
                 return None;
             }
             let actual = self.type_for_contract(item, &ty)?;
-            if actual != ty {
+            if !self.types.same(actual, ty) {
                 self.item_error(item, &ty, &actual, origin);
                 return None;
             }
@@ -524,7 +524,7 @@ impl<'a> Body<'a, '_> {
             };
             let item = generated_item(self.types, &ty)?;
             if let Some(supplied) = supplied.as_ref()
-                && item != *supplied
+                && !self.types.same(item, *supplied)
             {
                 self.item_error(
                     nodes(generator).next()?,
@@ -554,7 +554,7 @@ impl<'a> Body<'a, '_> {
                 return None;
             }
             let actual = self.type_for_contract(item, &element)?;
-            if actual != element {
+            if !self.types.same(actual, element) {
                 self.item_error(item, &element, &actual, origin);
                 return None;
             }
@@ -636,7 +636,7 @@ impl<'a> Body<'a, '_> {
             let mut wrong = false;
             for (item, part) in items.into_iter().zip(parts) {
                 if let Some(actual) = self.type_for_contract(item, &part)
-                    && actual != part
+                    && !self.types.same(actual, part)
                 {
                     self.item_error(item, &part, &actual, origin.clone());
                     wrong = true;

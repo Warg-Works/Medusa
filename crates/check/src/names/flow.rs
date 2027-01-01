@@ -93,7 +93,7 @@ impl Graph {
                     OperationKind::Write => "write",
                     OperationKind::Guard => "guard",
                 },
-                id: *ty,
+                id: ty.map(|ty| types.canonical(ty)),
                 ty: ty.map(|ty| types.display(ty).to_string()),
             })
         })
@@ -401,7 +401,7 @@ impl<'a> Body<'a, '_> {
             Some(value) => self.type_for_contract(value, &expected),
             None => Some(ValueType::UNIT),
         };
-        let Some(actual) = actual.filter(|actual| *actual != expected) else {
+        let Some(actual) = actual.filter(|actual| !self.types.same(*actual, expected)) else {
             return;
         };
         let (place, message) = if fell_through {
