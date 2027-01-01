@@ -68,29 +68,41 @@ that explains it. All errors of a file are reported together.
 | `M2030` | An assignment or initializer does not fit the destination type | Supply a value of the declared type, or explicitly convert it where allowed |
 | `M2031` | Branches or loop paths leave a variable with different types | Keep one type, or use two variables |
 | `M2034` | The number or shape of assignment values does not match the targets | Supply one value per target, or unpack a value of the right shape |
+| `M2035` | A type or a module stands where a value is needed, as in `h = int` | Make a value, such as `R(...)`, or name a variant, such as `E.A` |
+| `M2036` | A function or a constant stands where a type is needed | Name a type |
 | `M8005` | A construct of a later release | The cause names the milestone |
+
+### Numbers without a type
+
+A number written without a type is `int` (the same as `i64`) or, with a decimal
+point, `float`. Its statement decides: a later line does not change the type. So
+with `values = [1, 2, 3]`, `return values[0]` from a function that returns `i32`
+is rejected. To get another type, write it:
+
+```text
+fn f() -> i32:
+    values: list[i32] = [1, 2, 3]
+    return values[0]
+```
+
+An empty list is different. A later line can say what goes into it, as in
+`x = []` followed by `x.append(1)`.
+
+### What passes without a check
+
+Parts of the language are not checked yet, and `check` says nothing about them:
+
+- The values given to a record: `P(x="a", z=1)` passes for a record `P` whose
+  only field is `x: int`.
+- Some forms, such as `set()` and a field of a generic record (`w.n` for
+  `w: W[int]`).
 
 ### Known faults
 
-`check` is silent about some mistakes:
-
-- The name of a type used as a value, such as `h = int`, or `g(R)` for a record
-  `R`.
-- Some ordinary expressions are not checked at all, such as `set()`, or `w.n`
-  where `w` is a generic record `W[int]`. A [development
-  build](development.md) stops with a crash on them.
-- A wrong use of a list whose element type is not yet known can pass: after
-  `x = []`, both `_ = sum(x)` and `x.append("a")` are accepted.
-- The values given to a record are not checked: `P(x="a", z=1)` passes for a
-  record `P` whose only field is `x: int`.
-
-It also rejects some correct programs. Beside a list of type `list[int]?`, or of
-a union type, an empty list written `x = []` gives `M2008`. Write its type:
-`x: list[int] = []`.
-
-A number written without a type can be taken as `i64` too early: with
-`values = [1, 2, 3]`, `return values[0]` from a function that returns `i32` is
-rejected. Write `values: list[i32] = [1, 2, 3]`.
+`buffer(1)` and a range inside parentheses or a list, such as
+`for i in (0 to 3)` or `[0 to 3]`, pass without a check. A [development
+build](development.md) stops with a crash on them. Write a range without the
+parentheses: `for i in 0 to 3`.
 
 ## `build` and `run`
 
