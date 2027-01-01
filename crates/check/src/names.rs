@@ -155,7 +155,7 @@ pub(super) fn check(
                 syntax_errors,
                 scopes: Vec::new(),
                 states: States::default(),
-                conversions: HashSet::new(),
+                conversions: HashMap::new(),
                 inference: Inference::new(),
                 literals: literals::Literals::default(),
                 known: HashMap::new(),
@@ -423,7 +423,7 @@ struct Body<'a, 'b> {
     syntax_errors: &'b [u32],
     scopes: Vec<Scope<'a>>,
     states: States,
-    conversions: HashSet<usize>,
+    conversions: HashMap<usize, ValueType>,
     inference: Inference<'a>,
     literals: literals::Literals<'a>,
     known: HashMap<usize, Known>,
@@ -1604,7 +1604,7 @@ impl<'a, 'b> Body<'a, 'b> {
             } else {
                 binding.type_origin.or(binding.origin)
             };
-            let retyping = can_retype && converted && !failed;
+            let retyping = can_retype && converted;
             if !failed && !retyping {
                 let prior_open = prior.filter(|&pending| self.inference.known(pending).is_none());
                 let value_open = pending
@@ -1657,10 +1657,10 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.assignment_error(spelling, name.range(), expected, actual, origin);
                 return;
             }
-            if !failed
-                && can_retype
+            // Keep checking with the target type of a failed direct conversion.
+            if can_retype
                 && let Some(ty) = ty
-                && (may_fill || retyping)
+                && (retyping || (!failed && may_fill))
             {
                 self.before_change(scope, spelling);
                 let binding = self.scopes[scope]
@@ -1678,7 +1678,7 @@ impl<'a, 'b> Body<'a, 'b> {
             };
             let origin = binding.origin.map(|origin| origin.range().start);
             let site = self.save_binding_use(name, binding.state.clone());
-            let operation = if retyping && ty != current {
+            let operation = if !failed && retyping && ty != current {
                 OperationKind::Retype
             } else {
                 OperationKind::Assign
@@ -1689,7 +1689,11 @@ impl<'a, 'b> Body<'a, 'b> {
             .get(spelling)
             .is_some_and(|header| header.constant)
         {
-            self.declare(name, kind, if pending.is_some() { None } else { ty });
+            self.declare(
+                name,
+                kind,
+                if failed || pending.is_some() { None } else { ty },
+            );
             if let Some(binding) = self
                 .scopes
                 .last_mut()

@@ -34,7 +34,16 @@ impl<'a> Part<'a> {
         match self {
             Self::Direct(node) | Self::Item(node) => {
                 body.literal_context(node, expected);
-                let ty = body.type_for_contract(node, expected.unwrap_or(""));
+                let conversion = direct
+                    .then(|| body.conversions.get(&node.id()))
+                    .flatten();
+                let failed = body.has_failure(node);
+                let converted = conversion.is_some();
+                let ty = if failed {
+                    conversion.cloned()
+                } else {
+                    body.type_for_contract(node, expected.unwrap_or(""))
+                };
                 Value {
                     ty,
                     pending: match body.states.at(node) {
@@ -42,8 +51,8 @@ impl<'a> Part<'a> {
                         _ => None,
                     },
                     known: body.known_value(node),
-                    converted: direct && body.conversions.contains(&node.id()),
-                    failed: body.has_failure(node),
+                    converted,
+                    failed,
                     empty_list: node.kind() == NodeKind::List && nodes(node).next().is_none(),
                     site: Some(node.range()),
                     later: match body.type_state(node) {

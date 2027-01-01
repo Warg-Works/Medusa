@@ -286,7 +286,7 @@ impl<'a> Postfix<'a> {
         self.member = None;
         let recovering = last && !site.exact && self.propagation.is_none();
         if recovering {
-            body.conversions.insert(self.chain.id());
+            body.conversions.insert(self.chain.id(), ty.clone());
         }
         let inputs = body.open_inputs(values);
         let result = last.then_some(self.chain);
