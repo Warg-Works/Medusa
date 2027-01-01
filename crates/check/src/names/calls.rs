@@ -338,6 +338,9 @@ impl<'a, 'b> Body<'a, 'b> {
                 let TypeState::Known(ty) = self.type_state(value) else {
                     return;
                 };
+                if matches!(parameter.kind, super::builtins::Kind::Any) {
+                    return;
+                }
                 match self.type_rule(&ty, parameter.kind.takes_tensor(), |base| {
                     parameter.kind.accepts(base)
                 }) {

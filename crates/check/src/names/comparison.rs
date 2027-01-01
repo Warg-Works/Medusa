@@ -103,6 +103,13 @@ impl<'a> Comparison<'a> {
 }
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn ordering_rule(&self, op: &str, a: &str, b: &str) -> Rule {
+        self.operator_rule(op, a, Some(b), |a, b| {
+            let b = b.expect("ordering has two operands");
+            (numeric(a) && numeric(b)) || (a == b && matches!(a, "str" | "char"))
+        })
+    }
+
     fn check_comparison_pair(
         &mut self,
         expression: Node<'a>,
@@ -240,16 +247,16 @@ impl<'a> Body<'a, '_> {
         let (Some(a), Some(b)) = (a, b) else {
             return false;
         };
-        match self.operator_rule(op, &a, Some(&b), |a, b| {
-            let b = b.expect("comparison operand");
-            if identity || (numeric(a) && numeric(b)) {
-                true
-            } else if (self.types.is_nominal(a) || self.types.is_nominal(b)) && !equality {
-                false
-            } else {
-                a == b && (a != "bool" || equality)
-            }
-        }) {
+        let ordering = !equality && !identity;
+        let rule = if ordering {
+            self.ordering_rule(op, &a, &b)
+        } else {
+            self.operator_rule(op, &a, Some(&b), |a, b| {
+                let b = b.expect("comparison operand");
+                identity || (numeric(a) && numeric(b)) || a == b
+            })
+        };
+        match rule {
             Rule::Later(module) => {
                 self.leave_to(expression, module);
                 self.hold_peer_literals([left, right], module);
@@ -258,9 +265,7 @@ impl<'a> Body<'a, '_> {
             Rule::Refused
                 if !identity
                     && (self.type_view(&a).wrapper.is_some()
-                        || self.type_view(&b).wrapper.is_some()
-                        || (!equality
-                            && (self.types.is_nominal(&a) || self.types.is_nominal(&b)))) =>
+                        || self.type_view(&b).wrapper.is_some()) =>
             {
                 self.operator_type_error(operator, "compatible comparable operands", &a, &b);
                 return false;
@@ -312,6 +317,11 @@ impl<'a> Body<'a, '_> {
                 return true;
             }
             self.operator_type_error(operator, "two char operands", &a, &b);
+        } else if ordering {
+            if self.ordering_rule(op, &a, &b) == Rule::Local {
+                return true;
+            }
+            self.operator_type_error(operator, "compatible ordered operands", &a, &b);
         }
         false
     }

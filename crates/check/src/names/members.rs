@@ -931,16 +931,6 @@ impl<'a> Body<'a, '_> {
             return self.call_value(callee, arguments, name, None, false);
         }
         if matches!(name, "min" | "max") {
-            for value in nodes(arguments).filter_map(super::argument_value) {
-                if let Some(module) = self.deciding_module(value) {
-                    self.leave_to(chain, module);
-                    self.hold_peer_literals(
-                        nodes(arguments).filter_map(super::argument_value),
-                        module,
-                    );
-                    return None;
-                }
-            }
             return self.extremum(chain, arguments);
         }
         let mut supplied = nodes(arguments).filter_map(super::argument_value);

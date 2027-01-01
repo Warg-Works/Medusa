@@ -2,7 +2,7 @@
 
 use super::{
     Body, arithmetic::numeric, collections::generated_item, members::sequence_element, nodes,
-    signatures::Passing, words,
+    rules::Rule, signatures::Passing, words,
 };
 use crate::states::TypeState;
 use crate::{numbers::integer_type, types::ValueType};
@@ -241,13 +241,9 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(&ty).is_so
             let element = sequence_element(&ty)
                 .or_else(|| generated_item(&ty))
                 .or((ty.as_ref() == "bytes").then_some("u8"));
-            match element.map(|item| {
-                self.operator_rule("<", item, Some(item), |item, _| {
-                    numeric(item) || matches!(item, "str" | "char")
-                })
-            }) {
-                Some(super::rules::Rule::Local) => return element.map(ValueType::from),
-                Some(super::rules::Rule::Later(module)) => self.leave_to(chain, module),
+            match element.map(|item| self.ordering_rule("<", item, item)) {
+                Some(Rule::Local) => return element.map(ValueType::from),
+                Some(Rule::Later(module)) => self.leave_to(chain, module),
                 _ => self.argument_type_error(
                     a,
                     Some("values"),
@@ -259,12 +255,33 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(&ty).is_so
             return None;
         };
         let peer = self.peer_type([a, b])?;
-        let a = self.type_with_peer(a, &peer, false)?;
+        let first = self.type_with_peer(a, &peer, false)?;
         let actual = self.type_with_peer(b, &peer, false)?;
-        if a != actual {
-            self.argument_type_error(b, Some("b"), &a, &actual, None);
-            return None;
+        match self.ordering_rule("<", &first, &actual) {
+            Rule::Local if first == actual => return Some(first),
+            Rule::Local => {
+                self.argument_type_error(b, Some("b"), &first, &actual, None)
+            }
+            Rule::Later(module) => {
+                self.leave_to(chain, module);
+                self.hold_peer_literals([a, b], module);
+            }
+            Rule::Refused => {
+                let (argument, name, ty) =
+                    if self.ordering_rule("<", &first, &first) == Rule::Refused {
+                        (a, "a", &first)
+                    } else {
+                        (b, "b", &actual)
+                    };
+                self.argument_type_error(
+                    argument,
+                    Some(name),
+                    "an ordered value of the same type",
+                    ty,
+                    None,
+                );
+            }
         }
-        Some(a)
+        None
     }
 }
