@@ -1,10 +1,10 @@
 //! Expand transparent aliases and preserve the identity of distinct scalar types.
 
-use crate::has_syntax_error;
 use crate::names::{
     builtin, builtin_module, builtin_type_name, declaration_name, import_names, nodes, tokens,
     words,
 };
+use crate::{has_syntax_error, syntax_error_in};
 use report::{Diagnostic, Source, Span};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -109,6 +109,9 @@ impl<'a> TypeNames<'a> {
             };
             if !names_seen.insert(name.text()) {
                 continue;
+            }
+            if has_type_header(node.kind()) && damaged_type_header(node, syntax_errors) {
+                types.failed_names.insert(name.text());
             }
             for (used, position) in declaration_type_references(node) {
                 if (!builtin(used) && !types.file_names.contains(used))
@@ -618,6 +621,9 @@ impl<'a> TypeNames<'a> {
             match next {
                 Lower::Visit(node, path) => {
                     let node = ungroup(node);
+                    if node.kind() == NodeKind::Error {
+                        return None;
+                    }
                     if node.kind() == NodeKind::Name {
                         let name = node.text();
                         if !path && self.failed_names.contains(name) {
@@ -955,24 +961,47 @@ fn value_declarations(node: Node<'_>) -> impl Iterator<Item = (&str, (Token<'_>,
         .map(move |name| (name.text(), (name, kind)))
 }
 
+fn damaged_type_header(node: Node<'_>, errors: &[u32]) -> bool {
+    let range = node.range();
+    let end = nodes(node)
+        .find(|part| part.kind() == NodeKind::Suite)
+        .map_or(range.end, |suite| suite.range().start + 1);
+    syntax_error_in(range.start..end, errors)
+}
+
+fn has_type_header(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Alias
+            | NodeKind::Type
+            | NodeKind::Enum
+            | NodeKind::Record
+            | NodeKind::Component
+            | NodeKind::Trait
+    )
+}
+
+pub(super) fn header_type(parent: NodeKind, child: NodeKind) -> bool {
+    (has_type_header(parent) || parent == NodeKind::Impl)
+        && !matches!(
+            child,
+            NodeKind::Attribute
+                | NodeKind::Generics
+                | NodeKind::Suite
+                | NodeKind::Modifier
+                | NodeKind::Predicate
+        )
+}
+
 fn declaration_type_references(node: Node<'_>) -> impl Iterator<Item = (&str, TypePosition)> {
-    let body = matches!(node.kind(), NodeKind::Alias | NodeKind::Type)
-        .then(|| {
-            nodes(node).find(|part| {
-                !matches!(
-                    part.kind(),
-                    NodeKind::Attribute | NodeKind::Generics | NodeKind::Suite
-                )
-            })
-        })
-        .flatten();
     let parameters: HashSet<_> = nodes(node)
         .find(|part| part.kind() == NodeKind::Generics)
         .into_iter()
         .flat_map(nodes)
         .filter_map(|parameter| crate::names::words(parameter).next().map(Token::text))
         .collect();
-    body.into_iter()
+    nodes(node)
+        .filter(move |part| header_type(node.kind(), part.kind()))
         .flat_map(|node| type_positions(node, TypePosition::Type))
         .filter(|&(_, position)| position != TypePosition::Placement)
         .map(|(name, position)| (name.text(), position))

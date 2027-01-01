@@ -359,6 +359,9 @@ impl<'a> Body<'a, '_> {
         }
         let name = declaration_name(function);
         let (annotation, _) = function_values(function);
+        if super::context::damaged_result(function, annotation, self.syntax_errors) {
+            return;
+        }
         let expected = match annotation {
             Some(node) => {
                 if self.has_failure(node)

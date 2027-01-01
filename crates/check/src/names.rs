@@ -2453,13 +2453,12 @@ fn annotation_child(parent: Node<'_>, node: Node<'_>) -> bool {
     let is_node = |part: Node<'_>| part.id() == node.id();
     match parent.kind() {
         Function => context::function_values(parent).0.is_some_and(is_node),
-        Field | Parameter | Type | Alias | Enum => first().is_some_and(is_node),
+        Field | Parameter => first().is_some_and(is_node),
         Generic => tokens(parent).any(|token| token.text() == ":") && first().is_some_and(is_node),
         Constant | Binding => {
             tokens(parent).any(|token| token.text() == ":") && first().is_some_and(is_node)
         }
-        Record | Component | Trait | Impl => !matches!(node.kind(), Attribute | Generics | Suite),
-        _ => false,
+        _ => crate::types::header_type(parent.kind(), node.kind()),
     }
 }
 

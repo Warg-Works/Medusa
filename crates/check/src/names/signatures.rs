@@ -1,8 +1,9 @@
 //! Collect function contracts and check parameter defaults at their declaration.
 
 use super::{
-    BindingKind, Body, annotated_value, child, context::function_values, file_function, nodes,
-    tokens, words,
+    BindingKind, Body, annotated_value, child,
+    context::{damaged_result, function_values},
+    file_function, nodes, tokens, words,
 };
 use crate::states::TypeState;
 use crate::{
@@ -103,10 +104,11 @@ impl<'a> Signature<'a> {
         }
         let (result, _) = function_values(function);
         let bad_result = result.is_some_and(|node| !known(node));
-        let result = result.map_or_else(
-            || Some(ValueType::UNIT),
-            |node| (!bad_result).then(|| types.annotation(node)).flatten(),
-        );
+        let result = if damaged_result(function, result, errors) || bad_result {
+            None
+        } else {
+            result.map_or_else(|| Some(ValueType::UNIT), |node| types.annotation(node))
+        };
         let failed_type = result.is_none()
             || entries.iter().any(|entry| {
                 entry.failed_type

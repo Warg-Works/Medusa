@@ -121,6 +121,14 @@ impl<'a> Body<'a, '_> {
         left: Node<'a>,
         right: Node<'a>,
     ) -> (bool, Option<Pending>) {
+        if self.has_failure(left) || self.has_failure(right) {
+            for operand in [left, right] {
+                if let TypeState::Open(input) = self.type_state(operand) {
+                    self.inference.abandon_anonymous_list(input);
+                }
+            }
+            return (false, None);
+        }
         let membership = matches!(operator.first.text(), "in" | "not");
         if matches!(operator.first.text(), "==" | "!=") {
             match (self.type_state(left), self.type_state(right)) {

@@ -472,6 +472,19 @@ impl<'a, 'b> Inference<'a, 'b> {
         self.variables[pending.index].reported = true;
     }
 
+    /// A failed operand cannot supply a type to the anonymous literal beside it.
+    pub(super) fn abandon_anonymous_list(&mut self, pending: Pending) {
+        if let Some(list) = self.list(pending)
+            && matches!(
+                self.variables[list.index].kind,
+                VariableKind::List { name: None, .. }
+            )
+        {
+            self.variables[list.index].failed = true;
+            self.release(list);
+        }
+    }
+
     pub(super) fn depend(&mut self, receiver: Pending, argument: Pending, site: Node<'a>) {
         if self.element(receiver).is_some() {
             if self.shape(argument).is_some()

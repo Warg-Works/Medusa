@@ -245,7 +245,9 @@ pub(super) fn function_values(function: Node<'_>) -> (Option<Node<'_>>, Option<N
             Element::Token(token) => last_token = token.text(),
             Element::Node(node) => {
                 match last_token {
-                    "->" => result = Some(node),
+                    "->" if !matches!(node.kind(), NodeKind::Suite | NodeKind::Contract) => {
+                        result = Some(node);
+                    }
                     "=" => body = Some(node),
                     _ => {}
                 }
@@ -254,4 +256,12 @@ pub(super) fn function_values(function: Node<'_>) -> (Option<Node<'_>>, Option<N
         }
     }
     (result, body)
+}
+
+/// A written result is not the implicit unit result when the parser could not read it.
+pub(super) fn damaged_result(function: Node<'_>, result: Option<Node<'_>>, errors: &[u32]) -> bool {
+    tokens(function).any(|token| token.text() == "->")
+        && result.is_none_or(|node| {
+            node.kind() == NodeKind::Error || crate::has_syntax_error(node, errors)
+        })
 }
