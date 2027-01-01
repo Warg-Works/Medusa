@@ -160,7 +160,13 @@ pub(super) fn check(
                 .then(|| {
                     let name = declaration_name(declaration)?;
                     let value = nodes(declaration).last()?;
-                    Some((name, body.expression_type(value), body.known_value(value)))
+                    let known = match annotated_value(declaration) {
+                        Some((annotation, _)) => types
+                            .annotation(annotation)
+                            .and_then(|ty| body.initializer_value(name, value, &ty)),
+                        None => body.known_value(value),
+                    };
+                    Some((name, body.expression_type(value), known))
                 })
                 .flatten();
             body.inference.publish(source, body.checked);
@@ -956,23 +962,12 @@ impl<'a, 'b> Body<'a, 'b> {
                 return;
             };
             if node.kind() == NodeKind::Field {
-                let mut ty = children
+                let ty = children
                     .next()
                     .and_then(|annotation| self.types.annotation(annotation));
-                let mut known = None;
-                if let Some(value) = children.next() {
-                    if ty.as_deref() == Some("char")
-                        && let Some(ty) = self.character_literal(value)
-                    {
-                        self.remember(value, ty);
-                    }
-                    if self.failed.contains(&value.id()) && self.literals.number(value).is_some() {
-                        ty = None;
-                    }
-                    if kind == BindingKind::Constant {
-                        known = self.known_value(value);
-                    }
-                }
+                let known = children
+                    .next()
+                    .and_then(|value| self.initializer_value(name, value, ty.as_deref()?));
                 if kind == BindingKind::Constant && !tokens(node).any(|token| token.text() == "=") {
                     self.checked.diagnostics.push(
                         Diagnostic::error(
@@ -991,7 +986,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         .origin
                         .is_some_and(|origin| origin.range() == name.range())
                 {
-                    binding.known = known;
+                    binding.known = known.filter(|_| kind == BindingKind::Constant);
                 }
             } else if let Some(rhs) = children.nth(1) {
                 self.assign(name, kind, rhs);
@@ -1061,6 +1056,11 @@ impl<'a, 'b> Body<'a, 'b> {
             NodeKind::Generator => nodes(node)
                 .next()
                 .and_then(|value| self.expression_type(value)),
+            NodeKind::Function if declaration_name(node).is_none() => {
+                context::function_values(node).0.and_then(|_| {
+                    Signature::read(node, self.types, self.syntax_errors)?.callable_type
+                })
+            }
             NodeKind::Interpolated => Some("str".into()),
             NodeKind::Parameter => {
                 self.check_default(node);

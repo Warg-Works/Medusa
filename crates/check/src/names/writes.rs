@@ -7,12 +7,29 @@ use super::{
     members::index_result,
     nodes, words,
 };
-use crate::types::ValueType;
+use crate::{scalar::Known, types::ValueType};
 use report::{Diagnostic, Span};
 use std::ops::Range;
 use syntax::{Element, Node, NodeKind, Token};
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn initializer_value(
+        &mut self,
+        name: Token<'a>,
+        value: Node<'a>,
+        expected: &str,
+    ) -> Option<Known> {
+        if self.failed.contains(&value.id()) {
+            return None;
+        }
+        let actual = self.type_for_contract(value, expected)?;
+        if actual.as_ref() != expected {
+            self.assignment_error(name.text(), name.range(), expected, &actual, Some(name));
+            return None;
+        }
+        self.known_value(value)
+    }
+
     pub(super) fn fixed_assignment_context(
         &self,
         parent: Node<'_>,
