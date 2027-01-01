@@ -100,6 +100,7 @@ pub(super) struct Postfix<'a> {
     member: Option<Token<'a>>,
     ty: Option<ValueType>,
     pending: Option<crate::inference::Pending>,
+    constant: Option<super::writes::ConstantPlace<'a>>,
     origin: Option<Token<'a>>,
     direct: bool,
     failed: bool,
@@ -127,6 +128,7 @@ impl<'a> Postfix<'a> {
             member: None,
             ty: None,
             pending: None,
+            constant: None,
             origin: None,
             direct: true,
             failed: false,
@@ -149,6 +151,7 @@ impl<'a> Postfix<'a> {
         if part.id() == self.base.id() {
             self.ty = body.expression_type(part);
             self.pending = body.open_type(part);
+            self.constant = body.constant_place(part);
             self.origin = body.origins.get(&part.id()).copied();
             self.failed = body.failed.contains(&part.id());
             return;
@@ -174,6 +177,16 @@ impl<'a> Postfix<'a> {
             && child.is_some_and(|child| child.kind() == NodeKind::Arguments)
         {
             self.member = words(part).next();
+            return;
+        }
+        if part.kind() == NodeKind::Arguments
+            && let Some(place) = self.constant_list_write(body)
+        {
+            body.constant_write(place, false, None);
+            self.failed = true;
+            self.member = None;
+            self.pending = None;
+            self.ty = None;
             return;
         }
         let errors = body.checked.diagnostics.len();
@@ -224,6 +237,23 @@ impl<'a> Postfix<'a> {
             self.ty = None;
         }
         self.failed = body.checked.diagnostics.len() != errors || body.failed.contains(&part.id());
+        if part.kind() == NodeKind::Arguments {
+            // A call produces a new value, not another path to this constant.
+            self.constant = None;
+        }
+    }
+
+    fn constant_list_write(&self, body: &Body<'a, '_>) -> Option<super::writes::ConstantPlace<'a>> {
+        let place = self.constant?;
+        let member = self.member?;
+        if !list_write(member.text()) {
+            return None;
+        }
+        if let Some(ty) = &self.ty {
+            return list_element(ty).is_some().then_some(place);
+        }
+        self.pending?;
+        body.inference.is_open_list(place.pending?).then_some(place)
     }
 
     fn convert(
@@ -312,6 +342,10 @@ impl<'a> Postfix<'a> {
             if let Some(receiver) = receiver {
                 prefix.ty = body.inference.known(receiver);
                 if link.part.kind() == NodeKind::Arguments {
+                    if let Some(place) = prefix.constant_list_write(body) {
+                        body.constant_write(place, false, None);
+                        return None;
+                    }
                     prefix.bind_late(body, link.part, link.local.or(prefix.origin));
                 }
             }
@@ -448,6 +482,7 @@ impl<'a> Postfix<'a> {
     pub(super) fn context(&self, body: &Body<'a, '_>, arguments: Node<'a>) -> Option<Expected> {
         if self.failed
             || arguments.kind() != NodeKind::Arguments
+            || self.constant_list_write(body).is_some()
             || self.member?.text() != "append"
             || self
                 .propagation
@@ -634,7 +669,9 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         if let Some(names) = library_members(receiver) {
-            if !names.split_ascii_whitespace().any(|known| known == name) {
+            let available = names.split_ascii_whitespace().any(|known| known == name)
+                || (list_element(receiver).is_some() && list_write(name));
+            if !available {
                 self.member_error("Type", receiver, member);
                 return None;
             }
@@ -687,10 +724,6 @@ impl<'a> Body<'a, '_> {
             self.checked.diagnostics.push(error);
             return None;
         }
-        if let Some((base, origin)) = self.constant_append(chain) {
-            self.constant_write(base, origin, false, None);
-            return None;
-        }
         Some("unit".into())
     }
 
@@ -724,9 +757,7 @@ fn library_members(receiver: &str) -> Option<&'static str> {
         "str" => {
             "copy is_empty starts_with ends_with contains find byte_slice split lines strip lower upper replace join"
         }
-        "list" => {
-            "copy is_empty append insert pop remove replace swap extend clear reverse sort sort_by reserve try_reserve"
-        }
+        "list" => "copy is_empty",
         "dict" => "copy is_empty insert remove keys values items clear",
         "set" => "copy is_empty add remove union intersection difference clear",
         "array" | "tuple" | "bytes" => "copy is_empty",
@@ -744,6 +775,25 @@ fn library_members(receiver: &str) -> Option<&'static str> {
         "cell" => "get replace try_borrow try_borrow_write",
         _ => return None,
     })
+}
+
+fn list_write(name: &str) -> bool {
+    matches!(
+        name,
+        "append"
+            | "insert"
+            | "pop"
+            | "remove"
+            | "replace"
+            | "swap"
+            | "extend"
+            | "clear"
+            | "reverse"
+            | "sort"
+            | "sort_by"
+            | "reserve"
+            | "try_reserve"
+    )
 }
 
 pub(super) fn string_literal(mut node: Node<'_>) -> Option<&str> {

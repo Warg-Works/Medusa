@@ -6,10 +6,18 @@ use super::{
     flow::OperationKind,
     nodes, words,
 };
-use crate::{scalar::Known, types::ValueType};
+use crate::{inference::Pending, scalar::Known, types::ValueType};
 use report::{Diagnostic, Span};
 use std::ops::Range;
 use syntax::{Element, Node, NodeKind, Token};
+
+/// The source use and declaration of a constant reached through a place.
+#[derive(Clone, Copy)]
+pub(super) struct ConstantPlace<'a> {
+    base: Token<'a>,
+    origin: Token<'a>,
+    pub(super) pending: Option<Pending>,
+}
 
 impl<'a> Body<'a, '_> {
     pub(super) fn initializer_value(
@@ -183,49 +191,38 @@ impl<'a> Body<'a, '_> {
                 targets[start..].reverse();
                 continue;
             }
-            if let Some(base) = place_root(target)
-                && let Some(declaration) = self.shadowed_constant(base.text())
-            {
-                self.constant_write(base, declaration, target.kind() == NodeKind::Name, rhs);
+            if let Some(place) = self.constant_place(target) {
+                self.constant_write(place, target.kind() == NodeKind::Name, rhs);
                 rejected = true;
             }
         }
         rejected
     }
 
-    pub(super) fn constant_append(&self, chain: Node<'a>) -> Option<(Token<'a>, Token<'a>)> {
-        let mut parts = nodes(chain).peekable();
-        let receiver = parts.next()?;
-        let base = place_root(receiver)?;
+    pub(super) fn constant_place(&self, target: Node<'a>) -> Option<ConstantPlace<'a>> {
+        let base = place_root(target)?;
         let origin = self.shadowed_constant(base.text())?;
-        let mut ty = self.expression_type(receiver)?;
-        while let Some(part) = parts.next() {
-            match part.kind() {
-                NodeKind::Brackets => ty = self.index_result(&ty, part).ok()??,
-                NodeKind::Member => {
-                    let name = words(part).next()?.text();
-                    if parts
-                        .peek()
-                        .is_some_and(|part| part.kind() == NodeKind::Arguments)
-                    {
-                        return (name == "append" && ty.starts_with("list["))
-                            .then_some((base, origin));
-                    }
-                    ty = self.place_field_type(&ty, name)?;
-                }
-                _ => return None,
-            }
-        }
-        None
+        let pending = self.local(base.text()).and_then(|binding| binding.pending);
+        Some(ConstantPlace {
+            base,
+            origin,
+            pending,
+        })
     }
 
     pub(super) fn constant_write(
         &mut self,
-        base: Token<'a>,
-        origin: Token<'a>,
+        ConstantPlace {
+            base,
+            origin,
+            pending,
+        }: ConstantPlace<'a>,
         reassign: bool,
         rhs: Option<Node<'a>>,
     ) {
+        if let Some(pending) = pending {
+            self.inference.report_type_error(pending);
+        }
         let name = base.text();
         let message = if reassign {
             format!("Cannot reassign {name}")

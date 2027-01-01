@@ -2,7 +2,7 @@
 
 use super::{
     Body, calls::top_level, context::Expected, flow::BlockId, indexing::index_context,
-    members::sequence_element, nodes, words, writes::place_root,
+    members::sequence_element, nodes, words,
 };
 use crate::{inference::Pending, scalar::Known, types::ValueType};
 use report::{Diagnostic, Span};
@@ -159,10 +159,8 @@ impl<'a> Multiple<'a> {
             }
             return;
         }
-        if let Some(base) = place_root(target)
-            && let Some(origin) = body.shadowed_constant(base.text())
-        {
-            body.constant_write(base, origin, target.kind() == NodeKind::Name, None);
+        if let Some(place) = body.constant_place(target) {
+            body.constant_write(place, target.kind() == NodeKind::Name, None);
             return;
         }
         if let Some(name) = name {
