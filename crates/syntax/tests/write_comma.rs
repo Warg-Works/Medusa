@@ -9,12 +9,13 @@ use formatting::formatted;
 
 #[test]
 fn a_comment_breaks_it_without_adding_a_comma() {
-    for (before, after, inner) in [
-        ("alias A = G[", "]", "dyn T"),
-        ("alias A = G[", "]", "T"),
-        ("X = a[", "]", "b"),
+    // With a comma the parentheses hold a value, which `dyn T` is not (Appendix A).
+    for (before, after, inner, commas) in [
+        ("alias A = G[", "]", "dyn T", &[""][..]),
+        ("alias A = G[", "]", "T", &["", ","]),
+        ("X = a[", "]", "b", &["", ","]),
     ] {
-        for comma in ["", ","] {
+        for comma in commas {
             assert_eq!(
                 formatted(&format!("{before}write({inner}{comma}  # c\n){after}\n")),
                 format!("{before}\n    write(\n        {inner}{comma}  # c\n    ),\n{after}\n")
