@@ -106,7 +106,10 @@ pub fn check(source: &Arc<Source>, parsed: &Parsed) -> Checked {
 }
 
 fn has_syntax_error(node: Node<'_>, syntax_errors: &[u32]) -> bool {
-    let range = node.range();
+    syntax_error_in(node.range(), syntax_errors)
+}
+
+fn syntax_error_in(range: Range<u32>, syntax_errors: &[u32]) -> bool {
     let next_error = syntax_errors.partition_point(|&start| start < range.start);
     syntax_errors
         .get(next_error)

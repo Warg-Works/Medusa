@@ -4,7 +4,7 @@ use crate::declarations::{ValueName, check_constants, value_name};
 use crate::inference::{Inference, Pending};
 use crate::scalar::Known;
 use crate::types::{TypeNames, ValueType, scalar_name};
-use crate::{Checked, has_syntax_error};
+use crate::{Checked, has_syntax_error, syntax_error_in};
 use flow::{BlockId, OperationKind};
 use report::{Diagnostic, Source, Span};
 use signatures::Signature;
@@ -42,6 +42,7 @@ struct Header<'a> {
     overloads: Option<HashMap<Vec<ValueType>, (Token<'a>, usize)>>,
     constant: bool,
     constant_type: Option<ValueType>,
+    failed_initializer: bool,
     known: Option<Known>,
 }
 
@@ -102,8 +103,16 @@ pub(super) fn check(
             let constant_type = constant
                 .then(|| annotated_value(declaration).and_then(|(ty, _)| types.annotation(ty)))
                 .flatten();
-            if let Some(earlier) = register(&mut headers, name, signature, constant, constant_type)
-            {
+            let failed_initializer =
+                constant && damaged_initializer(declaration, syntax_errors).is_some();
+            if let Some(earlier) = register(
+                &mut headers,
+                name,
+                signature,
+                constant,
+                constant_type,
+                failed_initializer,
+            ) {
                 checked.diagnostics.push(
                     Diagnostic::error("M2003", format!("Duplicate declaration of {}", name.text()))
                         .at(Span::new(source, name.range()))
@@ -199,6 +208,7 @@ fn register<'a>(
     signature: Option<(Vec<ValueType>, usize)>,
     constant: bool,
     constant_type: Option<ValueType>,
+    failed_initializer: bool,
 ) -> Option<Token<'a>> {
     match headers.entry(name.text()) {
         Entry::Vacant(slot) => {
@@ -207,6 +217,7 @@ fn register<'a>(
                 overloads: signature.map(|(key, id)| HashMap::from([(key, (name, id))])),
                 constant,
                 constant_type,
+                failed_initializer,
                 known: None,
             });
             None
@@ -459,7 +470,9 @@ impl<'a, 'b> Body<'a, 'b> {
                         } else if let Some(header) = self.headers.get(name) {
                             let known = header.known;
                             self.origins.insert(node.id(), header.first);
-                            if let Some(ty) = header
+                            if header.failed_initializer {
+                                self.failed.insert(node.id());
+                            } else if let Some(ty) = header
                                 .constant_type
                                 .clone()
                                 .or_else(|| self.named_signature(node)?.callable_type.clone())
@@ -547,6 +560,9 @@ impl<'a, 'b> Body<'a, 'b> {
                         } else {
                             (None, None)
                         };
+                        let damaged_initializer = (bind_after.is_some() || kind == Constant)
+                            .then(|| damaged_initializer(node, self.syntax_errors))
+                            .flatten();
                         let multiple = (kind == Assignment
                             && in_body
                             && !has_syntax_error(node, self.syntax_errors))
@@ -635,7 +651,10 @@ impl<'a, 'b> Body<'a, 'b> {
                             children: evaluation_children(
                                 node,
                                 multiple.as_ref().map(|parts| parts.values_start()),
-                            ),
+                            )
+                            .filter(move |child| {
+                                damaged_initializer.is_none_or(|start| child.range().start < start)
+                            }),
                             skip,
                             bind_after,
                             pattern,
@@ -1033,7 +1052,17 @@ impl<'a, 'b> Body<'a, 'b> {
         postfix: Option<ValueType>,
         reachable: bool,
     ) {
-        if node.kind() == NodeKind::Assignment && !has_syntax_error(node, self.syntax_errors) {
+        if (node.kind() == NodeKind::Assignment || bind_after.is_some())
+            && has_syntax_error(node, self.syntax_errors)
+        {
+            if let Some(name) = bind_after
+                && damaged_initializer(node, self.syntax_errors).is_some()
+            {
+                self.recover_binding(node.kind(), name);
+            }
+            return;
+        }
+        if node.kind() == NodeKind::Assignment {
             if self.constant_assignment(node) {
                 return;
             }
@@ -1041,9 +1070,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.fixed_assignment(node, reachable);
             }
         }
-        if let Some(name) = bind_after
-            && !has_syntax_error(node, self.syntax_errors)
-        {
+        if let Some(name) = bind_after {
             let mut children = nodes(node);
             let Some(kind) = self.binding_kind(name) else {
                 return;
@@ -1176,6 +1203,32 @@ impl<'a, 'b> Body<'a, 'b> {
             self.select_literal(node, expected);
             if expected.constrains_list() {
                 self.apply_list_context(node, &expected.ty, expected.origin.clone());
+            }
+        }
+    }
+
+    fn recover_binding(&mut self, declaration: NodeKind, name: Token<'a>) {
+        // A failed replacement does not change the existing binding's type.
+        if declaration == NodeKind::Assignment
+            && (self.local(name.text()).is_some()
+                || self
+                    .headers
+                    .get(name.text())
+                    .is_some_and(|header| header.constant))
+        {
+            return;
+        }
+        if let Some(kind) = self.binding_kind(name) {
+            self.declare(name, kind, None);
+            if let Some(binding) = self
+                .scopes
+                .last_mut()
+                .and_then(|scope| scope.get_mut(name.text()))
+                && binding
+                    .origin
+                    .is_some_and(|origin| origin.range() == name.range())
+            {
+                binding.failed = true;
             }
         }
     }
@@ -1535,6 +1588,11 @@ fn annotated_value(node: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
     }
     let mut parts = nodes(node).filter(|part| part.kind() != NodeKind::Attribute);
     Some((parts.next()?, parts.next()?))
+}
+
+fn damaged_initializer(node: Node<'_>, syntax_errors: &[u32]) -> Option<u32> {
+    let start = tokens(node).find(|token| token.text() == "=")?.range().end;
+    syntax_error_in(start..node.range().end, syntax_errors).then_some(start)
 }
 
 fn evaluation_children(
