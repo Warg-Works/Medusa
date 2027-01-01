@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::{collections::BTreeMap, ops::Range};
 use syntax::{Element, Node, NodeKind, Parsed, Token, TokenKind};
 
+mod declarations;
 mod names;
 mod types;
 

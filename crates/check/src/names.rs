@@ -1,5 +1,6 @@
 //! Collect file declarations before checking name uses in their signatures and bodies.
 
+use crate::declarations::{ValueName, check_constants, value_name};
 use crate::types::{TypeNames, ValueType, scalar_name};
 use crate::{Checked, has_syntax_error, intact_parameters};
 use report::{Diagnostic, Source, Span};
@@ -64,7 +65,8 @@ pub(super) fn check(
             } else {
                 None
             };
-            let constant = declaration.kind() == NodeKind::Constant && constant_name(name.text());
+            let constant = declaration.kind() == NodeKind::Constant
+                && value_name(name.text()) == ValueName::Constant;
             if let Some(earlier) = register(&mut headers, name, signature, constant) {
                 checked.diagnostics.push(
                     Diagnostic::error("M2003", format!("Duplicate declaration of {}", name.text()))
@@ -74,6 +76,13 @@ pub(super) fn check(
             }
         }
     }
+    check_constants(
+        &declarations,
+        |name| !file_function(&headers, name) && types.cast_target(name).is_some(),
+        source,
+        &mut checked.diagnostics,
+        syntax_errors,
+    );
     for declaration in declarations {
         if declaration.kind() != NodeKind::Import {
             Body {
@@ -120,6 +129,12 @@ fn register<'a>(
             }
         }
     }
+}
+
+fn file_function(headers: &Headers<'_>, name: &str) -> bool {
+    headers
+        .get(name)
+        .is_some_and(|header| header.overloads.is_some())
 }
 
 pub(super) fn declaration_name(node: Node<'_>) -> Option<Token<'_>> {
@@ -532,17 +547,35 @@ impl<'a> Body<'a, '_> {
     }
 
     fn finish(&mut self, node: Node<'a>, bind_after: Option<Token<'a>>) {
-        if let Some(name) = bind_after {
+        if let Some(name) = bind_after
+            && !has_syntax_error(node, self.syntax_errors)
+        {
             let mut children = nodes(node);
-            let kind = if constant_name(name.text()) {
-                BindingKind::Constant
-            } else {
-                BindingKind::Variable
+            let kind = match value_name(name.text()) {
+                ValueName::Constant => BindingKind::Constant,
+                ValueName::Variable => BindingKind::Variable,
+                ValueName::Discard => return,
+                ValueName::Invalid => {
+                    self.checked.diagnostics.push(
+                        Diagnostic::error("M2005", format!("Invalid binding name {}", name.text()))
+                            .at(Span::new(self.source, name.range())),
+                    );
+                    return;
+                }
             };
             if node.kind() == NodeKind::Field {
                 let ty = children
                     .next()
                     .and_then(|annotation| self.types.annotation(annotation));
+                if kind == BindingKind::Constant && !tokens(node).any(|token| token.text() == "=") {
+                    self.checked.diagnostics.push(
+                        Diagnostic::error(
+                            "M2006",
+                            format!("Constant {} needs an initializer", name.text()),
+                        )
+                        .at(Span::new(self.source, name.range())),
+                    );
+                }
                 self.declare(name, kind, ty);
             } else if let Some(rhs) = children.nth(1) {
                 self.assign(name, kind, rhs);
@@ -600,6 +633,7 @@ impl<'a> Body<'a, '_> {
             || arguments.kind() != NodeKind::Arguments
             || children.next().is_some()
             || self.local(callee.text()).is_some()
+            || file_function(self.headers, callee.text())
         {
             return None;
         }
@@ -674,13 +708,6 @@ fn local_binding(node: Node<'_>) -> (Option<usize>, Option<Token<'_>>) {
     (None, None)
 }
 
-fn constant_name(name: &str) -> bool {
-    name.bytes().any(|byte| byte.is_ascii_uppercase())
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-}
-
 fn child(node: Node<'_>, kind: NodeKind) -> Option<Node<'_>> {
     nodes(node).find(|node| node.kind() == kind)
 }
@@ -692,7 +719,7 @@ pub(super) fn nodes(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     })
 }
 
-fn tokens(node: Node<'_>) -> impl Iterator<Item = Token<'_>> {
+pub(super) fn tokens(node: Node<'_>) -> impl Iterator<Item = Token<'_>> {
     node.children().filter_map(|element| match element {
         Element::Token(token) => Some(token),
         Element::Node(_) => None,

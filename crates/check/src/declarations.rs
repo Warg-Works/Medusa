@@ -1,0 +1,186 @@
+//! Validate value names and the storage and dependencies of module constant initializers.
+
+use crate::has_syntax_error;
+use crate::names::{declaration_name, nodes, tokens};
+use report::{Diagnostic, Source, Span};
+use std::collections::HashMap;
+use std::sync::Arc;
+use syntax::{Node, NodeKind, Token};
+
+/// Value declaration roles, after removing leading underscores from the spelling.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ValueName {
+    Variable,
+    Constant,
+    Discard,
+    Invalid,
+}
+
+pub(super) fn value_name(name: &str) -> ValueName {
+    if name == "_" {
+        return ValueName::Discard;
+    }
+    let rest = name.trim_start_matches('_').as_bytes();
+    match rest.first() {
+        Some(first) if first.is_ascii_lowercase() => ValueName::Variable,
+        Some(_)
+            if rest.iter().any(u8::is_ascii_uppercase)
+                && rest
+                    .iter()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_') =>
+        {
+            ValueName::Constant
+        }
+        _ => ValueName::Invalid,
+    }
+}
+
+/// Dependencies of a module constant, in order of use.
+struct Constant<'a> {
+    name: Token<'a>,
+    edges: Vec<(usize, Node<'a>)>,
+}
+
+pub(super) fn check_constants(
+    declarations: &[Node<'_>],
+    is_conversion: impl Fn(&str) -> bool,
+    source: &Arc<Source>,
+    diagnostics: &mut Vec<Diagnostic>,
+    syntax_errors: &[u32],
+) {
+    let mut constants = Vec::new();
+    let mut indices = HashMap::new();
+    for &node in declarations {
+        if node.kind() != NodeKind::Constant || has_syntax_error(node, syntax_errors) {
+            continue;
+        }
+        let Some(name) = declaration_name(node) else {
+            continue;
+        };
+        if value_name(name.text()) != ValueName::Constant {
+            diagnostics.push(
+                Diagnostic::error(
+                    "M2005",
+                    format!("Module value {} needs a constant name", name.text()),
+                )
+                .at(Span::new(source, name.range())),
+            );
+        } else if let std::collections::hash_map::Entry::Vacant(entry) = indices.entry(name.text())
+            && let Some(initializer) = nodes(node).last()
+        {
+            entry.insert(constants.len());
+            constants.push((name, initializer));
+        }
+    }
+    let constants: Vec<_> = constants.into_iter().map(|(name, initializer)| {
+            let edges = match dependencies(initializer, &is_conversion, &indices) {
+            Some(edges) => edges,
+            None => {
+                diagnostics.push(
+                    Diagnostic::error("M2006", format!("Initializer for {} must be a compile-time value without mutable storage", name.text()))
+                        .at(Span::new(source, initializer.range())),
+                );
+                Vec::new()
+            }
+        };
+        Constant { name, edges }
+    }).collect();
+    check_cycles(&constants, source, diagnostics);
+}
+
+fn dependencies<'a>(
+    initializer: Node<'a>,
+    is_conversion: &impl Fn(&str) -> bool,
+    indices: &HashMap<&str, usize>,
+) -> Option<Vec<(usize, Node<'a>)>> {
+    use NodeKind::*;
+    let mut edges = Vec::new();
+    // Most expressions are shallow, but left-associated chains need an explicit stack.
+    let mut pending = vec![initializer];
+    while let Some(node) = pending.pop() {
+        let start = pending.len();
+        match node.kind() {
+            Literal => {}
+            Name => {
+                if let Some(&dependency) = indices.get(node.text()) {
+                    edges.push((dependency, node));
+                }
+            }
+            Paren | Tuple | Binary | Comparison | Conditional | Range | Step => {
+                pending.extend(nodes(node));
+            }
+            Prefix if tokens(node).any(|token| matches!(token.text(), "+" | "-" | "~" | "not")) => {
+                pending.extend(nodes(node));
+            }
+            Chain => {
+                let mut parts = nodes(node);
+                let callee = parts.next()?;
+                let arguments = parts.next()?;
+                if callee.kind() != Name
+                    || arguments.kind() != Arguments
+                    || parts.next().is_some()
+                    || !is_conversion(callee.text())
+                {
+                    return None;
+                }
+                pending.extend(nodes(arguments));
+            }
+            Argument => pending.extend(nodes(node)),
+            _ => return None,
+        }
+        pending[start..].reverse();
+    }
+    Some(edges)
+}
+
+fn check_cycles(
+    constants: &[Constant<'_>],
+    source: &Arc<Source>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    // Depths index the active path. A completed node cannot close a new cycle.
+    let mut visited = vec![false; constants.len()];
+    let mut depths = vec![None; constants.len()];
+    let mut reported = vec![false; constants.len()];
+    for start in 0..constants.len() {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        depths[start] = Some(0);
+        let mut path = vec![(start, 0)];
+        while let Some((id, next_edge)) = path.last_mut() {
+            if let Some(&(to, site)) = constants[*id].edges.get(*next_edge) {
+                *next_edge += 1;
+                if let Some(depth) = depths[to] {
+                    if !reported[to] {
+                        let mut diagnostic = Diagnostic::error(
+                            "M2006",
+                            format!(
+                                "Initializer for {} depends on itself",
+                                constants[to].name.text()
+                            ),
+                        )
+                        .at(Span::new(source, site.range()));
+                        for &(id, _) in &path[depth..] {
+                            reported[id] = true;
+                            let token = constants[id].name;
+                            diagnostic = diagnostic.with_related(
+                                format!("Constant {}", token.text()),
+                                Span::new(source, token.range()),
+                            );
+                        }
+                        diagnostics.push(diagnostic);
+                    }
+                } else if !visited[to] {
+                    visited[to] = true;
+                    depths[to] = Some(path.len());
+                    path.push((to, 0));
+                }
+            } else {
+                depths[*id] = None;
+                path.pop();
+            }
+        }
+    }
+}

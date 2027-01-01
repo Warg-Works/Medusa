@@ -92,6 +92,14 @@ example = "Duplicate declaration of f"
 meaning = "A transparent alias cannot be expanded."
 example = "Alias A expands to itself"
 
+[M2005]
+meaning = "A value declaration uses a name that is not allowed for its binding."
+example = "Module value local needs a constant name"
+
+[M2006]
+meaning = "A constant does not have a valid initializer."
+example = "Initializer for VALUES must be a compile-time value without mutable storage"
+
 [M2013]
 meaning = "An explicit type conversion is invalid."
 example = "Cannot convert UserID directly to DeviceID"
