@@ -1,7 +1,7 @@
 //! Validate value names and the storage and dependencies of module constant initializers.
 
 use crate::has_syntax_error;
-use crate::names::{declaration_name, nodes, tokens};
+use crate::names::{cast_site, declaration_name, nodes, tokens};
 use report::{Diagnostic, Source, Span};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -114,17 +114,12 @@ fn dependencies<'a>(
                 pending.extend(nodes(node));
             }
             Chain => {
-                let mut parts = nodes(node);
-                let callee = parts.next()?;
-                let arguments = parts.next()?;
-                if callee.kind() != Name
-                    || arguments.kind() != Arguments
-                    || parts.next().is_some()
-                    || !is_conversion(callee.text())
-                {
+                let cast = cast_site(node)?;
+                if !is_conversion(cast.callee.text()) {
                     return None;
                 }
-                pending.extend(nodes(arguments));
+                pending
+                    .extend(nodes(cast.arguments).filter(|argument| argument.kind() != Argument));
             }
             Argument => pending.extend(nodes(node)),
             _ => return None,

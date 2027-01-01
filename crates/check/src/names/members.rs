@@ -129,7 +129,7 @@ impl Body<'_, '_> {
             .is_some_and(|part| part.kind() == NodeKind::Arguments)
         {
             let args = parts.next()?;
-            ty = self.call(node, base, args, ty);
+            ty = self.call(base, args, ty);
         }
         while let Some(part) = parts.next() {
             let receiver = ty?;
@@ -161,7 +161,6 @@ impl Body<'_, '_> {
 
     fn call(
         &mut self,
-        chain: Node<'_>,
         callee: Node<'_>,
         arguments: Node<'_>,
         callee_type: Option<ValueType>,
@@ -201,9 +200,6 @@ impl Body<'_, '_> {
         }
         if self.records.0.contains_key(name) {
             return Some(name.into());
-        }
-        if self.types.cast_target(name).is_some() {
-            return self.check_conversion(chain);
         }
         if self.headers.contains_key(name) {
             return None;

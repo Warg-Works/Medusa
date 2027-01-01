@@ -11,11 +11,13 @@ use std::sync::Arc;
 use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
 mod arithmetic;
+mod casts;
 mod context;
 mod deferred;
 mod literals;
 mod members;
 mod values;
+pub(crate) use casts::cast_site;
 
 /// The declarations for one visible file name, indexed by overload signature.
 struct Header<'a> {
@@ -125,6 +127,7 @@ pub(super) fn check(
                 deferred: HashMap::new(),
                 deferred_diagnostics: Vec::new(),
                 origins: HashMap::new(),
+                cast_arguments: HashSet::new(),
             };
             body.check_uses(declaration);
             body.checked
@@ -334,6 +337,7 @@ struct Body<'a, 'b> {
     deferred: HashMap<Pending, deferred::Deferred<'a>>,
     deferred_diagnostics: Vec<Diagnostic>,
     origins: HashMap<usize, Token<'a>>,
+    cast_arguments: HashSet<usize>,
 }
 
 impl<'a> Body<'a, '_> {
@@ -419,6 +423,9 @@ impl<'a> Body<'a, '_> {
                             (None, None)
                         };
                         let mut pattern = None;
+                        if let Some((cast, _)) = self.visible_cast(node) {
+                            self.cast_arguments.insert(cast.arguments.id());
+                        }
                         if matches!(kind, For | Arm | Clause) {
                             let mut parts = nodes(node);
                             if let Some(target) = parts.next() {
@@ -481,7 +488,11 @@ impl<'a> Body<'a, '_> {
                 self.bind_pattern(pattern.target, element);
             }
             match frame.children.next() {
-                Some(node) if frame.skip != Some(node.id()) => {
+                Some(node)
+                    if frame.skip != Some(node.id())
+                        && !(node.kind() == Argument
+                            && self.cast_arguments.contains(&frame.node.id())) =>
+                {
                     if let Some(pattern) = &mut frame.pattern {
                         pattern.ready = node.id() == pattern.iterable.id();
                     }
@@ -777,7 +788,11 @@ impl<'a> Body<'a, '_> {
         let ty = match node.kind() {
             NodeKind::Chain => {
                 self.collect_list_evidence(node);
-                self.check_postfix(node)
+                if let Some((site, to)) = self.visible_cast(node) {
+                    self.check_conversion(node, site, to, reachable)
+                } else {
+                    self.check_postfix(node)
+                }
             }
             NodeKind::Paren | NodeKind::Prefix => nodes(node).next().and_then(|value| {
                 self.wrapped_literal(node, value);
@@ -952,39 +967,6 @@ impl<'a> Body<'a, '_> {
                     .with_related("List declared here", Span::new(self.source, origin.range())),
                 );
             }
-        }
-    }
-
-    fn check_conversion(&mut self, node: Node<'_>) -> Option<ValueType> {
-        let mut children = nodes(node);
-        let callee = children.next()?;
-        let arguments = children.next()?;
-        if callee.kind() != NodeKind::Name
-            || arguments.kind() != NodeKind::Arguments
-            || children.next().is_some()
-            || self.local(callee.text()).is_some()
-            || file_function(self.headers, callee.text())
-        {
-            return None;
-        }
-        let mut supplied = nodes(arguments);
-        let argument = supplied.next()?;
-        if supplied.next().is_some() {
-            return None;
-        }
-        let to = self.types.cast_target(callee.text())?;
-        self.literals.for_conversion(argument);
-        let from = self.expression_type(argument)?;
-        if self.types.crosses_distinct_types(&from, &to) {
-            self.checked.diagnostics.push(
-                Diagnostic::error("M2013", format!("Cannot convert {from} directly to {to}"))
-                    .at(Span::new(self.source, callee.range()))
-                    .with_help("Convert through the base type first."),
-            );
-            None
-        } else {
-            self.conversions.insert(node.id());
-            Some(to)
         }
     }
 }

@@ -14,12 +14,12 @@ pub(super) enum Known {
 /// Signed magnitude represents both the complete i128 and u128 ranges.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Integer {
-    magnitude: u128,
-    negative: bool,
+    pub(super) magnitude: u128,
+    pub(super) negative: bool,
 }
 
 impl Integer {
-    fn new(magnitude: u128, negative: bool) -> Self {
+    pub(super) fn new(magnitude: u128, negative: bool) -> Self {
         Self {
             magnitude,
             negative: magnitude != 0 && negative,
@@ -43,11 +43,11 @@ impl Integer {
         }
     }
 
-    fn max(signed: bool, width: u32) -> Self {
+    pub(super) fn max(signed: bool, width: u32) -> Self {
         Self::new(u128::MAX >> (128 - width + u32::from(signed)), false)
     }
 
-    fn min(signed: bool, width: u32) -> Self {
+    pub(super) fn min(signed: bool, width: u32) -> Self {
         Self::new(if signed { 1u128 << (width - 1) } else { 0 }, signed)
     }
 }

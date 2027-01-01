@@ -58,17 +58,58 @@ impl<'a> Number<'a> {
                 _ => small_float(text.parse().ok()?, ty, Some(&text)),
             }
         } else {
-            // `fits` established that this integer is exactly representable.
-            let n = self.magnitude()?;
-            n.low_first[..n.len].iter().rev().fold(0.0, |value, &limb| {
-                value * 18446744073709551616.0 + limb as f64
-            })
+            let (precision, max_exponent, _) = float_format(ty)?;
+            self.magnitude()
+                .map_or(f64::INFINITY, |n| n.round_float(precision, max_exponent))
         };
         Some(if self.negative { -value } else { value })
     }
 
-    fn fractional(self) -> bool {
+    pub(super) fn fractional(self) -> bool {
         integer_digits(self.text).0 == 10 && self.text.contains(['.', 'e', 'E'])
+    }
+
+    /// Truncate the magnitude and classify the part left over against one half.
+    pub(super) fn decimal_integer(self) -> (Option<u128>, bool, Ordering) {
+        let (order, mut digits) = significant_decimal(self.text);
+        if order == i64::MIN {
+            return (Some(0), false, Ordering::Less);
+        }
+        if order < 0 {
+            return (Some(0), true, Ordering::Less);
+        }
+        if order > 39 {
+            // The offset is bounded by the input bytes, even for a huge exponent.
+            let fraction = usize::try_from(order)
+                .ok()
+                .filter(|&order| order < self.text.len())
+                .is_some_and(|order| digits.skip(order).any(|digit| digit != b'0'));
+            return (None, fraction, Ordering::Less);
+        }
+        let mut whole = Some(0u128);
+        for _ in 0..order {
+            let digit = u128::from(digits.next().unwrap_or(b'0') - b'0');
+            whole = whole.and_then(|n| n.checked_mul(10)?.checked_add(digit));
+        }
+        let first = digits.next().unwrap_or(b'0');
+        let tail = digits.any(|digit| digit != b'0');
+        let halves = first.cmp(&b'5').then(if tail {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
+        });
+        (whole, first != b'0' || tail, halves)
+    }
+
+    pub(super) fn low_integer_bits(self) -> u128 {
+        let (radix, digits) = integer_digits(self.text);
+        digits
+            .chars()
+            .filter_map(|ch| ch.to_digit(radix))
+            .fold(0u128, |n, digit| {
+                n.wrapping_mul(u128::from(radix))
+                    .wrapping_add(u128::from(digit))
+            })
     }
 
     pub(super) fn fits(self, ty: &str) -> Option<bool> {
@@ -220,6 +261,48 @@ impl Magnitude {
         bits <= exponent + 1
             && bits.saturating_sub(precision) <= self.trailing_zeros()
             && (!finite_fp8 || self.low_first[0] <= 448)
+    }
+
+    fn round_float(&self, precision: u32, max_exponent: u32) -> f64 {
+        let bits = self.bits();
+        if bits > max_exponent + 1 {
+            return f64::INFINITY;
+        }
+        let discarded = bits.saturating_sub(precision);
+        let bit = |index: u32| (self.low_first[index as usize / 64] >> (index % 64)) & 1;
+        let mut leading = 0;
+        for index in (discarded..bits).rev() {
+            leading = (leading << 1) | bit(index);
+        }
+        if discarded > 0
+            && bit(discarded - 1) != 0
+            && (self.trailing_zeros() < discarded - 1 || leading & 1 != 0)
+        {
+            leading += 1;
+        }
+        if bits == max_exponent + 1 && discarded != 0 && leading == 1 << precision {
+            return f64::INFINITY;
+        }
+        leading as f64 * f64::from_bits((1023 + u64::from(discarded)) << 52)
+    }
+}
+
+pub(super) fn integer_float(magnitude: u128, ty: &str) -> Option<f64> {
+    let (precision, max_exponent, _) = float_format(ty)?;
+    let mut n = Magnitude::zero();
+    n.low_first[0] = magnitude as u64;
+    n.low_first[1] = (magnitude >> 64) as u64;
+    n.len = usize::from(magnitude != 0) + usize::from(n.low_first[1] != 0);
+    Some(n.round_float(precision, max_exponent))
+}
+
+pub(super) fn float_max(ty: &str) -> Option<f64> {
+    let (precision, max_exponent, _) = float_format(ty)?;
+    if ty == "f8e4m3fn" {
+        Some(448.0)
+    } else {
+        let step_exponent = 1024 + u64::from(max_exponent) - u64::from(precision);
+        Some(((1u64 << precision) - 1) as f64 * f64::from_bits(step_exponent << 52))
     }
 }
 
