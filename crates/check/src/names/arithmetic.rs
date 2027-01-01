@@ -42,17 +42,7 @@ impl<'a> Body<'a, '_> {
             (Some(a), Some(b), None) => (a, b),
             _ => return None,
         };
-        let (a_ty, b_ty) = (self.expression_type(a)?, self.expression_type(b)?);
-        let (a_literal, b_literal) = (
-            self.literals.untyped(a).is_some(),
-            self.literals.untyped(b).is_some(),
-        );
-        if (a_literal && !self.contextualize_operand(a, &a_ty, (!b_literal).then_some(&b_ty)))
-            || (b_literal && !self.contextualize_operand(b, &b_ty, Some(&a_ty)))
-        {
-            return None;
-        }
-        let (a_ty, b_ty) = (self.expression_type(a)?, self.expression_type(b)?);
+        let (a_ty, b_ty) = self.numeric_call_types(a, b)?;
         let common = common_type(&a_ty, &b_ty).filter(|ty| integer_type(ty).is_some());
         let Some(common) = common else {
             self.checked.diagnostics.push(
@@ -85,6 +75,26 @@ impl<'a> Body<'a, '_> {
         Some(common.into())
     }
 
+    pub(super) fn numeric_call_types(
+        &mut self,
+        a: Node<'_>,
+        b: Node<'_>,
+    ) -> Option<(ValueType, ValueType)> {
+        let (a_ty, b_ty) = (self.expression_type(a)?, self.expression_type(b)?);
+        let (a_literal, b_literal) = (
+            self.literals.untyped(a).is_some(),
+            self.literals.untyped(b).is_some(),
+        );
+        if a_literal && !self.contextualize_operand(a, &a_ty, (!b_literal).then_some(&b_ty)) {
+            return None;
+        }
+        let a_ty = self.expression_type(a)?;
+        if b_literal && !self.contextualize_operand(b, &b_ty, Some(&a_ty)) {
+            return None;
+        }
+        Some((a_ty, self.expression_type(b)?))
+    }
+
     pub(super) fn arithmetic_type(
         &mut self,
         node: Node<'a>,
@@ -99,6 +109,7 @@ impl<'a> Body<'a, '_> {
         let mut ty = self.expression_type(first)?;
         let mut known = None;
         let mut first_pair = true;
+        let mut value_failed = false;
         while let (Some(Element::Token(operator)), Some(Element::Node(right))) =
             (elements.next(), elements.next())
         {
@@ -106,24 +117,34 @@ impl<'a> Body<'a, '_> {
                 "+" => "Adding",
                 "-" => "Subtracting",
                 "*" => "Multiplying",
-                "/" => "Dividing",
+                "/" | "//" => "Dividing",
+                "%" => "Taking the remainder of",
                 _ => return None,
             };
             let right_ty = self.expression_type(right)?;
-            if self.failed.contains(&left.id())
-                || self.failed.contains(&right.id())
-                || !numeric(&ty)
-                || !numeric(&right_ty)
-            {
+            if self.failed.contains(&left.id()) || self.failed.contains(&right.id()) {
+                return None;
+            }
+            if !numeric(&ty) || !numeric(&right_ty) {
+                if matches!(operator.text(), "/" | "//" | "%") {
+                    let expected = if operator.text() == "/" {
+                        "numeric operands including a float"
+                    } else {
+                        "integer operands"
+                    };
+                    self.division_type_error(operator, expected, &ty, &right_ty);
+                }
                 return None;
             }
             let left_literal = first_pair && self.literals.untyped(left).is_some();
             let right_literal = self.literals.untyped(right).is_some();
             let expected = expected.map(arithmetic_input).filter(|expected| {
                 numeric(expected)
-                    && (operator.text() != "/"
-                        || float(&ty).is_some()
-                        || float(&right_ty).is_some())
+                    && match operator.text() {
+                        "/" => float(&ty).is_some() || float(&right_ty).is_some(),
+                        "//" | "%" => integer_type(expected).is_some(),
+                        _ => true,
+                    }
             });
             let left_context = if !right_literal {
                 Some(arithmetic_input(&right_ty))
@@ -148,6 +169,12 @@ impl<'a> Body<'a, '_> {
                 }
             }
             let right_ty = self.expression_type(right)?;
+            if matches!(operator.text(), "//" | "%")
+                && (integer_type(&ty).is_none() || integer_type(&right_ty).is_none())
+            {
+                self.division_type_error(operator, "integer operands", &ty, &right_ty);
+                return None;
+            }
             let Some(common) = common_type(arithmetic_input(&ty), arithmetic_input(&right_ty))
             else {
                 let mut error = Diagnostic::error(
@@ -175,14 +202,23 @@ impl<'a> Body<'a, '_> {
                 return None;
             };
             if operator.text() == "/" && float(common).is_none() {
-                // Integer operands of `/` are handled by division checking.
+                self.division_type_error(operator, "a floating operand", &ty, &right_ty);
                 return None;
             }
             if first_pair {
                 known = self.known_value(first);
             }
-            known =
-                self.known_arithmetic(known, self.known_value(right), common, operator, reachable);
+            if !value_failed {
+                let errors = self.checked.diagnostics.len();
+                known = self.known_arithmetic(
+                    known,
+                    self.known_value(right),
+                    common,
+                    operator,
+                    reachable,
+                );
+                value_failed = self.checked.diagnostics.len() != errors;
+            }
             ty = common.into();
             first_pair = false;
             left = right;
@@ -260,7 +296,7 @@ fn float(ty: &str) -> Option<FloatFormat> {
     })
 }
 
-fn common_type(left: &str, right: &str) -> Option<&'static str> {
+pub(super) fn common_type(left: &str, right: &str) -> Option<&'static str> {
     if let (Some((a_signed, a_width)), Some((b_signed, b_width))) =
         (integer_type(left), integer_type(right))
     {

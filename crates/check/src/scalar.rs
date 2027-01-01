@@ -99,6 +99,25 @@ impl Integer {
             None => Err(if negative { min } else { max }),
         })
     }
+    /// Divide magnitudes without forming a signed quotient for a remainder.
+    pub(super) fn divide(self, rhs: Self, floor: bool, remainder: bool) -> Self {
+        let rem = self.magnitude % rhs.magnitude;
+        let different_signs = self.negative != rhs.negative;
+        let adjust = floor && different_signs && rem != 0;
+        if remainder {
+            if adjust {
+                Self::new(rhs.magnitude - rem, rhs.negative)
+            } else {
+                Self::new(rem, self.negative)
+            }
+        } else {
+            // A nonzero remainder implies the divisor's magnitude is > 1.
+            Self::new(
+                self.magnitude / rhs.magnitude + u128::from(adjust),
+                different_signs,
+            )
+        }
+    }
 }
 
 impl Ord for Integer {

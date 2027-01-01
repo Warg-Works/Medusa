@@ -14,6 +14,7 @@ mod arithmetic;
 mod casts;
 mod context;
 mod deferred;
+mod division;
 mod literals;
 mod members;
 mod values;
@@ -792,6 +793,7 @@ impl<'a> Body<'a, '_> {
                     self.check_conversion(node, site, to, reachable)
                 } else {
                     self.arithmetic_policy(node)
+                        .or_else(|| self.named_division(node, reachable))
                         .or_else(|| self.check_postfix(node))
                 }
             }

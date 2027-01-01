@@ -29,7 +29,7 @@ impl<'a> Body<'a, '_> {
             }
         }
         if inputs.is_empty()
-            || !tokens(node).all(|token| matches!(token.text(), "+" | "-" | "*" | "/"))
+            || !tokens(node).all(|token| matches!(token.text(), "+" | "-" | "*" | "/" | "//" | "%"))
         {
             return false;
         }

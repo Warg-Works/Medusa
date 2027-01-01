@@ -109,6 +109,9 @@ impl<'a> Body<'a, '_> {
         operator: Token<'_>,
         reachable: bool,
     ) -> Option<Known> {
+        if matches!(operator.text(), "//" | "%") {
+            return self.integer_division(left, right, ty, operator, reachable);
+        }
         if reachable && (left.is_none() || right.is_none()) && integer_type(ty).is_some() {
             self.checked
                 .guarded_operations
