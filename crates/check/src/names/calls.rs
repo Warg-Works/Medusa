@@ -39,35 +39,35 @@ enum Input<'a, 'b> {
 /// A formal name can come from the file or from an unlocated prelude signature.
 #[derive(Clone, Copy)]
 enum Formal<'a, 'b> {
-    Source(&'b Parameter<'a>),
+    Source(&'b Parameter<'a>, bool),
     Builtin(BuiltinParameter),
 }
 
 impl<'a> Formal<'a, '_> {
     fn name(&self) -> &str {
         match self {
-            Self::Source(parameter) => parameter.name.text(),
+            Self::Source(parameter, _) => parameter.name.text(),
             Self::Builtin(parameter) => parameter.name,
         }
     }
 
     fn origin(self) -> Option<Token<'a>> {
         match self {
-            Self::Source(parameter) => Some(parameter.name),
-            Self::Builtin(_) => None,
+            Self::Source(parameter, true) => Some(parameter.name),
+            _ => None,
         }
     }
 
     fn passing(self) -> Passing {
         match self {
-            Self::Source(parameter) => parameter.passing,
+            Self::Source(parameter, _) => parameter.passing,
             Self::Builtin(parameter) => parameter.passing,
         }
     }
 
     fn optional(self) -> bool {
         match self {
-            Self::Source(parameter) => parameter.default.is_some(),
+            Self::Source(parameter, _) => parameter.default.is_some(),
             Self::Builtin(parameter) => parameter.optional,
         }
     }
@@ -76,7 +76,9 @@ impl<'a> Formal<'a, '_> {
 impl Input<'_, '_> {
     fn ty(&self) -> Option<&ValueType> {
         match self {
-            Self::Named(Formal::Source(parameter)) if !parameter.generic => parameter.ty.as_ref(),
+            Self::Named(Formal::Source(parameter, _)) if !parameter.generic => {
+                parameter.ty.as_ref()
+            }
             Self::Named(_) => None,
             Self::Positional(ty, _) => Some(ty),
         }
@@ -124,25 +126,35 @@ impl<'a, 'b> Body<'a, 'b> {
         if has_syntax_error(arguments, self.syntax_errors) {
             return None;
         }
-        let signature = self.named_signature(callee).or_else(|| {
-            let TypeState::Known(ty) = self.type_state(callee) else {
-                return None;
-            };
-            self.flexible_signature(&ty)
-        });
-        let matches = if let Some(signature) = signature {
+        let matches = if let Some(signature) = self.named_signature(callee) {
             if signature.failed_type {
                 return None;
             }
-            let parameters: Vec<_> = signature.parameters.iter().map(Formal::Source).collect();
-            self.bind_arguments(callee.text(), callee.range(), arguments, &parameters)
+            self.bind_signature(callee.text(), callee.range(), arguments, signature, true)
         } else {
-            self.positional_arguments(callee, arguments)?
+            let TypeState::Known(ty) = self.type_state(callee) else {
+                return None;
+            };
+            let origin = self
+                .local(callee.text())
+                .filter(|binding| binding.kind == super::BindingKind::Fixed)
+                .and_then(|binding| binding.origin);
+            self.bind_callable(
+                (callee.text(), callee.range()),
+                arguments,
+                &ty,
+                self.callable_origins.at(callee),
+                origin,
+            )?
         };
         Some(BoundCall { matches, next: 0 })
     }
 
     pub(super) fn named_signature(&self, callee: Node<'_>) -> Option<&'b Signature<'a>> {
+        self.signatures.get(&self.named_signature_id(callee)?)
+    }
+
+    pub(super) fn named_signature_id(&self, callee: Node<'_>) -> Option<usize> {
         if callee.kind() != NodeKind::Name || self.local(callee.text()).is_some() {
             return None;
         }
@@ -150,12 +162,28 @@ impl<'a, 'b> Body<'a, 'b> {
         if overloads.len() != 1 {
             return None;
         }
-        self.signatures.get(&overloads.values().next()?.1)
+        Some(overloads.values().next()?.1)
     }
 
     pub(super) fn flexible_signature(&self, ty: &ValueType) -> Option<&'b Signature<'a>> {
         self.signatures
             .get(self.flexible_calls.get(&self.types.canonical(*ty))?)
+    }
+
+    fn bind_signature(
+        &mut self,
+        name: &str,
+        place: Range<u32>,
+        arguments: Node<'a>,
+        signature: &'b Signature<'a>,
+        located: bool,
+    ) -> Vec<Matched<'a, 'b>> {
+        let parameters: Vec<_> = signature
+            .parameters
+            .iter()
+            .map(|p| Formal::Source(p, located))
+            .collect();
+        self.bind_arguments(name, place, arguments, &parameters)
     }
 
     fn bind_arguments(
@@ -413,10 +441,10 @@ impl<'a, 'b> Body<'a, 'b> {
                     ArgumentExpected::Description(parameter.kind.spelling()),
                     None,
                 ),
-                Input::Named(Formal::Source(parameter)) => (
+                Input::Named(formal @ Formal::Source(parameter, _)) => (
                     Some(parameter.name.text()),
                     ArgumentExpected::Source(parameter.annotation.text()),
-                    Some(parameter.name),
+                    formal.origin(),
                 ),
                 Input::Positional(ty, origin) => (None, ArgumentExpected::Type(ty), *origin),
             };
@@ -473,39 +501,56 @@ impl<'a, 'b> Body<'a, 'b> {
         self.mark_failed(value);
     }
 
-    fn positional_arguments(
-        &mut self,
-        callee: Node<'a>,
-        arguments: Node<'a>,
-    ) -> Option<Vec<Matched<'a, 'b>>> {
-        let TypeState::Known(callee_type) = self.type_state(callee) else {
-            return None;
-        };
-        self.bind_positional(
-            callee.range(),
-            arguments,
-            &callee_type,
-            self.origins.get(&callee.id()).copied(),
-        )
-    }
-
     pub(super) fn postfix_arguments(
         &mut self,
         arguments: Node<'a>,
         receiver: &ValueType,
+        value: Option<super::callable_origins::CallableValue>,
         origin: Option<Token<'a>>,
     ) -> Option<BoundCall<'a, 'b>> {
         if has_syntax_error(arguments, self.syntax_errors) {
             return None;
         }
-        let matches = if let Some(signature) = self.flexible_signature(receiver) {
-            let parameters: Vec<_> = signature.parameters.iter().map(Formal::Source).collect();
-            let name = origin.map_or("this callable", Token::text);
-            self.bind_arguments(name, arguments.range(), arguments, &parameters)
-        } else {
-            self.bind_positional(arguments.range(), arguments, receiver, origin)?
-        };
+        let matches = self.bind_callable(
+            (
+                origin.map_or("this callable", Token::text),
+                arguments.range(),
+            ),
+            arguments,
+            receiver,
+            value,
+            origin,
+        )?;
         Some(BoundCall { matches, next: 0 })
+    }
+
+    fn bind_callable(
+        &mut self,
+        (name, place): (&str, Range<u32>),
+        arguments: Node<'a>,
+        receiver: &ValueType,
+        value: Option<super::callable_origins::CallableValue>,
+        origin: Option<Token<'a>>,
+    ) -> Option<Vec<Matched<'a, 'b>>> {
+        let declaration = value
+            .and_then(super::callable_origins::CallableValue::function)
+            .and_then(|id| self.signatures.get(&id))
+            .filter(|signature| {
+                signature
+                    .callable_type
+                    .is_some_and(|ty| self.types.same(ty, *receiver))
+            });
+        if let Some(shape) = self.flexible_signature(receiver) {
+            Some(self.bind_signature(
+                name,
+                place,
+                arguments,
+                declaration.unwrap_or(shape),
+                declaration.is_some(),
+            ))
+        } else {
+            self.bind_positional(place, arguments, receiver, origin, declaration)
+        }
     }
 
     fn bind_positional(
@@ -514,9 +559,10 @@ impl<'a, 'b> Body<'a, 'b> {
         arguments: Node<'a>,
         receiver: &ValueType,
         origin: Option<Token<'a>>,
+        declaration: Option<&Signature<'a>>,
     ) -> Option<Vec<Matched<'a, 'b>>> {
         let inputs = self.types.callable_inputs(receiver)?;
-        let mut remaining = inputs.into_iter();
+        let mut remaining = inputs.into_iter().enumerate();
         let mut matches = Vec::new();
         let mut malformed = false;
         for node in nodes(arguments) {
@@ -531,11 +577,14 @@ impl<'a, 'b> Body<'a, 'b> {
                     None,
                 );
                 malformed = true;
-            } else if let Some(input) = remaining.next() {
+            } else if let Some((index, input)) = remaining.next() {
+                let parameter = declaration
+                    .and_then(|signature| signature.parameters.get(index))
+                    .map(|parameter| parameter.name);
                 matches.push(Matched {
                     site: node,
                     value: node,
-                    input: Input::Positional(input, origin),
+                    input: Input::Positional(input, parameter.or(origin)),
                 });
             } else {
                 self.argument_error(

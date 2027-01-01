@@ -34,6 +34,7 @@ struct LoopEdges<'a> {
     header: Option<BlockId>,
     rejected: HashMap<Slot<'a>, (Node<'a>, Binding<'a>)>,
     waiting: HashMap<Slot<'a>, Vec<BackEdge<'a>>>,
+    changed_callables: HashSet<Slot<'a>>,
     breaks: Vec<Node<'a>>,
     expected: Option<Expected>,
 }
@@ -166,6 +167,12 @@ impl<'a> Body<'a, '_> {
             .find(|&index| self.joins[index].loop_edges.is_some())
     }
 
+    pub(super) fn loop_carries_callable(&self, scope: usize) -> bool {
+        self.joins[self.first_join..]
+            .iter()
+            .any(|join| scope < join.scope_count && join.loop_edges.is_some())
+    }
+
     pub(super) fn break_context(&self) -> Option<Expected> {
         self.joins[self.loop_index(self.first_join)?]
             .loop_edges
@@ -220,6 +227,9 @@ impl<'a> Body<'a, '_> {
                     .or_else(|| inner.iter().find_map(|join| join.undo.get(&slot)))
                     .unwrap_or(entry);
                 let state = &self.scopes[scope][name];
+                if first.callable != state.callable {
+                    edges.changed_callables.insert(slot);
+                }
                 if types_disagree(&self.inference, first, state) {
                     edges.rejected.insert(slot, (node, state.clone()));
                 } else if waits_for_path_types(&self.inference, first, state) {
@@ -237,7 +247,9 @@ impl<'a> Body<'a, '_> {
         let join = self.joins.pop().expect("active type join");
         let node = join.node;
         let mut rejected = HashSet::new();
+        let mut changed_callables = HashSet::new();
         if let Some(edges) = join.loop_edges {
+            changed_callables = edges.changed_callables;
             let mut disagreements: Vec<_> = edges.rejected.into_iter().collect();
             disagreements.sort_unstable_by_key(|((scope, name), _)| (*scope, *name));
             for ((scope, name), (site, state)) in disagreements {
@@ -296,6 +308,9 @@ impl<'a> Body<'a, '_> {
             }
         }
         self.join_exits(node, join.exits, join.paths, &rejected);
+        for (scope, name) in changed_callables {
+            self.clear_callable(scope, name);
+        }
         for (scope, name) in rejected {
             self.before_change(scope, name);
             self.scopes[scope]
@@ -521,6 +536,10 @@ fn compare_path<'a>(
     incoming: Binding<'a>,
 ) {
     agreement.paths += 1;
+    let callable = agreement
+        .first
+        .callable
+        .filter(|_| agreement.first.callable == incoming.callable);
     if types_disagree(inference, &agreement.first, &incoming) {
         agreement.conflict.get_or_insert(incoming);
     } else if waits_for_path_types(inference, &agreement.first, &incoming) {
@@ -532,6 +551,7 @@ fn compare_path<'a>(
     {
         agreement.first = incoming;
     }
+    agreement.first.callable = callable;
 }
 
 fn types_disagree(inference: &Inference<'_, '_>, a: &Binding<'_>, b: &Binding<'_>) -> bool {

@@ -16,6 +16,7 @@ use syntax::{Element, Node, NodeKind, Token, TokenKind};
 mod arithmetic;
 mod bits;
 mod builtins;
+mod callable_origins;
 mod calls;
 mod casts;
 mod collections;
@@ -145,6 +146,7 @@ pub(super) fn check(
     );
     let records = members::Records::collect(&declarations, &headers, &types, syntax_errors);
     let operators = rules::Operators::collect(&declarations, &signatures, &types);
+    // A representative of the calling convention, never a declaration location.
     let mut flexible_calls = HashMap::<ValueType, usize>::new();
     for (&id, signature) in &signatures {
         if signature.has_flexible_inputs()
@@ -182,6 +184,7 @@ pub(super) fn check(
                 conversions: HashMap::new(),
                 inference: Inference::new(&types),
                 literals: literals::Literals::default(),
+                callable_origins: callable_origins::Origins::default(),
                 known: HashMap::new(),
                 deferred: HashMap::new(),
                 deferred_diagnostics: Vec::new(),
@@ -474,6 +477,7 @@ struct Binding<'a> {
     kind: BindingKind,
     state: TypeState,
     known: Option<Known>,
+    callable: Option<callable_origins::CallableValue>,
 }
 
 type Scope<'a> = HashMap<&'a str, Binding<'a>>;
@@ -494,6 +498,7 @@ struct Body<'a, 'b> {
     conversions: HashMap<usize, ValueType>,
     inference: Inference<'a, 'b>,
     literals: literals::Literals<'a>,
+    callable_origins: callable_origins::Origins,
     known: HashMap<usize, Known>,
     deferred: HashMap<Pending, deferred::Deferred<'a, 'b>>,
     deferred_diagnostics: Vec<Diagnostic>,
@@ -570,6 +575,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             let known = binding.known;
                             let origin = binding.type_origin.or(binding.origin);
                             let state = binding.state.clone();
+                            let has_callable_origin = binding.callable.is_some();
                             if let Some(origin) = origin {
                                 self.origins.insert(node.id(), origin);
                                 self.use_default_source(
@@ -595,6 +601,9 @@ impl<'a, 'b> Body<'a, 'b> {
                                 state => self.states.set(node, state),
                             }
                             self.remember_value(node, known);
+                            if has_callable_origin {
+                                self.read_callable(node, levels.last().map(|frame| frame.node));
+                            }
                         } else if let Some(header) = self.headers.get(name) {
                             let known = header.known;
                             self.origins.insert(node.id(), header.first);
@@ -621,6 +630,12 @@ impl<'a, 'b> Body<'a, 'b> {
                                 header.constant_type.or_else(|| signature?.callable_type)
                             {
                                 self.remember(node, ty);
+                                if let Some(id) = self.named_signature_id(node) {
+                                    self.callable_origins.save(
+                                        node,
+                                        Some(callable_origins::CallableValue::Function(id)),
+                                    );
+                                }
                             } else if header.overloads.is_some() {
                                 self.leave_to(node, "M10");
                             } else {
@@ -1058,6 +1073,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                 frame.comprehension_key,
                             );
                         }
+                        self.save_callable_expression(frame.node);
                     }
                     end = end.and_then(|block| self.finish_edge(frame.node, frame.function, block));
                     if end.is_none() && frame.outer_graph.is_none() {
@@ -1146,6 +1162,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                 TypeState::Known,
                             ),
                             known: None,
+                            callable: None,
                         });
                     }
                 }
@@ -1164,6 +1181,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     kind: BindingKind::Fixed,
                     state: TypeState::Missing,
                     known: None,
+                    callable: None,
                 },
             );
         }
@@ -1178,6 +1196,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 kind: BindingKind::Fixed,
                 state: TypeState::Later(module),
                 known: None,
+                callable: None,
             },
         );
     }
@@ -1310,6 +1329,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 kind,
                 state,
                 known: None,
+                callable: None,
             },
         );
         true
@@ -1672,9 +1692,13 @@ impl<'a, 'b> Body<'a, 'b> {
                     .filter(|&annotation| !self.has_failure(annotation))
                     .and_then(|annotation| self.types.annotation(annotation));
                 let failed_type = annotation.is_some() && ty.is_none();
-                let known = children
-                    .next()
-                    .and_then(|value| self.initializer_value(name, value, ty.as_ref()?));
+                let initializer = children.next();
+                let known =
+                    initializer.and_then(|value| self.initializer_value(name, value, ty.as_ref()?));
+                let callable = initializer.and_then(|value| {
+                    matches!(self.type_state(value), TypeState::Known(actual) if ty.is_some_and(|ty| self.types.same(actual, ty)))
+                        .then(|| self.callable_origins.at(value)).flatten()
+                });
                 if kind == BindingKind::Constant && !tokens(node).any(|token| token.text() == "=") {
                     self.checked.diagnostics.push(
                         Diagnostic::error(
@@ -1697,6 +1721,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         binding.state = TypeState::Failed;
                     }
                     binding.known = known.filter(|_| kind == BindingKind::Constant);
+                    binding.callable = callable;
                 }
             } else if let Some(rhs) = children.nth(1) {
                 self.assign(name, kind, rhs);
@@ -2089,6 +2114,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 kind: BindingKind::Fixed,
                 state: TypeState::Failed,
                 known: None,
+                callable: None,
             });
         }
         false
@@ -2116,6 +2142,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     ty: None,
                     pending: Some(pending),
                     known: self.known_value(rhs),
+                    callable: None,
                     converted: false,
                     failed: false,
                     never: false,
@@ -2155,6 +2182,7 @@ impl<'a, 'b> Body<'a, 'b> {
         let multiple::Value {
             ty,
             known,
+            callable,
             pending,
             failed,
             never,
@@ -2283,6 +2311,14 @@ impl<'a, 'b> Body<'a, 'b> {
             {
                 self.forget_default_source(declaration);
             }
+            let callable = if captured { None } else { callable };
+            if !failed && !never && self.scopes[scope][spelling].callable != callable {
+                self.before_change(scope, spelling);
+                self.scopes[scope]
+                    .get_mut(spelling)
+                    .expect("existing binding")
+                    .callable = callable;
+            }
             if can_retype && (retyping || (!failed && may_fill)) {
                 let state = match ty {
                     Some(ty) => Some(TypeState::Known(ty)),
@@ -2349,6 +2385,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     binding.state = TypeState::Open(pending);
                 }
                 binding.known = (kind == BindingKind::Constant).then_some(known).flatten();
+                binding.callable = (!failed && !never).then_some(callable).flatten();
             }
             if let Some(state) = self
                 .declared_here(name)

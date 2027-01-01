@@ -3,6 +3,7 @@
 use super::{
     Body, Headers, NonValueName,
     arithmetic::numeric,
+    callable_origins::CallableValue,
     calls::{ArgumentExpected, callable_result},
     child, declaration_name, nodes, tokens, words,
 };
@@ -243,6 +244,7 @@ pub(super) struct Postfix<'a> {
     projected: Option<crate::inference::Pending>,
     constant: Option<super::writes::ConstantPlace<'a>>,
     origin: Option<Token<'a>>,
+    callable: Option<CallableValue>,
     direct: bool,
     type_arguments: bool,
     failed: bool,
@@ -273,6 +275,7 @@ impl<'a> Postfix<'a> {
             projected: None,
             constant: None,
             origin: None,
+            callable: None,
             direct: true,
             type_arguments: false,
             failed: false,
@@ -300,6 +303,7 @@ impl<'a> Postfix<'a> {
             };
             self.constant = body.constant_place(part);
             self.origin = body.origins.get(&part.id()).copied();
+            self.callable = body.callable_origins.at(part);
             self.failed = body.has_failure(part);
             return;
         }
@@ -694,7 +698,7 @@ impl<'a> Postfix<'a> {
                             body.mark_failed(prefix.chain);
                             return None;
                         }
-                        prefix.bind_late(body, link.part, link.local.or(prefix.origin));
+                        prefix.bind_late(body, link.part);
                         if body.has_failure(link.part) {
                             body.mark_failed(prefix.chain);
                             return None;
@@ -706,6 +710,7 @@ impl<'a> Postfix<'a> {
         }));
         self.member = None;
         self.ty = None;
+        self.callable = None;
     }
 
     fn later_call(&self, body: &Body<'a, '_>, link: &Link<'a>) -> Option<&'static str> {
@@ -744,20 +749,20 @@ impl<'a> Postfix<'a> {
         }
     }
 
-    fn bind_late(&self, body: &mut Body<'a, '_>, args: Node<'a>, origin: Option<Token<'a>>) {
+    fn bind_late(&self, body: &mut Body<'a, '_>, args: Node<'a>) {
         let Some(receiver) = self.ty else {
             return;
         };
-        let (ty, origin) = if let Some(member) = self.member {
+        let (ty, callable, origin) = if let Some(member) = self.member {
             let Some(field) = body.records.field(&receiver, member.text()) else {
                 return;
             };
             let Some(ty) = field.ty else { return };
-            (ty, Some(field.name))
+            (ty, None, Some(field.name))
         } else {
-            (receiver, origin)
+            (receiver, self.callable, None)
         };
-        if let Some(call) = body.postfix_arguments(args, &ty, origin) {
+        if let Some(call) = body.postfix_arguments(args, &ty, callable, origin) {
             body.check_late_arguments(args, call);
         }
     }
@@ -775,6 +780,7 @@ impl<'a> Postfix<'a> {
         }: Link<'a>,
     ) -> Option<ValueType> {
         let member = self.member.take();
+        let callable = self.callable.take();
         if prelude
             && self.base.text() == "memory"
             && let Some(name) = member.or_else(|| {
@@ -935,7 +941,13 @@ impl<'a> Postfix<'a> {
         }
         let receiver = self.ty.as_ref()?;
         match part.kind() {
-            NodeKind::Brackets => body.check_index(self.chain, receiver, place, part, reachable),
+            NodeKind::Brackets => {
+                let result = body.check_index(self.chain, receiver, place, part, reachable);
+                if result.is_some_and(|ty| callable_result(body.types, &ty).is_some()) {
+                    self.callable = body.indexed_callable(callable, part);
+                }
+                result
+            }
             NodeKind::Arguments => {
                 if body.defer_callable(self.chain, receiver) {
                     return None;
@@ -967,12 +979,12 @@ impl<'a> Postfix<'a> {
         if let Some(member) = self.member {
             let field = body.records.field(self.ty.as_ref()?, member.text())?;
             let ty = field.ty?;
-            return body.postfix_arguments(arguments, &ty, Some(field.name));
+            return body.postfix_arguments(arguments, &ty, None, Some(field.name));
         }
         if self.direct {
             return body.direct_call(self.chain, arguments);
         }
-        body.postfix_arguments(arguments, self.ty.as_ref()?, self.origin)
+        body.postfix_arguments(arguments, self.ty.as_ref()?, self.callable, None)
     }
 
     pub(super) fn context(&self, body: &Body<'a, '_>, arguments: Node<'a>) -> Option<Expected> {
@@ -1009,6 +1021,7 @@ impl<'a> Postfix<'a> {
         if let Some(origin) = self.origin {
             body.origins.insert(self.chain.id(), origin);
         }
+        body.callable_origins.save(self.chain, self.callable);
         if let Some(pending) = self.pending {
             body.remember_pending(self.chain, pending);
         }

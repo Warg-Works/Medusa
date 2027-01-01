@@ -237,6 +237,14 @@ impl<'a> Body<'a, '_> {
         {
             self.forget_default_source(origin);
         }
+        if let Some(root) = place_root(target)
+            && let Some(scope) = self
+                .scopes
+                .iter()
+                .rposition(|scope| scope.contains_key(root.text()))
+        {
+            self.clear_callable(scope, root.text());
+        }
         self.operation(
             OperationKind::Write,
             target.range(),

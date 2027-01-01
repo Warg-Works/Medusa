@@ -1,8 +1,8 @@
 //! Evaluate assignment values before unpacking and writing targets left to right.
 
 use super::{
-    Body, context::Expected, flow::BlockId, indexing::index_context, members::sequence_element,
-    nodes, rules::Rule, words,
+    Body, callable_origins::CallableValue, context::Expected, flow::BlockId,
+    indexing::index_context, members::sequence_element, nodes, rules::Rule, words,
 };
 use crate::{
     inference::Pending,
@@ -26,6 +26,7 @@ pub(super) struct Value {
     pub(super) ty: Option<ValueType>,
     pub(super) pending: Option<Pending>,
     pub(super) known: Option<Known>,
+    pub(super) callable: Option<CallableValue>,
     pub(super) converted: bool,
     pub(super) failed: bool,
     pub(super) never: bool,
@@ -55,6 +56,7 @@ impl<'a> Part<'a> {
                         _ => None,
                     },
                     known: body.known_value(node),
+                    callable: body.callable_origins.at(node),
                     converted,
                     failed,
                     never: body.never(node),
@@ -79,6 +81,7 @@ impl<'a> Part<'a> {
                     ty,
                     pending,
                     known: None,
+                    callable: None,
                     converted: false,
                     failed,
                     never,
