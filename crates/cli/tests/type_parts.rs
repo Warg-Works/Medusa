@@ -8,13 +8,14 @@ use semantics::{FILE, accepts};
 use std::process::Command;
 use support::{Folder, medusa, text};
 
+/// Each message as its code, line and column, and words.
+type Messages = Vec<(String, (usize, usize), String)>;
+
+/// Each listed place as its line and column, and module.
+type Places = Vec<((usize, usize), String)>;
+
 /// The messages and listed places of a program, by line and column.
-fn placed(
-    source: &str,
-) -> (
-    Vec<(String, (usize, usize), String)>,
-    Vec<((usize, usize), String)>,
-) {
+fn placed(source: &str) -> (Messages, Places) {
     let found = answer(source);
     let messages = found
         .messages

@@ -74,7 +74,7 @@ fn a_list_with_a_declared_item_type() {
             "M2008",
         );
     }
-    let source = format!("fn f() -> list[int]:\n    return [«[]», 1]\n");
+    let source = "fn f() -> list[int]:\n    return [«[]», 1]\n".to_string();
     message(&mut cases, source, "M2008");
     cases.finish();
 }
