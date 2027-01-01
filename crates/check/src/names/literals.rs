@@ -123,8 +123,8 @@ impl<'a> Body<'a, '_> {
     pub(super) fn select_literal(&mut self, node: Node<'_>, expected: &Expected) {
         match &expected.direct {
             Direct::Operand => {}
-            Direct::Append(origin) => {
-                self.select_number(node, Some(&expected.ty), Some(origin.as_ref()));
+            Direct::Append => {
+                self.select_number(node, Some(&expected.ty), Some(expected.origin.as_ref()));
             }
             Direct::Compound { count }
                 if integer_type(&expected.ty).is_some()

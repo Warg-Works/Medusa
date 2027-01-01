@@ -33,6 +33,7 @@ impl<'a> Body<'a, '_> {
             } else {
                 compound(operator.text())?
             },
+            origin: self.origins.get(&target.id()).map(|token| token.range()),
         })
     }
 

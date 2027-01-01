@@ -105,6 +105,14 @@ impl Body<'_, '_> {
         }
         let a = self.type_for_contract(first, expected)?;
         let b = self.type_for_contract(last, expected)?;
+        if !expected.is_empty()
+            && super::list_element(expected).is_none()
+            && (a.as_ref() == super::collections::EMPTY_LIST
+                || b.as_ref() == super::collections::EMPTY_LIST)
+        {
+            // The result's contract owns a mismatch on an as-yet untyped list.
+            return Some(super::collections::EMPTY_LIST.into());
+        }
         if a != b {
             self.checked.diagnostics.push(
                 Diagnostic::error(

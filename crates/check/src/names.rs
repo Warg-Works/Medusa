@@ -16,6 +16,7 @@ mod arithmetic;
 mod bits;
 mod calls;
 mod casts;
+mod collections;
 mod comparison;
 mod conditions;
 mod context;
@@ -306,7 +307,7 @@ struct Frame<'a, 'b, I> {
     in_body: bool,
     errors_before: usize,
     expected: Option<context::Expected>,
-    result_type: Option<ValueType>,
+    result_type: Option<context::Expected>,
     child_context: Option<(context::Route, context::Expected)>,
     call: Option<calls::BoundCall<'a, 'b>>,
     saw_arguments: bool,
@@ -551,7 +552,14 @@ impl<'a, 'b> Body<'a, 'b> {
                                         |ty| self.types.annotation(ty),
                                     )
                                 };
-                                (ty, body)
+                                (
+                                    ty.map(|ty| {
+                                        let mut expected = context::Expected::literal(ty);
+                                        expected.origin = result.map(Node::range);
+                                        expected
+                                    }),
+                                    body,
+                                )
                             }
                             Closure => (None, None),
                             _ => (
@@ -640,9 +648,10 @@ impl<'a, 'b> Body<'a, 'b> {
                         .as_ref()
                         .and_then(|multiple| multiple.context(self, node))
                         .or_else(|| {
-                            frame.child_context.as_ref().and_then(|(route, expected)| {
-                                route.includes(node).then(|| expected.clone())
-                            })
+                            frame
+                                .child_context
+                                .as_ref()
+                                .and_then(|(route, expected)| route.expected(node, expected))
                         })
                         .or_else(|| frame.call.as_mut().and_then(|call| call.context(node)))
                         .or_else(|| self.fixed_assignment_context(frame.node, node))
@@ -1046,11 +1055,12 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.check_loop_jump(node);
                 None
             }
-            NodeKind::List => self.list_literal(node),
+            NodeKind::List | NodeKind::Set | NodeKind::Tuple => {
+                self.collection_literal(node, expected)
+            }
             NodeKind::Generator => nodes(node)
                 .next()
                 .and_then(|value| self.expression_type(value)),
-            NodeKind::Tuple if nodes(node).next().is_none() => Some("unit".into()),
             NodeKind::Interpolated => Some("str".into()),
             NodeKind::Parameter => {
                 self.check_default(node);

@@ -1,8 +1,12 @@
 //! Route expected types through value positions before visiting their operands.
 
-use super::{Body, annotated_value, list_element, nodes, tokens};
+use super::{
+    Body, annotated_value,
+    collections::{bracket_element, tuple_items},
+    nodes, tokens, words,
+};
 use crate::types::ValueType;
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 use syntax::{Element, Node, NodeKind, Token};
 
 /// An expectation and the rule for a literal at the root of the expression.
@@ -10,6 +14,7 @@ use syntax::{Element, Node, NodeKind, Token};
 pub(super) struct Expected {
     pub(super) ty: ValueType,
     pub(super) direct: Direct,
+    pub(super) origin: Option<Range<u32>>,
 }
 
 /// Arithmetic selects its direct operands with knowledge of the other operand.
@@ -18,7 +23,7 @@ pub(super) enum Direct {
     Literal,
     Operand,
     Compound { count: bool },
-    Append(Option<Range<u32>>),
+    Append,
 }
 
 /// Which immediate children take an expected type.
@@ -26,14 +31,17 @@ pub(super) enum Route {
     One(usize),
     All,
     Except(usize),
+    Items(HashMap<usize, ValueType>),
 }
 
 impl Route {
-    pub(super) fn includes(&self, node: Node<'_>) -> bool {
-        match *self {
-            Self::One(id) => id == node.id(),
-            Self::All => true,
-            Self::Except(id) => id != node.id(),
+    pub(super) fn expected(&self, node: Node<'_>, expected: &Expected) -> Option<Expected> {
+        match self {
+            Self::One(id) if *id == node.id() => Some(expected.clone()),
+            Self::All => Some(expected.clone()),
+            Self::Except(id) if *id != node.id() => Some(expected.clone()),
+            Self::Items(types) => Some(expected.for_type(types.get(&node.id())?.clone())),
+            _ => None,
         }
     }
 }
@@ -43,6 +51,20 @@ impl Expected {
         Self {
             ty,
             direct: Direct::Literal,
+            origin: None,
+        }
+    }
+
+    pub(super) fn at(mut self, origin: Range<u32>) -> Self {
+        self.origin = Some(origin);
+        self
+    }
+
+    fn for_type(&self, ty: ValueType) -> Self {
+        Self {
+            ty,
+            direct: Direct::Literal,
+            origin: self.origin.clone(),
         }
     }
 }
@@ -53,7 +75,7 @@ impl<'a> Body<'a, '_> {
         parent: Node<'a>,
         binding: Option<Token<'a>>,
         inherited: Option<&Expected>,
-        result_type: Option<&ValueType>,
+        result: Option<&Expected>,
         expression_body: Option<Node<'a>>,
         match_suite: bool,
     ) -> Option<(Route, Expected)> {
@@ -63,17 +85,12 @@ impl<'a> Body<'a, '_> {
                 let (annotation, value) = annotated_value(parent)?;
                 (
                     Route::One(value.id()),
-                    Expected::literal(self.types.annotation(annotation)?),
+                    Expected::literal(self.types.annotation(annotation)?)
+                        .at(words(parent).last()?.range()),
                 )
             }
-            Function => (
-                Route::One(expression_body?.id()),
-                Expected::literal(result_type?.clone()),
-            ),
-            Return => (
-                Route::One(nodes(parent).next()?.id()),
-                Expected::literal(result_type?.clone()),
-            ),
+            Function => (Route::One(expression_body?.id()), result?.clone()),
+            Return => (Route::One(nodes(parent).next()?.id()), result?.clone()),
             Assignment => {
                 let (target, operator, rhs) = assignment(parent)?;
                 if target.kind() != Name {
@@ -88,7 +105,14 @@ impl<'a> Body<'a, '_> {
                     "=" if binding.is_some() => Direct::Literal,
                     op => compound(op)?,
                 };
-                (Route::One(rhs.id()), Expected { ty, direct })
+                (
+                    Route::One(rhs.id()),
+                    Expected {
+                        ty,
+                        direct,
+                        origin: local.type_origin.or(local.origin).map(Token::range),
+                    },
+                )
             }
             Paren => (Route::All, operand(inherited)?),
             Prefix
@@ -112,20 +136,29 @@ impl<'a> Body<'a, '_> {
             }
             Conditional => (
                 Route::Except(nodes(parent).nth(1)?.id()),
-                Expected::literal(propagated(inherited)?.clone()),
+                inherited?.for_type(propagated(inherited)?.clone()),
             ),
             Match => (
                 Route::One(nodes(parent).find(|child| child.kind() == Suite)?.id()),
-                Expected::literal(propagated(inherited)?.clone()),
+                inherited?.for_type(propagated(inherited)?.clone()),
             ),
             Suite if match_suite => (Route::All, inherited?.clone()),
             Arm if tokens(parent).any(|token| token.text() == "=>") => {
                 (Route::One(nodes(parent).last()?.id()), inherited?.clone())
             }
-            List => (
+            List | Set => (
                 Route::All,
-                Expected::literal(list_element(propagated(inherited)?)?.into()),
+                inherited?.for_type(bracket_element(parent.kind(), propagated(inherited)?)?.into()),
             ),
+            Tuple => {
+                let kinds = tuple_items(propagated(inherited)?)?;
+                let items = nodes(parent)
+                    .zip(kinds)
+                    .map(|(item, ty)| (item.id(), ty.into()))
+                    .collect();
+                (Route::Items(items), inherited?.clone())
+            }
+            Generator => (Route::One(nodes(parent).next()?.id()), inherited?.clone()),
             Arguments | Argument => (Route::One(nodes(parent).next()?.id()), inherited?.clone()),
             _ => return None,
         })
@@ -136,6 +169,7 @@ fn operand(inherited: Option<&Expected>) -> Option<Expected> {
     Some(Expected {
         ty: propagated(inherited)?.clone(),
         direct: Direct::Operand,
+        origin: inherited?.origin.clone(),
     })
 }
 

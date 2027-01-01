@@ -48,7 +48,13 @@ impl BoundCall<'_, '_> {
             return None;
         }
         self.next += 1;
-        Some(Expected::literal(matched.input.ty()?.clone()))
+        let mut expected = Expected::literal(matched.input.ty()?.clone());
+        expected.origin = match &matched.input {
+            Input::Named(parameter) => Some(parameter.name),
+            Input::Positional(_, origin) => *origin,
+        }
+        .map(|origin| origin.range());
+        Some(expected)
     }
 }
 

@@ -110,7 +110,8 @@ impl Body<'_, '_> {
                         return if name.text() == "append" {
                             Some(Expected {
                                 ty: list_element(&ty)?.into(),
-                                direct: Direct::Append(origin),
+                                direct: Direct::Append,
+                                origin,
                             })
                         } else {
                             None
@@ -126,14 +127,6 @@ impl Body<'_, '_> {
 
     pub(super) fn place_field_type(&self, receiver: &str, field: &str) -> Option<ValueType> {
         self.records.0.get(receiver)?.get(field)?.ty.clone()
-    }
-
-    pub(super) fn list_literal(&self, node: Node<'_>) -> Option<ValueType> {
-        let mut items = nodes(node);
-        let first = self.expression_type(items.next()?)?;
-        items
-            .all(|item| self.expression_type(item).as_ref() == Some(&first))
-            .then(|| format!("list[{first}]").into())
     }
 
     pub(super) fn check_postfix(&mut self, node: Node<'_>) -> Option<ValueType> {
