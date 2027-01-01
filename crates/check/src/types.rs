@@ -55,8 +55,7 @@ impl<'a> TypeNames<'a> {
                 NodeKind::Alias => {
                     // Generic parameters have their own identities; do not expand an open alias.
                     let Some(rhs) = nodes(node)
-                        .filter(|n| n.kind() != NodeKind::Attribute)
-                        .next()
+                        .find(|n| n.kind() != NodeKind::Attribute)
                         .filter(|&rhs| {
                             rhs.kind() != NodeKind::Generics
                                 && !has_syntax_error(rhs, syntax_errors)
@@ -186,13 +185,8 @@ impl<'a> TypeNames<'a> {
                 .any(|part| matches!(part, TypePart::Name(name) if names.contains(name.text())))
     }
 
-    fn render(&self, mut node: Node<'_>, budget: &mut usize) -> Result<Option<ValueType>, ()> {
-        while node.kind() == NodeKind::Paren {
-            let Some(inner) = nodes(node).next() else {
-                return Ok(None);
-            };
-            node = inner;
-        }
+    fn render(&self, node: Node<'_>, budget: &mut usize) -> Result<Option<ValueType>, ()> {
+        let node = ungroup(node);
         if node.kind() == NodeKind::Name {
             return Ok(self.spelling(node.text()));
         }
@@ -213,6 +207,8 @@ impl<'a> TypeNames<'a> {
             let space = !output.is_empty()
                 && (matches!(text, "->" | "|" | "+" | "=")
                     || matches!(previous, "," | ":" | "->" | "|" | "+" | "=")
+                    || (previous == "extern" && text.starts_with('"'))
+                    || (previous.ends_with('"') && text == "fn")
                     || (previous.ends_with(|c: char| c.is_alphanumeric() || c == '_')
                         && text.starts_with(|c: char| c.is_alphanumeric() || c == '_')));
             let added = text.len() + usize::from(space);
@@ -259,17 +255,23 @@ enum TypePart<'a> {
 }
 
 fn type_parts(node: Node<'_>) -> impl Iterator<Item = TypePart<'_>> {
-    let mut root = Some(node);
+    let mut root = Some((node, false));
     let mut levels = Vec::new();
     std::iter::from_fn(move || {
         loop {
-            if let Some(node) = root.take() {
+            if let Some((mut node, binds)) = root.take() {
+                if node.kind() == NodeKind::Paren {
+                    let inner = ungroup(node);
+                    if !binds || matches!(inner.kind(), NodeKind::Name | NodeKind::Literal) {
+                        node = inner;
+                    }
+                }
                 if node.kind() == NodeKind::Name {
                     return Some(TypePart::Name(node));
                 }
-                levels.push(node.children().peekable());
+                levels.push((node.kind(), node.children().peekable()));
             }
-            let children = levels.last_mut()?;
+            let (kind, children) = levels.last_mut()?;
             match children.next() {
                 Some(Element::Node(node))
                     if node.kind() == NodeKind::Name
@@ -279,7 +281,22 @@ fn type_parts(node: Node<'_>) -> impl Iterator<Item = TypePart<'_>> {
                         return Some(TypePart::Token(word));
                     }
                 }
-                Some(Element::Node(node)) => root = Some(node),
+                Some(Element::Node(node)) => {
+                    let binds = matches!(
+                        kind,
+                        NodeKind::Chain
+                            | NodeKind::Binary
+                            | NodeKind::Prefix
+                            | NodeKind::Comparison
+                            | NodeKind::Range
+                    );
+                    root = Some((node, binds));
+                }
+                Some(Element::Token(token))
+                    if token.text() == ","
+                        && matches!(kind, NodeKind::Brackets | NodeKind::Parameters)
+                        && matches!(children.peek(), Some(Element::Token(end)) if matches!(end.text(), "]" | ")")) =>
+                    {}
                 Some(Element::Token(token)) if token.kind() != TokenKind::Newline => {
                     return Some(TypePart::Token(token));
                 }
@@ -290,6 +307,16 @@ fn type_parts(node: Node<'_>) -> impl Iterator<Item = TypePart<'_>> {
             }
         }
     })
+}
+
+fn ungroup(mut node: Node<'_>) -> Node<'_> {
+    while node.kind() == NodeKind::Paren {
+        let Some(inner) = nodes(node).next() else {
+            break;
+        };
+        node = inner;
+    }
+    node
 }
 
 pub(super) fn scalar_name(name: &str) -> &str {
