@@ -76,7 +76,7 @@ impl<'a> Body<'a, '_> {
             self.assignment_value_error(
                 name.text(),
                 name.range(),
-                *expected,
+                MessageType::at(*expected, None),
                 self.message_type(value, actual),
                 Some(name),
             );
@@ -231,7 +231,7 @@ impl<'a> Body<'a, '_> {
             self.assignment_value_error(
                 target.text(),
                 target.range(),
-                *expected,
+                MessageType::at(*expected, None),
                 actual,
                 self.origins.get(&target.id()).copied().or(origin),
             );
@@ -258,15 +258,15 @@ impl<'a> Body<'a, '_> {
         );
     }
 
-    fn assignment_value_error(
+    pub(super) fn assignment_value_error(
         &mut self,
         name: &'a str,
         place: Range<u32>,
-        expected: ValueType,
+        expected: MessageType,
         actual: MessageType,
         origin: Option<Token<'a>>,
     ) {
-        self.type_message([actual], move |body, [actual]| {
+        self.type_message([expected, actual], move |body, [expected, actual]| {
             body.assignment_error(name, place, &expected, &actual, origin);
         });
     }

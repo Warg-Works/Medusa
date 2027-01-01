@@ -141,19 +141,24 @@ impl<'a> Body<'a, '_> {
         }
         let rule = conversion_rule(self.types, &from, &to, &base);
         let Some(rule) = rule else {
-            let message = format!(
-                "Cannot convert {} directly to {target}",
-                self.types.display(&from)
-            );
-            if distinct_source && self.types.is_distinct(&to) {
-                self.checked.diagnostics.push(
-                    Diagnostic::error("M2013", message)
-                        .at(Span::new(self.source, site.callee.range()))
-                        .with_help("Convert through the base type first."),
+            let via_base = distinct_source && self.types.is_distinct(&to);
+            let place = site.callee.range();
+            self.type_message([self.message_type(argument, from)], move |body, [from]| {
+                let mut error = Diagnostic::error(
+                    "M2013",
+                    format!(
+                        "Cannot convert {} directly to {target}",
+                        body.types.display(&from)
+                    ),
                 );
-                return Err(Stop::UNCLASSIFIED_FAILURE);
-            }
-            return self.cast_error(site.callee, message);
+                if via_base {
+                    error = error.with_help("Convert through the base type first.");
+                }
+                body.checked
+                    .diagnostics
+                    .push(error.at(Span::new(body.source, place)));
+            });
+            return Err(Stop::UNCLASSIFIED_FAILURE);
         };
         if self.types.refinement_base(&to).is_some() {
             return Err(Stop::Later("M6"));

@@ -285,21 +285,25 @@ impl<'a> Body<'a, '_> {
         } else {
             "in"
         };
-        self.checked.diagnostics.push(
-            Diagnostic::error(
-                "M2014",
-                format!(
-                    "{name} requires an element and a compatible container, found {} and {}",
-                    self.types.display(&actual),
-                    self.types.display(&container)
-                ),
-            )
-            .at(Span::new(
-                self.source,
-                operator.first.range().start..operator.end,
-            )),
+        let place = operator.first.range().start..operator.end;
+        self.value_error(
+            expression,
+            [
+                self.message_type(left, actual),
+                self.message_type(right, container),
+            ],
+            move |body, [actual, container]| {
+                Diagnostic::error(
+                    "M2014",
+                    format!(
+                        "{name} requires an element and a compatible container, found {} and {}",
+                        body.types.display(&actual),
+                        body.types.display(&container)
+                    ),
+                )
+                .at(Span::new(body.source, place))
+            },
         );
-        self.mark_failed(expression);
         None
     }
 

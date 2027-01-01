@@ -4,6 +4,7 @@ use super::{
     Body,
     arithmetic::{common_type, numeric},
     collections::generated_item,
+    deferred::MessageType,
     members::sequence_element,
     nodes,
     rules::Rule,
@@ -51,16 +52,29 @@ fn range_values(range: Node<'_>) -> impl Iterator<Item = Node<'_>> {
 }
 
 /// An index failure belongs to either the receiver or a particular subexpression.
-pub(super) struct IndexError {
+struct IndexError {
     place: Option<Range<u32>>,
-    message: String,
+    message: IndexMessage,
+}
+
+/// The wording is either complete or needs the final type of the index.
+enum IndexMessage {
+    Plain(String),
+    WrongIndex(Option<ValueType>, MessageType),
 }
 
 impl IndexError {
     fn at(node: Node<'_>, message: impl Into<String>) -> Self {
         Self {
             place: Some(node.range()),
-            message: message.into(),
+            message: IndexMessage::Plain(message.into()),
+        }
+    }
+
+    fn wrong_index(node: Node<'_>, key: Option<ValueType>, actual: MessageType) -> Self {
+        Self {
+            place: Some(node.range()),
+            message: IndexMessage::WrongIndex(key, actual),
         }
     }
 }
@@ -186,14 +200,32 @@ impl<'a> Body<'a, '_> {
                 ty
             }
             Err(error) => {
-                self.index_error(error.place.unwrap_or(place), error.message);
+                let place = error.place.unwrap_or(place);
+                match error.message {
+                    IndexMessage::Plain(message) => self.index_error(place, message),
+                    IndexMessage::WrongIndex(key, actual) => {
+                        self.type_message([actual], move |body, [actual]| {
+                            let expected = key.map_or_else(
+                                || "an integer index".to_owned(),
+                                |key| format!("a key of type {}", body.types.display(&key)),
+                            );
+                            body.index_error(
+                                place,
+                                format!(
+                                    "Expected {expected}, found {}",
+                                    body.types.display(&actual)
+                                ),
+                            );
+                        });
+                    }
+                }
                 self.mark_failed(chain);
                 None
             }
         }
     }
 
-    pub(super) fn index_result(
+    fn index_result(
         &mut self,
         receiver: &ValueType,
         brackets: Node<'a>,
@@ -209,10 +241,10 @@ impl<'a> Body<'a, '_> {
                 self.report_list_operands(index_values(brackets));
                 Err(IndexError {
                     place: None,
-                    message: format!(
+                    message: IndexMessage::Plain(format!(
                         "Cannot index a value of type {}",
                         self.types.display(receiver)
-                    ),
+                    )),
                 })
             } else {
                 // Other types (including tensors) are not checked here yet.
@@ -245,13 +277,10 @@ impl<'a> Body<'a, '_> {
                     return Ok(None);
                 }
                 self.report_list_operands([index]);
-                return Err(IndexError::at(
+                return Err(IndexError::wrong_index(
                     index,
-                    format!(
-                        "Expected a key of type {}, found {}",
-                        self.types.display(&key),
-                        self.types.display(&actual)
-                    ),
+                    Some(key),
+                    self.message_type(index, actual),
                 ));
             }
             return Ok(Some(element));
@@ -302,12 +331,10 @@ impl<'a> Body<'a, '_> {
             Ok(true)
         } else {
             self.report_list_operands([node]);
-            Err(IndexError::at(
+            Err(IndexError::wrong_index(
                 node,
-                format!(
-                    "Expected an integer index, found {}",
-                    self.types.display(&ty)
-                ),
+                None,
+                self.message_type(node, ty),
             ))
         }
     }
@@ -336,10 +363,12 @@ impl<'a> Body<'a, '_> {
             }
             Rule::Refused if self.not_iterable(&ty) || self.type_view(&ty).wrapper.is_some() => {
                 self.report_list_operands([iterable]);
-                self.index_error(
-                    iterable.range(),
-                    format!("Cannot iterate a value of type {}", self.types.display(&ty)),
-                );
+                self.type_message([self.message_type(iterable, ty)], move |body, [ty]| {
+                    body.index_error(
+                        iterable.range(),
+                        format!("Cannot iterate a value of type {}", body.types.display(&ty)),
+                    );
+                });
                 self.mark_failed(iterable);
                 Err(Stop::UNCLASSIFIED_FAILURE)
             }
@@ -483,16 +512,17 @@ impl<'a> Body<'a, '_> {
         } else {
             "integer bounds"
         };
-        let mut error = Diagnostic::error(
-            "M2018",
-            format!("A range needs {kind}, found {}", self.types.display(&ty)),
-        )
-        .at(Span::new(self.source, value.range()));
-        if float_max(builtin_name(&ty)).is_some() {
-            error = error.with_help("Use linspace for floating values.");
-        }
-        self.checked.diagnostics.push(error);
-        self.mark_failed(value);
+        self.value_error(value, [self.message_type(value, ty)], move |body, [ty]| {
+            let mut error = Diagnostic::error(
+                "M2018",
+                format!("A range needs {kind}, found {}", body.types.display(&ty)),
+            )
+            .at(Span::new(body.source, value.range()));
+            if float_max(builtin_name(&ty)).is_some() {
+                error = error.with_help("Use linspace for floating values.");
+            }
+            error
+        });
         false
     }
 

@@ -2266,7 +2266,16 @@ impl<'a, 'b> Body<'a, 'b> {
                     if let Some(actual) = ty.as_ref().filter(|_| !empty_list) {
                         if let Some(shape) = self.open_list_clash(list, actual) {
                             self.inference.report_type_error(list);
-                            self.assignment_error(spelling, name.range(), &shape, actual, origin);
+                            self.assignment_value_error(
+                                spelling,
+                                name.range(),
+                                deferred::MessageType::at(shape, Some(list)),
+                                deferred::MessageType::at(
+                                    *actual,
+                                    pending.filter(|_| self.types.has_open_part(*actual)),
+                                ),
+                                origin,
+                            );
                             return;
                         }
                         self.apply_open_context(list, actual, site.unwrap_or_else(|| name.range()));
@@ -2316,7 +2325,16 @@ impl<'a, 'b> Body<'a, 'b> {
                 && !failed
                 && !retyping
             {
-                self.assignment_error(spelling, name.range(), expected, actual, origin);
+                self.assignment_value_error(
+                    spelling,
+                    name.range(),
+                    deferred::MessageType::at(*expected, None),
+                    deferred::MessageType::at(
+                        *actual,
+                        pending.filter(|_| self.types.has_open_part(*actual)),
+                    ),
+                    origin,
+                );
                 return;
             }
             let pending_retype = if retyping

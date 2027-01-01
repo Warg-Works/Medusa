@@ -565,6 +565,7 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 
     /// A failed operand cannot supply a type to the anonymous literal beside it.
+    /// Keep a reported literal open: the diagnostic can still read its parts.
     pub(super) fn abandon_anonymous_list(&mut self, pending: Pending) {
         let mut work = vec![pending];
         let mut seen = HashSet::new();
@@ -578,6 +579,7 @@ impl<'a, 'b> Inference<'a, 'b> {
                     VariableKind::List { name: None, .. }
                 )
                 && self.is_open_list(list)
+                && !self.variables[list.index].reported
             {
                 work.extend(self.nested(list));
                 self.variables[list.index].failed = true;

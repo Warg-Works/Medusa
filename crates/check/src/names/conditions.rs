@@ -94,20 +94,7 @@ impl<'a> Body<'a, '_> {
                         self.leave_to(node, "M7");
                         return None;
                     }
-                    let (earlier_ty, ty) =
-                        (self.types.display(earlier_ty), self.types.display(&ty));
-                    self.checked.diagnostics.push(
-                        Diagnostic::error(
-                            "M2033",
-                            format!("Match expression has arms of type {earlier_ty} and {ty}"),
-                        )
-                        .at(Span::new(self.source, value.range()))
-                        .with_related(
-                            format!("First arm has type {earlier_ty}"),
-                            Span::new(self.source, earlier.range()),
-                        ),
-                    );
-                    self.mark_failed(node);
+                    self.arm_error(node, "Match", (*earlier, *earlier_ty), (value, ty));
                     return None;
                 }
             } else {
@@ -246,24 +233,40 @@ impl<'a> Body<'a, '_> {
                 self.leave_to(node, "M7");
                 return None;
             }
-            let (a, b) = (self.types.display(&a), self.types.display(&b));
-            self.checked.diagnostics.push(
-                Diagnostic::error(
-                    "M2033",
-                    format!("Conditional expression has arms of type {a} and {b}"),
-                )
-                .at(Span::new(self.source, last.range()))
-                .with_related(
-                    format!("First arm has type {a}"),
-                    Span::new(self.source, first.range()),
-                ),
-            );
-            self.mark_failed(node);
+            self.arm_error(node, "Conditional", (first, a), (last, b));
             return None;
         }
         if let Some(choice) = self.condition_value(test) {
             self.remember_value(node, self.known_value(if choice { first } else { last }));
         }
         Some(a)
+    }
+
+    fn arm_error(
+        &mut self,
+        node: Node<'a>,
+        kind: &'static str,
+        first: (Node<'a>, ValueType),
+        last: (Node<'a>, ValueType),
+    ) {
+        self.value_error(
+            node,
+            [
+                self.message_type(first.0, first.1),
+                self.message_type(last.0, last.1),
+            ],
+            move |body, [a, b]| {
+                let (a, b) = (body.types.display(&a), body.types.display(&b));
+                Diagnostic::error(
+                    "M2033",
+                    format!("{kind} expression has arms of type {a} and {b}"),
+                )
+                .at(Span::new(body.source, last.0.range()))
+                .with_related(
+                    format!("First arm has type {a}"),
+                    Span::new(body.source, first.0.range()),
+                )
+            },
+        );
     }
 }

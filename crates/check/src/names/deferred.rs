@@ -62,7 +62,7 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                     body,
                     types.map(|ty| {
                         ty.input
-                            .and_then(|input| body.inference.known(input))
+                            .and_then(|input| body.inference.partial_type(input))
                             .unwrap_or(ty.fallback)
                     }),
                 );

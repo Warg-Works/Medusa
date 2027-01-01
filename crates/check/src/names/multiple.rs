@@ -1,7 +1,7 @@
 //! Evaluate assignment values before unpacking and writing targets left to right.
 
 use super::{
-    Body, callable_origins::CallableValue, context::Expected, flow::BlockId,
+    Body, callable_origins::CallableValue, context::Expected, deferred::MessageType, flow::BlockId,
     indexing::index_context, members::sequence_element, nodes, rules::Rule, words,
 };
 use crate::{
@@ -412,10 +412,12 @@ impl<'a> Body<'a, '_> {
         place: Range<u32>,
     ) -> Vec<TypeState> {
         match state.resolve(&self.inference) {
-            TypeState::Known(ty) => match self.destructure_types(&ty, count, place) {
-                Ok(types) => types.into_iter().map(TypeState::Known).collect(),
-                Err(stop) => vec![TypeState::checked(Err(stop)); count],
-            },
+            TypeState::Known(ty) => {
+                match self.destructure_types(MessageType::at(ty, None), count, place) {
+                    Ok(types) => types.into_iter().map(TypeState::Known).collect(),
+                    Err(stop) => vec![TypeState::checked(Err(stop)); count],
+                }
+            }
             TypeState::Open(input) => {
                 if let Some(crate::inference::Shape::Tuple(parts)) = self.inference.shape(input) {
                     if parts.len() == count {
@@ -430,13 +432,13 @@ impl<'a> Body<'a, '_> {
                 {
                     self.inference.report_type_error(input);
                     let stop = self
-                        .destructure_types(&ty, count, place)
+                        .destructure_types(MessageType::at(ty, Some(input)), count, place)
                         .expect_err("refused destructuring");
                     return vec![TypeState::checked(Err(stop)); count];
                 }
                 self.defer_parts(input, count, move |body| {
                     let ty = body.inference.known(input).ok_or(Stop::Missing)?;
-                    body.destructure_types(&ty, count, place)
+                    body.destructure_types(MessageType::at(ty, None), count, place)
                 })
                 .into_iter()
                 .map(TypeState::Open)
@@ -448,10 +450,11 @@ impl<'a> Body<'a, '_> {
 
     fn destructure_types(
         &mut self,
-        ty: &ValueType,
+        message_type: MessageType,
         count: usize,
         place: Range<u32>,
     ) -> Result<Vec<ValueType>, Stop> {
+        let ty = &message_type.fallback;
         if self.types.has_packed_items(*ty) {
             return Err(Stop::Later("M7"));
         }
@@ -467,13 +470,15 @@ impl<'a> Body<'a, '_> {
         } else if let Some(element) = destructurable_sequence(self.types, ty) {
             Ok(vec![element; count])
         } else {
-            self.unpack_error(
-                place,
-                &format!(
-                    "Cannot take apart a value of type {}",
-                    self.types.display(ty)
-                ),
-            );
+            self.type_message([message_type], move |body, [ty]| {
+                body.unpack_error(
+                    place,
+                    &format!(
+                        "Cannot take apart a value of type {}",
+                        body.types.display(&ty)
+                    ),
+                );
+            });
             Err(Stop::UNCLASSIFIED_FAILURE)
         }
     }
