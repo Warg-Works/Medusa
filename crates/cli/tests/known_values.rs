@@ -41,10 +41,8 @@ fn only_literals_and_constants_are_known_not_variables() {
         body(&format!("y = {MAX} «+» 1")),
         format!("LAST = {MAX}\nfn main():\n    y = LAST «+» 1\n"),
         body(&format!("LAST = {MAX}\ny = LAST «+» 1")),
-        format!("ONE = 1\nLAST = 9223372036854775806 + ONE\nfn main():\n    y = LAST «+» 1\n"),
-        body(&format!(
-            "ONE = 1\nLAST = 9223372036854775806 + ONE\ny = LAST «+» ONE"
-        )),
+        "ONE = 1\nLAST = 9223372036854775806 + ONE\nfn main():\n    y = LAST «+» 1\n".to_string(),
+        body("ONE = 1\nLAST = 9223372036854775806 + ONE\ny = LAST «+» ONE"),
     ] {
         let error = rejects(&source, "M2012", &[]);
         assert_eq!(error["message"], TOO_BIG);

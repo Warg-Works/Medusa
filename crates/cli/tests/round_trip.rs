@@ -1,28 +1,45 @@
-//! What `medusa fmt` writes is a file that `medusa check` accepts, also where a bracket takes no last comma.
+//! `medusa check` finds no fault of grammar in what `medusa fmt` writes, also where a bracket takes no last comma.
 //! @spec FR-1
 
 mod support;
 
 use std::fs;
-use support::{Folder, run, text};
+use support::{Folder, diagnostics, run, text};
 
-/// Checks a file, formats it, compares it, checks it again, and expects no second change.
+/// Formats a file, compares it, and expects no second change. `check` finds no fault of grammar
+/// (M1000 to M1999) before or after, and the same other codes: names and later forms may be missing.
 fn expect_layout(before: &str, after: &str) {
     let folder = Folder::new();
     let file = folder.path().join("main.dusa");
+    let codes = |content: &str| {
+        let output = run(&folder, &["check", "--json", "main.dusa"]);
+        assert_eq!(fs::read_to_string(&file).unwrap(), content, "check");
+        let exit = output.status.code().unwrap();
+        let codes: Vec<String> = diagnostics(text(&output.stderr), exit)
+            .iter()
+            .map(|found| found["code"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            exit,
+            i32::from(!codes.is_empty()),
+            "{codes:?} of\n{content}"
+        );
+        assert!(
+            codes.iter().all(|code| !code.starts_with("M1")),
+            "{codes:?} of\n{content}"
+        );
+        codes
+    };
     fs::write(&file, before).unwrap();
-    for (command, content) in [
-        (&["check", "main.dusa"][..], before),
-        (&["fmt", "main.dusa"], after),
-        (&["check", "main.dusa"], after),
-        (&["fmt", "--check", "main.dusa"], after),
-    ] {
+    let first = codes(before);
+    for command in [&["fmt", "main.dusa"][..], &["fmt", "--check", "main.dusa"]] {
         let output = run(&folder, command);
         let errors = text(&output.stderr);
-        assert_eq!(fs::read_to_string(&file).unwrap(), content, "{command:?}");
-        assert_eq!(errors, "", "{command:?} of\n{content}");
-        assert_eq!(output.status.code(), Some(0), "{command:?} of\n{content}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), after, "{command:?}");
+        assert_eq!(errors, "", "{command:?} of\n{after}");
+        assert_eq!(output.status.code(), Some(0), "{command:?} of\n{after}");
     }
+    assert_eq!(codes(after), first, "check of\n{after}");
 }
 
 #[test]

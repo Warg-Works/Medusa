@@ -2,7 +2,7 @@
 //! @spec FR-1, FR-3, NFR-2
 mod semantics;
 mod support;
-use semantics::{Example, FILE, observe, rejects, save};
+use semantics::{Example, FILE, body, observe, rejects, save};
 
 use support::Folder;
 
@@ -59,4 +59,45 @@ fn one_cap_per_severity_across_passes_with_full_totals() {
         plain.contains("2 more errors") && plain.contains("2 more warnings"),
         "{plain}"
     );
+}
+
+#[test]
+fn a_damaged_initializer_still_declares_its_name() {
+    let values = "values = [10, 20, 30]\n";
+    for (source, code) in [
+        (
+            body(&format!(
+                "{values}whole = values[0 «to+»].copy()\nprint(len(whole))"
+            )),
+            "M1015",
+        ),
+        (
+            body(&format!(
+                "{values}whole: int = values[0 «to+»]\nprint(whole)\nnext = whole + 1"
+            )),
+            "M1015",
+        ),
+        (
+            body("whole = (1 +«)»\nprint(whole)\nnext = whole + 1"),
+            "M1012",
+        ),
+        (
+            format!(
+                "LIMIT = (1 +«)»\n{}",
+                body("print(LIMIT)\nnext = LIMIT + 1")
+            ),
+            "M1012",
+        ),
+    ] {
+        rejects(&source, code, &[]);
+    }
+
+    // A name that no line declares is still reported beside the damaged one.
+    let example = Example::new(&body("whole = (1 +«)»\nprint(whole)\nprint(«other»)"));
+    let folder = Folder::new();
+    save(&folder, &example.source);
+    let (plain, values) = observe(&folder, &["check", FILE], 2, 0);
+    for (index, code) in ["M1012", "M2002"].iter().enumerate() {
+        example.compare(&plain, &values[index], code, index, &[]);
+    }
 }
