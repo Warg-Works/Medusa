@@ -84,6 +84,7 @@ impl<'a> Piece<'a> {
             }
             "-" | "+" | "~" if owner == Prefix => piece.tight_after = true,
             "*" if matches!(owner, Pack | Parameter | Generic) => piece.tight_after = true,
+            "@" if owner == Attribute => piece.tight_after = true,
             _ => {}
         }
         piece
@@ -113,7 +114,7 @@ impl<'a> Piece<'a> {
         }
         if left.tight_after
             || self.tight_before
-            || matches!(left.text, "." | "?." | "@")
+            || matches!(left.text, "." | "?.")
             || matches!(self.text, "," | ":" | "." | "?.")
         {
             return 0;
