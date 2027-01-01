@@ -1,6 +1,6 @@
 //! Resolve record fields, collection postfix operations and elementary prelude calls.
 
-use super::{Body, Headers, child, declaration_name, nodes, tokens, words};
+use super::{Body, Headers, calls::callable_parts, child, declaration_name, nodes, tokens, words};
 use super::{
     context::{Direct, Expected},
     list_element,
@@ -293,31 +293,7 @@ impl Body<'_, '_> {
 
 /// The result of a callable type, after its balanced parameter list.
 fn callable_result(ty: &str) -> Option<&str> {
-    let (prefix, signature) = ty.split_once("fn(")?;
-    if !matches!(
-        prefix,
-        "" | "read " | "write " | "owned " | "copy " | "ref "
-    ) && !prefix
-        .strip_prefix("extern \"")
-        .is_some_and(|abi| abi.ends_with("\" "))
-    {
-        return None;
-    }
-    let mut depth = 1;
-    for (index, ch) in signature.char_indices() {
-        if ch == '(' {
-            depth += 1;
-        } else if ch == ')' {
-            depth -= 1;
-            if depth == 0 {
-                return signature[index + 1..]
-                    .trim_start()
-                    .strip_prefix("->")
-                    .map(str::trim_start);
-            }
-        }
-    }
-    None
+    callable_parts(ty).map(|(_, result)| result)
 }
 
 pub(super) fn sequence_element(ty: &str) -> Option<&str> {

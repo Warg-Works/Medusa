@@ -537,6 +537,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         .and_then(|(route, expected)| {
                             route.includes(node).then(|| expected.clone())
                         })
+                        .or_else(|| frame.call.as_mut().and_then(|call| call.context(node)))
                         .or_else(|| {
                             first_arguments
                                 .then(|| self.append_context(frame.node, node))

@@ -39,7 +39,7 @@ impl Route {
 }
 
 impl Expected {
-    fn literal(ty: ValueType) -> Self {
+    pub(super) fn literal(ty: ValueType) -> Self {
         Self {
             ty,
             direct: Direct::Literal,
@@ -115,7 +115,7 @@ impl<'a> Body<'a, '_> {
                 Route::All,
                 Expected::literal(list_element(propagated(inherited)?)?.into()),
             ),
-            Arguments => (Route::One(nodes(parent).next()?.id()), inherited?.clone()),
+            Arguments | Argument => (Route::One(nodes(parent).next()?.id()), inherited?.clone()),
             _ => return None,
         })
     }

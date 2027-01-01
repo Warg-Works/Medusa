@@ -1,19 +1,55 @@
 //! Match call arguments to a declaration without changing evaluation order.
 
 use super::{
-    Body, nodes,
-    signatures::{Passing, Signature},
+    Body,
+    context::Expected,
+    nodes,
+    signatures::{Parameter, Passing, Signature},
     words,
 };
-use crate::has_syntax_error;
+use crate::{has_syntax_error, types::ValueType};
 use report::{Diagnostic, Span};
 use std::{collections::HashMap, ops::Range};
 use syntax::{Node, NodeKind, Token};
 
 /// Source-ordered value expressions and their matched formal parameters.
 pub(super) struct BoundCall<'a, 'b> {
-    pub(super) signature: &'b Signature<'a>,
-    pub(super) matches: Vec<(Node<'a>, usize)>,
+    matches: Vec<Matched<'a, 'b>>,
+    next: usize,
+}
+
+/// The supplied expression and the input that governs it.
+struct Matched<'a, 'b> {
+    site: Node<'a>,
+    value: Node<'a>,
+    input: Input<'a, 'b>,
+}
+
+/// Named declarations keep parameter spans; callable types have positional inputs.
+enum Input<'a, 'b> {
+    Named(&'b Parameter<'a>),
+    Positional(ValueType, Option<Token<'a>>),
+}
+
+impl Input<'_, '_> {
+    fn ty(&self) -> Option<&ValueType> {
+        match self {
+            Self::Named(parameter) if !parameter.generic => parameter.ty.as_ref(),
+            Self::Named(_) => None,
+            Self::Positional(ty, _) => Some(ty),
+        }
+    }
+}
+
+impl BoundCall<'_, '_> {
+    pub(super) fn context(&mut self, argument: Node<'_>) -> Option<Expected> {
+        let matched = self.matches.get(self.next)?;
+        if matched.site.id() != argument.id() {
+            return None;
+        }
+        self.next += 1;
+        Some(Expected::literal(matched.input.ty()?.clone()))
+    }
 }
 
 impl<'a, 'b> Body<'a, 'b> {
@@ -27,11 +63,15 @@ impl<'a, 'b> Body<'a, 'b> {
         if parts.next()?.id() != arguments.id() {
             return None;
         }
-        let signature = self.named_signature(callee)?;
-        Some(BoundCall {
-            signature,
-            matches: self.bind_arguments(callee, arguments, signature),
-        })
+        if has_syntax_error(arguments, self.syntax_errors) {
+            return None;
+        }
+        let matches = if let Some(signature) = self.named_signature(callee) {
+            self.bind_arguments(callee, arguments, signature)
+        } else {
+            self.positional_arguments(callee, arguments)?
+        };
+        Some(BoundCall { matches, next: 0 })
     }
 
     pub(super) fn named_signature(&self, callee: Node<'_>) -> Option<&'b Signature<'a>> {
@@ -49,11 +89,8 @@ impl<'a, 'b> Body<'a, 'b> {
         &mut self,
         callee: Node<'a>,
         arguments: Node<'a>,
-        signature: &Signature<'a>,
-    ) -> Vec<(Node<'a>, usize)> {
-        if has_syntax_error(arguments, self.syntax_errors) {
-            return Vec::new();
-        }
+        signature: &'b Signature<'a>,
+    ) -> Vec<Matched<'a, 'b>> {
         let parameters = &signature.parameters;
         let by_name: HashMap<_, _> = parameters
             .iter()
@@ -154,7 +191,11 @@ impl<'a, 'b> Body<'a, 'b> {
                 malformed = true;
             } else {
                 first_supply[index].get_or_insert(place);
-                matches.push((value, index));
+                matches.push(Matched {
+                    site: argument,
+                    value,
+                    input: Input::Named(&parameters[index]),
+                });
             }
         }
         if !malformed {
@@ -176,35 +217,96 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     pub(super) fn check_arguments(&mut self, call: BoundCall<'a, 'b>) {
-        for (value, index) in call.matches {
-            let parameter = &call.signature.parameters[index];
-            let Some(expected) = parameter.ty.as_deref().filter(|_| !parameter.generic) else {
+        for Matched { value, input, .. } in call.matches {
+            let Some(expected) = input.ty() else {
                 continue;
             };
-            if self.failed.contains(&value.id()) || !self.literal_context(value, Some(expected)) {
+            if self.failed.contains(&value.id()) {
                 continue;
             }
             if let Some(actual) = self.type_for_contract(value, expected)
-                && actual.as_ref() != expected
+                && &actual != expected
             {
-                let spelling = parameter.annotation.text();
-                self.checked.diagnostics.push(
-                    Diagnostic::error(
-                        "M2025",
-                        format!(
-                            "Argument {} has type {actual}, expected {spelling}",
-                            parameter.name.text()
-                        ),
-                    )
-                    .at(Span::new(self.source, value.range()))
-                    .with_related(
-                        format!("Parameter {}: {spelling}", parameter.name.text()),
-                        Span::new(self.source, parameter.name.range()),
+                let (name, spelling, related) = match input {
+                    Input::Named(parameter) => (
+                        Some(parameter.name.text()),
+                        parameter.annotation.text(),
+                        Some(parameter.name),
                     ),
-                );
+                    Input::Positional(ref ty, origin) => (None, ty.as_ref(), origin),
+                };
+                let argument =
+                    name.map_or_else(|| "Argument".to_owned(), |name| format!("Argument {name}"));
+                let mut error = Diagnostic::error(
+                    "M2025",
+                    format!("{argument} has type {actual}, expected {spelling}"),
+                )
+                .at(Span::new(self.source, value.range()));
+                if let Some(related) = related {
+                    let label = name.map_or_else(
+                        || format!("Callable declared here; expected {spelling}"),
+                        |name| format!("Parameter {name}: {spelling}"),
+                    );
+                    error = error.with_related(label, Span::new(self.source, related.range()));
+                }
+                self.checked.diagnostics.push(error);
                 self.failed.insert(value.id());
             }
         }
+    }
+
+    fn positional_arguments(
+        &mut self,
+        callee: Node<'a>,
+        arguments: Node<'a>,
+    ) -> Option<Vec<Matched<'a, 'b>>> {
+        let callee_type = self.expression_type(callee)?;
+        let (inputs, _) = callable_parts(&callee_type)?;
+        let inputs: Vec<_> = top_level(inputs, ',').map(input_type).collect();
+        if inputs.iter().any(|input| input.starts_with('*')) {
+            return None;
+        }
+        let origin = self.origins.get(&callee.id()).copied();
+        let mut remaining = inputs.into_iter();
+        let mut matches = Vec::new();
+        let mut malformed = false;
+        for node in nodes(arguments) {
+            if let Some(label) = words(node)
+                .next()
+                .filter(|_| node.kind() == NodeKind::Argument)
+            {
+                self.argument_error(
+                    label.range(),
+                    format!("Callable type has no argument named {}", label.text()),
+                    origin,
+                    None,
+                );
+                malformed = true;
+            } else if let Some(input) = remaining.next() {
+                matches.push(Matched {
+                    site: node,
+                    value: node,
+                    input: Input::Positional(input.into(), origin),
+                });
+            } else {
+                self.argument_error(
+                    node.range(),
+                    "Too many arguments for this callable type".into(),
+                    origin,
+                    None,
+                );
+                malformed = true;
+            }
+        }
+        if !malformed && remaining.next().is_some() {
+            self.argument_error(
+                callee.range(),
+                "Missing required arguments for this callable type".into(),
+                origin,
+                None,
+            );
+        }
+        Some(matches)
     }
 
     fn argument_error(
@@ -224,4 +326,69 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         self.checked.diagnostics.push(error);
     }
+}
+
+fn input_type(input: &str) -> &str {
+    let input = input.trim();
+    if let Some((access, rest)) = input.split_once(' ')
+        && matches!(access, "copy" | "read" | "write" | "owned")
+        && !rest.starts_with("fn(")
+    {
+        return rest;
+    }
+    input
+}
+
+/// Separate the inputs and result without cutting through a nested type.
+pub(super) fn callable_parts(ty: &str) -> Option<(&str, &str)> {
+    let (prefix, signature) = ty.split_once("fn(")?;
+    if !matches!(
+        prefix,
+        "" | "read " | "write " | "owned " | "copy " | "ref "
+    ) && !prefix
+        .strip_prefix("extern \"")
+        .is_some_and(|abi| abi.ends_with("\" "))
+    {
+        return None;
+    }
+    let inputs = top_level(signature, ')').next().unwrap_or_default();
+    let result = signature
+        .get(inputs.len()..)?
+        .strip_prefix(')')?
+        .trim_start()
+        .strip_prefix("->")?
+        .trim_start();
+    Some((inputs, result))
+}
+
+// Retain the original spelling of each part, including any space before a delimiter.
+fn top_level(mut text: &str, delimiter: char) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let mut depth = 0usize;
+        let mut quote = None;
+        let mut escaped = false;
+        for (offset, ch) in text.char_indices() {
+            if let Some(mark) = quote {
+                if !escaped && ch == mark {
+                    quote = None;
+                }
+                escaped = !escaped && ch == '\\';
+            } else if ch == delimiter && depth == 0 {
+                let part = &text[..offset];
+                text = &text[offset + ch.len_utf8()..];
+                return Some(part);
+            } else {
+                match ch {
+                    '"' | '\'' => quote = Some(ch),
+                    '[' | '(' | '{' => depth += 1,
+                    ']' | ')' | '}' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+        }
+        Some(std::mem::take(&mut text))
+    })
 }
