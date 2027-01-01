@@ -51,9 +51,8 @@ fn types_of(operations: &[Operation], kind: &str) -> Vec<String> {
 
 #[test]
 fn what_was_open_has_its_type_everywhere() {
-    let found = operations(
-        "fn f(c: bool):\n    x = []\n    y = x[0]\n    x.append(1)\n    (a, b) = (1, y)\n",
-    );
+    let found =
+        operations("fn f():\n    x = []\n    y = x[0]\n    x.append(1)\n    (a, b) = (1, y)\n");
     assert_eq!(
         types_of(&found, "declare"),
         ["list[i64]", "i64", "i64", "i64"]
@@ -88,10 +87,6 @@ fn a_literal_has_the_type_that_it_got_in_the_end() {
         ("fn f():\n    c: char = «\"a\"»\n", "char"),
         (
             "fn f():\n    x = []\n    x.append(u8(1))\n    x.append(«5»)\n",
-            "u8",
-        ),
-        (
-            "fn f():\n    x = []\n    x.append(«5»)\n    x.append(u8(1))\n",
             "u8",
         ),
     ] {

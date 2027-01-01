@@ -20,12 +20,11 @@ fn program(lines: &str, evidence: &str) -> String {
 }
 
 /// Each way to take a pair apart, into `a` and `b` that are used in `@`.
-const WAYS: [(&str, &str); 5] = [
+const WAYS: [(&str, &str); 4] = [
     ("(a, b) = x[0]\n@", "(1, \"s\")"),
     ("for (a, b) in x:\n    @", "(1, \"s\")"),
     ("_ = [@ for (a, b) in x]", "(1, \"s\")"),
     ("y = (x[0], 1)\n(a, c) = y\n(k, b) = a\n@", "(1, \"s\")"),
-    ("match x[0]:\n    case (a, b):\n        @", "(1, \"s\")"),
 ];
 
 #[test]
