@@ -44,7 +44,7 @@ struct Header<'a> {
     overloads: Option<HashMap<Vec<ValueType>, (Token<'a>, usize)>>,
     constant: bool,
     constant_type: Option<ValueType>,
-    failed_initializer: bool,
+    failed_constant_type: bool,
     later: Option<&'static str>,
     imported_module: bool,
     known: Option<Known>,
@@ -111,16 +111,17 @@ pub(super) fn check(
             let constant_type = constant_annotation
                 .filter(|&ty| types.known_annotation(ty, |_| false))
                 .and_then(|ty| types.annotation(ty));
-            let failed_initializer = constant
-                && (damaged_initializer(declaration, syntax_errors).is_some()
-                    || (constant_annotation.is_some() && constant_type.is_none()));
+            let failed_constant_type = constant
+                && constant_type.is_none()
+                && (constant_annotation.is_some()
+                    || damaged_initializer(declaration, syntax_errors).is_some());
             if let Some(earlier) = register(
                 &mut headers,
                 name,
                 signature,
                 constant,
                 constant_type,
-                failed_initializer,
+                failed_constant_type,
                 (declaration.kind() == NodeKind::Import).then_some("M9"),
                 declaration.kind() == NodeKind::Import
                     && words(declaration)
@@ -230,9 +231,15 @@ pub(super) fn check(
                 && let Some(header) = headers.get_mut(name.text())
                 && header.first.range() == name.range()
             {
-                header.constant_type = header.constant_type.take().or(ty);
-                header.known = known;
-                header.failed_initializer |= failed;
+                let failed = header.failed_constant_type || failed || body_has_error;
+                // A failed value does not erase a written type, and reveals no value.
+                if failed {
+                    header.known = None;
+                    header.failed_constant_type = header.constant_type.is_none();
+                } else {
+                    header.constant_type = header.constant_type.take().or(ty);
+                    header.known = known;
+                }
             }
         }
     }
@@ -245,7 +252,7 @@ fn register<'a>(
     signature: Option<(Vec<ValueType>, usize)>,
     constant: bool,
     constant_type: Option<ValueType>,
-    failed_initializer: bool,
+    failed_constant_type: bool,
     later: Option<&'static str>,
     imported_module: bool,
 ) -> Option<Token<'a>> {
@@ -256,7 +263,7 @@ fn register<'a>(
                 overloads: signature.map(|(key, id)| HashMap::from([(key, (name, id))])),
                 constant,
                 constant_type,
-                failed_initializer,
+                failed_constant_type,
                 later,
                 imported_module,
                 known: None,
@@ -531,7 +538,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             let callee = levels
                                 .last()
                                 .is_some_and(|frame| call_base(frame.node, node));
-                            if header.failed_initializer
+                            if header.failed_constant_type
                                 || self.types.failed_type_name(name)
                                 || signature.is_some_and(|signature| signature.failed_type)
                             {
