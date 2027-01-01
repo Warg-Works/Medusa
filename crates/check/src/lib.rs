@@ -16,6 +16,8 @@ mod states;
 mod types;
 pub use types::TypeId;
 
+const CHECKER_GAP: &str = "M9002";
+
 /// Types of source occurrences, separate from intermediate expression types.
 #[derive(Default)]
 struct Occurrences(BTreeMap<u32, (u32, types::ValueType)>);
@@ -55,6 +57,13 @@ pub struct Checked {
 }
 
 impl Checked {
+    /// Whether checking failed inside Medusa rather than only rejecting the source.
+    pub fn has_internal_fault(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|error| error.code == CHECKER_GAP)
+    }
+
     /// Return operations in graph order across the checked bodies.
     pub fn operations(&self) -> Vec<Recorded> {
         self.bodies

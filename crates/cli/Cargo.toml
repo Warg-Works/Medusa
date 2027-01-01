@@ -19,7 +19,7 @@ syntax = { path = "../syntax" }
 
 [features]
 # The test build: planted faults, and the native library that knows them (D-26).
-testing = ["backend/testing"]
+testing = ["backend/testing", "check/testing"]
 
 [dev-dependencies]
 serde_json = "1"

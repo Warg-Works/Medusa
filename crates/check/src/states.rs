@@ -28,6 +28,8 @@ pub(super) enum TypeState {
     Known(ValueType),
     Open(Pending),
     Failed,
+    /// A failure with no diagnostic or source error to account for it.
+    UnreportedFailure,
     Never,
     Later(&'static str),
     NoValue,
@@ -38,7 +40,7 @@ impl TypeState {
     pub(super) fn answer(self) -> CheckResult {
         match self {
             Self::Known(ty) => Ok(ty),
-            Self::Failed => Err(Stop::Failed),
+            Self::Failed | Self::UnreportedFailure => Err(Stop::Failed),
             Self::Never => Err(Stop::Never),
             Self::Later(module) => Err(Stop::Later(module)),
             Self::NoValue | Self::Missing => Err(Stop::NoValue),
@@ -83,6 +85,42 @@ impl TypeState {
     }
 }
 
+/// Gaps to report after all source diagnostics are available.
+#[derive(Default)]
+pub(super) struct Gaps {
+    ranges: Vec<Range<u32>>,
+    // Older checks do not yet distinguish the root failure from its dependents.
+    unexplained: Option<Range<u32>>,
+}
+
+impl Gaps {
+    fn add(&mut self, state: TypeState, range: &Range<u32>, recovering: bool) {
+        match state {
+            TypeState::Missing if !recovering => self.ranges.push(range.clone()),
+            TypeState::Failed
+                if self
+                    .unexplained
+                    .as_ref()
+                    .is_none_or(|first| (range.start, range.end) < (first.start, first.end)) =>
+            {
+                self.unexplained = Some(range.clone());
+            }
+            TypeState::UnreportedFailure => self.ranges.push(range.clone()),
+            _ => {}
+        }
+    }
+
+    pub(super) fn places(mut self, no_source_errors: bool) -> Vec<Range<u32>> {
+        if no_source_errors && let Some(range) = self.unexplained.take() {
+            self.add(TypeState::UnreportedFailure, &range, false);
+        }
+        self.ranges
+            .sort_unstable_by_key(|range| (range.start, range.end));
+        self.ranges.dedup();
+        self.ranges
+    }
+}
+
 /// A stable reference independent of changes to a local binding.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Site {
@@ -108,27 +146,12 @@ impl States {
         self.expected_values.insert(site);
     }
 
-    pub(super) fn missing(&self, inference: &Inference<'_, '_>) -> Vec<Range<u32>> {
-        let mut missing: Vec<_> = self
-            .expected_values
-            .iter()
-            .filter_map(|site| {
-                let (range, state) = &self.values[site];
-                matches!(state.final_state(inference), TypeState::Missing).then(|| range.clone())
-            })
-            .collect();
-        missing.sort_unstable_by_key(|range| (range.start, range.end));
-        missing
-    }
-
-    pub(super) fn first_failed(&self, inference: &Inference<'_, '_>) -> Option<Range<u32>> {
-        self.expected_values
-            .iter()
-            .filter_map(|site| {
-                let (range, state) = &self.values[site];
-                matches!(state.final_state(inference), TypeState::Failed).then(|| range.clone())
-            })
-            .min_by_key(|range| (range.start, range.end))
+    pub(super) fn gaps(&self, inference: &Inference<'_, '_>, recovering: bool, gaps: &mut Gaps) {
+        for site in &self.expected_values {
+            let (range, state) = &self.values[site];
+            // Incomplete source can have values the parser never finished.
+            gaps.add(state.final_state(inference), range, recovering);
+        }
     }
 
     pub(super) fn at(&self, node: Node<'_>) -> TypeState {

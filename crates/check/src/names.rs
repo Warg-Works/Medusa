@@ -3,7 +3,7 @@
 use crate::declarations::{ValueName, check_constants, value_name};
 use crate::inference::{Inference, Pending};
 use crate::scalar::Known;
-use crate::states::{Site, States, TypeState};
+use crate::states::{Gaps, Site, States, TypeState};
 use crate::types::{TypeNames, TypePosition, ValueType, scalar_name, type_positions};
 use crate::{Checked, has_syntax_error, syntax_error_in};
 use flow::{BlockId, OperationKind, OperationType};
@@ -25,6 +25,8 @@ mod conditions;
 mod context;
 mod deferred;
 mod division;
+#[cfg(feature = "testing")]
+mod fault;
 mod flow;
 mod indexing;
 mod joins;
@@ -165,7 +167,9 @@ pub(super) fn check(
             .into_iter()
             .filter(|node| !ordered_ids.contains(&node.id())),
     );
-    let mut first_failed_value = None;
+    let mut gaps = Gaps::default();
+    #[cfg(feature = "testing")]
+    let fault = fault::Fault::from_environment();
     for declaration in ordered {
         if declaration.kind() != NodeKind::Import {
             let first_graph = checked.bodies.len();
@@ -179,6 +183,8 @@ pub(super) fn check(
                 operators: &operators,
                 checked,
                 syntax_errors,
+                #[cfg(feature = "testing")]
+                fault: fault::InBody::new(fault.as_ref()),
                 scopes: Vec::new(),
                 states: States::default(),
                 conversions: HashMap::new(),
@@ -233,12 +239,10 @@ pub(super) fn check(
                             .is_some_and(|span| declaration.range().contains(&span.start))
                 });
             let unresolved = body.inference.publish(source, body.checked);
-            if !body_has_error && !unresolved {
-                body.complete_states(declaration);
-            }
-            if cfg!(debug_assertions) && first_failed_value.is_none() {
-                first_failed_value = body.states.first_failed(&body.inference);
-            }
+            #[cfg(feature = "testing")]
+            body.fault.apply(&mut body.states);
+            body.states
+                .gaps(&body.inference, body_has_error || unresolved, &mut gaps);
             body.states.publish(&body.inference, body.checked, &types);
             if body.graph.has_operations() {
                 body.checked.bodies.push((
@@ -273,16 +277,19 @@ pub(super) fn check(
             }
         }
     }
-    debug_assert!(
-        first_failed_value.is_none()
-            || !syntax_errors.is_empty()
-            || checked
-                .diagnostics
-                .iter()
-                .any(|error| error.severity == report::Severity::Error),
-        "failed value without an error at {first_failed_value:?} in {}",
-        source.name()
-    );
+    let no_source_errors = syntax_errors.is_empty()
+        && !checked
+            .diagnostics
+            .iter()
+            .any(|error| error.severity == report::Severity::Error);
+    checked
+        .diagnostics
+        .extend(gaps.places(no_source_errors).into_iter().map(|range| {
+            Diagnostic::error(crate::CHECKER_GAP, "Medusa could not check this value")
+                .at(Span::new(source, range))
+                .with_cause("This is a fault in Medusa, not in your program.")
+                .with_help("Report it with this line and your version of Medusa.")
+        }));
     checked.types = types.into_table();
 }
 
@@ -493,6 +500,8 @@ struct Body<'a, 'b> {
     operators: &'b rules::Operators<'a>,
     checked: &'b mut Checked,
     syntax_errors: &'b [u32],
+    #[cfg(feature = "testing")]
+    fault: fault::InBody<'a, 'b>,
     scopes: Vec<Scope<'a>>,
     states: States,
     conversions: HashMap<usize, ValueType>,
@@ -1629,27 +1638,6 @@ impl<'a, 'b> Body<'a, 'b> {
         true
     }
 
-    fn complete_states(&mut self, declaration: Node<'a>) {
-        let missing = self.states.missing(&self.inference);
-        debug_assert!(
-            missing.is_empty(),
-            "value without a type state at {:?} in {}: {:?}",
-            missing.first(),
-            self.source.name(),
-            missing.first().map(|range| {
-                let start = range.start.saturating_sub(declaration.range().start) as usize;
-                let end = range.end.saturating_sub(declaration.range().start) as usize;
-                declaration.text().get(start..end).unwrap_or("")
-            })
-        );
-        self.checked
-            .undecided
-            .extend(missing.into_iter().map(|range| crate::Undecided {
-                range,
-                module: "none",
-            }));
-    }
-
     fn never(&self, node: Node<'_>) -> bool {
         matches!(self.type_state(node), TypeState::Never)
     }
@@ -1693,6 +1681,10 @@ impl<'a, 'b> Body<'a, 'b> {
                     .and_then(|annotation| self.types.annotation(annotation));
                 let failed_type = annotation.is_some() && ty.is_none();
                 let initializer = children.next();
+                #[cfg(feature = "testing")]
+                if let Some(value) = initializer {
+                    self.fault.record(name, value);
+                }
                 let known =
                     initializer.and_then(|value| self.initializer_value(name, value, ty.as_ref()?));
                 let callable = initializer.and_then(|value| {
@@ -1724,6 +1716,8 @@ impl<'a, 'b> Body<'a, 'b> {
                     binding.callable = callable;
                 }
             } else if let Some(rhs) = children.nth(1) {
+                #[cfg(feature = "testing")]
+                self.fault.record(name, rhs);
                 self.assign(name, kind, rhs);
             }
         }

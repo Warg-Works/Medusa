@@ -255,3 +255,7 @@ example = "Unknown attribute @vertx"
 [M9001]
 meaning = "The native compiler child process ended without a complete response."
 example = "The native compiler ended in function pick#0 during pass optimize."
+
+[M9002]
+meaning = "The checker could not determine the state of a value."
+example = "Medusa could not check this value"

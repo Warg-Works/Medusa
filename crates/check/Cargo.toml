@@ -9,3 +9,6 @@ publish = false
 [dependencies]
 report = { path = "../report" }
 syntax = { path = "../syntax" }
+
+[features]
+testing = []

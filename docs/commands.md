@@ -33,6 +33,7 @@ One file for each call, at most 16 MiB. The extension is `.dusa` in lower case.
 | 0 | No errors, possibly warnings |
 | 1 | Errors in the source, or `fmt --check` found another layout |
 | 2 | Wrong command line, or a file that cannot be read or written |
+| 3 | An internal checker fault (`M9002`), even if there are also source errors |
 
 ### Reading an error
 
@@ -72,6 +73,7 @@ that explains it. All errors of a file are reported together.
 | `M2035` | A type or a module stands where a value is needed, as in `h = int` | Make a value, such as `R(...)`, or name a variant, such as `E.A` |
 | `M2036` | A function or a constant stands where a type is needed | Name a type |
 | `M8005` | A construct of a later release | The cause names the milestone |
+| `M9002` | Medusa could not check a value | Report the marked line and your Medusa version |
 
 ### Numbers without a type
 
