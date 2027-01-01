@@ -1899,6 +1899,11 @@ impl<'a, 'b> Body<'a, 'b> {
             NodeKind::Dict => collections::dictionary_operands(node).collect(),
             _ => nodes(node).collect(),
         };
+        if let Some(expected) = expected
+            && let Some(result) = self.union_collection(node, &values, expected)
+        {
+            return result;
+        }
         if expected.is_none() {
             let optional = match (node.kind(), values.as_slice()) {
                 (NodeKind::List | NodeKind::Set | NodeKind::Match, _) => {

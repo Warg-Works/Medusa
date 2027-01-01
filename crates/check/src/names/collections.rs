@@ -10,7 +10,6 @@ use super::{
 use crate::states::TypeState;
 use crate::{
     inference::{Pending, Shape},
-    numbers::Number,
     types::{TypeNames, ValueType, builtin_name, integer_layout as integer_type, scalar_type},
 };
 use report::{Diagnostic, Span};
@@ -25,6 +24,29 @@ pub(super) struct ItemClash<'a> {
     found: ValueType,
     open: Pending,
     open_is_item: bool,
+}
+
+/// A candidate's expected types in the literal's source order.
+enum CollectionContract {
+    Element(ValueType),
+    Pair(ValueType, ValueType),
+    Tuple(Vec<ValueType>),
+}
+
+impl CollectionContract {
+    fn item(&self, index: usize) -> ValueType {
+        match self {
+            Self::Element(item) => *item,
+            Self::Pair(key, value) => {
+                if index % 2 == 0 {
+                    *key
+                } else {
+                    *value
+                }
+            }
+            Self::Tuple(items) => items[index],
+        }
+    }
 }
 
 pub(super) fn bracket_element(
@@ -280,74 +302,142 @@ impl<'a> Body<'a, '_> {
         {
             return None;
         }
-        let candidates = self.types.literal_targets(&expected.ty);
-        let mut candidates = candidates.into_iter().filter(|ty| {
-            !self.types.same(*ty, expected.ty) && has_collection_shape(self.types, node.kind(), ty)
-        });
+        let targets = self.collection_targets(node, expected);
+        let mut candidates = targets.into_iter();
         let first = candidates.next()?;
-        let ty = match candidates.next() {
-            None => first,
-            Some(second) => std::iter::once(first)
-                .chain([second])
-                .chain(candidates)
-                .find(|ty| self.collection_candidate_fits(node, *ty))
-                .unwrap_or(first),
-        };
-        Some(expected.for_type(ty))
+        candidates
+            .next()
+            .is_none()
+            .then(|| expected.for_type(first))
     }
 
-    fn collection_candidate_fits(&self, node: Node<'_>, ty: ValueType) -> bool {
-        let mut stack = vec![(node, ty)];
-        while let Some((mut node, ty)) = stack.pop() {
-            while node.kind() == NodeKind::Paren {
-                let Some(inner) = nodes(node).next() else {
-                    break;
-                };
-                node = inner;
-            }
-            if let Some(number) = Number::from_literal(node) {
-                if !self
-                    .types
-                    .literal_targets(&ty)
-                    .iter()
-                    .any(|t| number.fits(builtin_name(t)) == Some(true))
-                {
-                    return false;
-                }
-            } else if let Some(text) = super::members::string_literal(node) {
-                if !self.types.literal_targets(&ty).iter().any(|t| {
-                    *t == ValueType::STR
-                        || (*t == ValueType::CHAR && super::members::one_scalar(text).is_some())
-                }) {
-                    return false;
-                }
-            } else if let Some(item) = bracket_element(self.types, node.kind(), &ty) {
-                stack.extend(nodes(node).map(|node| (node, item)));
-            } else if node.kind() == NodeKind::Tuple
-                && let Some(items) = self.types.tuple_parts(&ty)
-            {
-                if items.len() != nodes(node).count() {
-                    return false;
-                }
-                stack.extend(nodes(node).zip(items));
-            } else if node.kind() == NodeKind::Dict
-                && let Some((key, value)) = dictionary(self.types, &ty)
-            {
-                for pair in nodes(node) {
-                    let mut parts = nodes(pair);
-                    if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
-                        stack.extend([(a, key), (b, value)]);
+    fn collection_targets(&self, node: Node<'_>, expected: &Expected) -> Vec<ValueType> {
+        if !expected.constrains_list()
+            || !matches!(
+                node.kind(),
+                NodeKind::List | NodeKind::Set | NodeKind::Tuple | NodeKind::Dict
+            )
+        {
+            return Vec::new();
+        }
+        self.types
+            .literal_targets(&expected.ty)
+            .into_iter()
+            .filter(|ty| {
+                !self.types.same(*ty, expected.ty)
+                    && has_collection_shape(self.types, node.kind(), ty)
+            })
+            .collect()
+    }
+
+    pub(super) fn union_collection(
+        &mut self,
+        node: Node<'a>,
+        values: &[Node<'a>],
+        expected: &Expected,
+    ) -> Option<Option<ValueType>> {
+        let targets = self.collection_targets(node, expected);
+        if targets.len() < 2
+            || values.is_empty()
+            || values
+                .iter()
+                .any(|value| value.kind() == NodeKind::Generator)
+        {
+            return None;
+        }
+        let inputs = self.open_inputs(values.iter().copied());
+        if inputs.is_empty() {
+            return Some(self.choose_collection_type(node, values, targets, expected));
+        }
+        for &value in values {
+            self.literals.hold(value);
+        }
+        let expected = expected.clone();
+        let values = values.to_vec();
+        let output = self.defer_check(inputs, move |body| {
+            body.run_value_check(node, |body| {
+                body.choose_collection_type(node, &values, targets, &expected)
+            })
+        });
+        self.remember_pending(node, output);
+        Some(None)
+    }
+
+    fn choose_collection_type(
+        &mut self,
+        node: Node<'a>,
+        values: &[Node<'a>],
+        targets: Vec<ValueType>,
+        expected: &Expected,
+    ) -> Option<ValueType> {
+        use super::rules::Rule;
+        let mut viable: Vec<_> = targets
+            .iter()
+            .filter_map(|&ty| {
+                let contract = match node.kind() {
+                    NodeKind::Tuple => CollectionContract::Tuple(
+                        self.types
+                            .tuple_parts(&ty)
+                            .filter(|parts| parts.len() == values.len())?,
+                    ),
+                    NodeKind::Dict => {
+                        let (key, value) = dictionary(self.types, &ty)?;
+                        CollectionContract::Pair(key, value)
                     }
-                }
-            } else if node.kind() == NodeKind::Name
-                && let Some(binding) = self.local(node.text())
-                && let TypeState::Known(actual) = &binding.state
-                && self.place_rule(actual, &ty, false) == super::rules::Rule::Refused
-            {
-                return false;
+                    _ => {
+                        if self
+                            .types
+                            .applied_part(&ty, "array", 1)
+                            .and_then(|count| self.types.integer_argument(count))
+                            .is_some_and(|count| count != values.len() as u128)
+                        {
+                            return None;
+                        }
+                        CollectionContract::Element(bracket_element(self.types, node.kind(), &ty)?)
+                    }
+                };
+                Some((ty, contract))
+            })
+            .collect();
+        if viable.is_empty() {
+            return self.collection_literal(node, Some(&expected.for_type(*targets.first()?)));
+        }
+        for (index, &item) in values.iter().enumerate() {
+            let TypeState::Known(actual) = self.type_state(item) else {
+                return None;
+            };
+            viable.retain(|(_, contract)| {
+                let ty = contract.item(index);
+                self.literals.untyped(item).is_some_and(|number| {
+                    self.types
+                        .literal_targets(&ty)
+                        .iter()
+                        .any(|target| number.fits(builtin_name(target)) == Some(true))
+                }) || (self.character_literal(item).is_some()
+                    && self.types.literal_targets(&ty).contains(&ValueType::CHAR))
+                    || self.place_rule(&actual, &ty, false) != Rule::Refused
+            });
+            if viable.is_empty() {
+                let diagnostic = Diagnostic::error(
+                    "M2008",
+                    format!(
+                        "Element has type {}; no member of {} fits the literal",
+                        self.types.display(&actual),
+                        self.types.display(&expected.ty)
+                    ),
+                );
+                self.literal_item_error(item, diagnostic, expected.origin.clone());
+                self.mark_failed(node);
+                return None;
             }
         }
-        true
+        let ty = viable[0].0;
+        let expected = expected.for_type(ty);
+        if node.kind() == NodeKind::Dict {
+            self.dictionary_literal(node, Some(&expected))
+        } else {
+            self.collection_literal(node, Some(&expected))
+        }
     }
 
     /// An unknown element type does not hide a clash in the number of list layers.
