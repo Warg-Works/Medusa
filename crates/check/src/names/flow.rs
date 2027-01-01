@@ -93,6 +93,7 @@ impl Graph {
                     OperationKind::Write => "write",
                     OperationKind::Guard => "guard",
                 },
+                id: *ty,
                 ty: ty.map(|ty| types.display(ty).to_string()),
             })
         })

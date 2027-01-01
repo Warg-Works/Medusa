@@ -9,11 +9,11 @@ use std::sync::Arc;
 use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
 mod table;
-pub(super) use table::TypeId as ValueType;
+pub use table::TypeId;
 use table::{Delimiter, Form, OptionSpelling, Piece};
 pub(super) use table::{Table, builtin_name};
 
-type TypeId = ValueType;
+pub(super) type ValueType = TypeId;
 
 pub(super) fn integer_layout(ty: &ValueType) -> Option<(bool, u32)> {
     crate::numbers::integer_type(builtin_name(ty))

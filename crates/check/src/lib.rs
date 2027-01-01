@@ -14,6 +14,7 @@ mod numbers;
 mod scalar;
 mod states;
 mod types;
+pub use types::TypeId;
 
 /// Types of source occurrences, separate from intermediate expression types.
 #[derive(Default)]
@@ -30,6 +31,9 @@ impl Occurrences {
 pub struct Recorded {
     pub range: Range<u32>,
     pub kind: &'static str,
+    /// The type to compare when reading operations from this checked file.
+    pub id: Option<TypeId>,
+    /// A bounded spelling for people; different IDs can have the same spelling.
     pub ty: Option<String>,
 }
 

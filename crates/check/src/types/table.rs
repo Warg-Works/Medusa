@@ -5,9 +5,9 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-/// A type's index in this file's table.
+/// An interned type identity. Compare it only with IDs from the same checked file.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct TypeId(usize);
+pub struct TypeId(usize);
 
 macro_rules! builtin_names {
     ($($id:ident = $variant:ident => $name:literal),+ $(,)?) => {
