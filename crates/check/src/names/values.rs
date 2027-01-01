@@ -33,6 +33,16 @@ impl<'a> Path<'a> {
             return true;
         };
         let truth = |node| body.known_value(node).and_then(Known::boolean);
+        if parent.kind() == NodeKind::Conditional {
+            let mut parts = nodes(parent);
+            let Some(first) = parts.next() else {
+                return true;
+            };
+            return match parts.next().and_then(truth) {
+                Some(yes) => yes == (child.id() == first.id()),
+                None => true,
+            };
+        }
         if let Some(stop) = self.logical_stop
             && truth(previous) == Some(stop)
         {

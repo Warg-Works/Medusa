@@ -1,6 +1,10 @@
 //! Resolve record fields, collection postfix operations and elementary prelude calls.
 
 use super::{Body, Headers, child, declaration_name, nodes, tokens, words};
+use super::{
+    context::{Direct, Expected},
+    list_element,
+};
 use crate::types::{TypeNames, ValueType};
 use report::{Diagnostic, Span};
 use std::collections::{HashMap, hash_map::Entry};
@@ -70,6 +74,44 @@ impl<'a> Records<'a> {
 }
 
 impl Body<'_, '_> {
+    pub(super) fn append_context(&self, chain: Node<'_>, arguments: Node<'_>) -> Option<Expected> {
+        let mut supplied = nodes(arguments);
+        if supplied.next()?.kind() == NodeKind::Argument || supplied.next().is_some() {
+            return None;
+        }
+        let mut parts = nodes(chain).peekable();
+        let base = parts.next()?;
+        let mut ty = self.expression_type(base)?;
+        let mut origin = self
+            .local(base.text())
+            .and_then(|binding| binding.origin)
+            .map(|token| token.range());
+        if let Some(&pending) = self.pending.get(&base.id()) {
+            origin = self.inference.evidence_place(pending).or(origin);
+        }
+        while let Some(part) = parts.next() {
+            ty = match part.kind() {
+                NodeKind::Brackets => index_result(&ty, part)?,
+                NodeKind::Member => {
+                    let name = words(part).next()?;
+                    if parts.peek().is_some_and(|node| node.id() == arguments.id()) {
+                        return if name.text() == "append" {
+                            Some(Expected {
+                                ty: list_element(&ty)?.into(),
+                                direct: Direct::Append(origin),
+                            })
+                        } else {
+                            None
+                        };
+                    }
+                    self.records.0.get(ty.as_ref())?.get(name.text())?.clone()?
+                }
+                _ => return None,
+            };
+        }
+        None
+    }
+
     pub(super) fn list_literal(&self, node: Node<'_>) -> Option<ValueType> {
         let mut items = nodes(node);
         let first = self.expression_type(items.next()?)?;

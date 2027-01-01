@@ -1,7 +1,8 @@
 //! Retain numeric literal spelling and sign until a scalar context is selected.
 
+use super::context::{Direct, Expected};
 use super::{Body, tokens};
-use crate::numbers::Number;
+use crate::numbers::{Number, integer_type};
 use crate::types::ValueType;
 use report::{Diagnostic, Span};
 use std::collections::{BTreeMap, HashMap};
@@ -104,6 +105,33 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn literal_context(&mut self, node: Node<'_>, expected: Option<&str>) -> bool {
+        self.select_number(node, expected, None)
+    }
+
+    pub(super) fn select_literal(&mut self, node: Node<'_>, expected: &Expected) {
+        match &expected.direct {
+            Direct::Operand => {}
+            Direct::Append(origin) => {
+                self.select_number(node, Some(&expected.ty), Some(origin.as_ref()));
+            }
+            Direct::Compound
+                if integer_type(&expected.ty).is_some()
+                    && self
+                        .literals
+                        .number(node)
+                        .is_some_and(|number| number.default_type() == "f64") => {}
+            Direct::Literal | Direct::Compound => {
+                self.literal_context(node, Some(&expected.ty));
+            }
+        }
+    }
+
+    fn select_number(
+        &mut self,
+        node: Node<'_>,
+        expected: Option<&str>,
+        append: Option<Option<&Range<u32>>>,
+    ) -> bool {
         let Some(&start) = self.literals.origins.get(&node.id()) else {
             return true;
         };
@@ -116,7 +144,8 @@ impl<'a> Body<'a, '_> {
             return !self.failed.contains(&node.id());
         }
         let number = site.number();
-        let ty = expected.unwrap_or_else(|| number.default_type());
+        let default = number.default_type();
+        let ty = expected.unwrap_or(default);
         let Some(fits) = number.fits(ty) else {
             return true;
         };
@@ -126,7 +155,22 @@ impl<'a> Body<'a, '_> {
             self.expressions.insert(node.id(), ty.clone());
             self.checked.occurrences.record(site.token.range(), ty);
         } else {
-            let diagnostic = literal_error(self.source, site, ty);
+            let diagnostic = if let Some(origin) = append {
+                let mut error = Diagnostic::error(
+                    "M2008",
+                    format!("Element has type {default}, expected {ty}"),
+                )
+                .at(Span::new(self.source, site.whole.clone()));
+                if let Some(origin) = origin {
+                    error = error.with_related(
+                        "List element type set here",
+                        Span::new(self.source, origin.clone()),
+                    );
+                }
+                error
+            } else {
+                literal_error(self.source, site, ty)
+            };
             self.checked.diagnostics.push(diagnostic);
             self.failed.insert(node.id());
             self.expressions.remove(&node.id());

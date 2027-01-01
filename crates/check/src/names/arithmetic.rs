@@ -1,37 +1,11 @@
 //! Select a lossless common scalar type without widening either source binding.
 
-use super::{Body, annotated_value, nodes, tokens};
+use super::{Body, nodes, tokens};
 use crate::{numbers::integer_type, types::ValueType};
 use report::{Diagnostic, Span};
 use syntax::{Element, Node, NodeKind, Token};
 
 impl<'a> Body<'a, '_> {
-    pub(super) fn arithmetic_context(
-        &self,
-        parent: Node<'a>,
-        binding: Option<Token<'a>>,
-        inherited: Option<ValueType>,
-    ) -> Option<(Option<usize>, ValueType)> {
-        let (target, ty) = match parent.kind() {
-            NodeKind::Field | NodeKind::Constant => {
-                let (annotation, value) = annotated_value(parent)?;
-                (Some(value.id()), self.types.annotation(annotation)?)
-            }
-            NodeKind::Assignment => (None, self.local(binding?.text())?.ty.clone()?),
-            NodeKind::Paren => (None, inherited?),
-            NodeKind::Prefix if signed_prefix(parent) => (None, inherited?),
-            NodeKind::Binary => inherited
-                .filter(|_| {
-                    // Integer expressions inside division cannot become floating operands
-                    // just because the enclosing result has a floating type.
-                    tokens(parent).all(|token| matches!(token.text(), "+" | "-" | "*"))
-                })
-                .map(|ty| (None, ty))?,
-            _ => return None,
-        };
-        numeric(&ty).then_some((target, ty))
-    }
-
     pub(super) fn arithmetic_type(
         &mut self,
         node: Node<'a>,
@@ -66,8 +40,11 @@ impl<'a> Body<'a, '_> {
             }
             let left_literal = first_pair && self.literals.untyped(left).is_some();
             let right_literal = self.literals.untyped(right).is_some();
-            let expected = expected.map(arithmetic_input).filter(|_| {
-                operator.text() != "/" || float(&ty).is_some() || float(&right_ty).is_some()
+            let expected = expected.map(arithmetic_input).filter(|expected| {
+                numeric(expected)
+                    && (operator.text() != "/"
+                        || float(&ty).is_some()
+                        || float(&right_ty).is_some())
             });
             let left_context = if !right_literal {
                 Some(arithmetic_input(&right_ty))

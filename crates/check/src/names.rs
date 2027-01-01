@@ -11,6 +11,7 @@ use std::sync::Arc;
 use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
 mod arithmetic;
+mod context;
 mod literals;
 mod members;
 mod values;
@@ -273,8 +274,10 @@ struct Frame<'a, I> {
     scope: bool,
     in_body: bool,
     errors_before: usize,
-    expected: Option<ValueType>,
-    child_context: Option<(Option<usize>, ValueType)>,
+    expected: Option<context::Expected>,
+    result_type: Option<ValueType>,
+    child_context: Option<(context::Route, context::Expected)>,
+    saw_arguments: bool,
     path: values::Path<'a>,
 }
 
@@ -409,8 +412,24 @@ impl<'a> Body<'a, '_> {
                                 }
                             }
                         }
-                        let child_context =
-                            self.arithmetic_context(node, bind_after, expected.clone());
+                        let (result_type, expression_body) = match kind {
+                            Function => {
+                                let (result, body) = context::function_values(node);
+                                (result.and_then(|ty| self.types.annotation(ty)), body)
+                            }
+                            Closure => (None, None),
+                            _ => (
+                                levels.last().and_then(|frame| frame.result_type.clone()),
+                                None,
+                            ),
+                        };
+                        let child_context = self.child_context(
+                            node,
+                            bind_after,
+                            expected.as_ref(),
+                            result_type.as_ref(),
+                            expression_body,
+                        );
                         levels.push(Frame {
                             node,
                             children: evaluation_children(node),
@@ -421,7 +440,9 @@ impl<'a> Body<'a, '_> {
                             in_body,
                             errors_before: self.checked.diagnostics.len(),
                             expected,
+                            result_type,
                             child_context,
+                            saw_arguments: false,
                             path: values::Path::new(node, reachable),
                         });
                     }
@@ -442,9 +463,20 @@ impl<'a> Body<'a, '_> {
                     if let Some(pattern) = &mut frame.pattern {
                         pattern.ready = node.id() == pattern.iterable.id();
                     }
-                    let expected = frame.child_context.as_ref().and_then(|(target, ty)| {
-                        target.is_none_or(|id| id == node.id()).then(|| ty.clone())
-                    });
+                    let first_arguments = frame.node.kind() == Chain
+                        && node.kind() == Arguments
+                        && !std::mem::replace(&mut frame.saw_arguments, true);
+                    let expected = frame
+                        .child_context
+                        .as_ref()
+                        .and_then(|(route, expected)| {
+                            route.includes(node).then(|| expected.clone())
+                        })
+                        .or_else(|| {
+                            first_arguments
+                                .then(|| self.append_context(frame.node, node))
+                                .flatten()
+                        });
                     let reachable = frame.path.enter(self, frame.node, node);
                     next = Some((node, expected, reachable));
                 }
@@ -454,7 +486,7 @@ impl<'a> Body<'a, '_> {
                     self.finish(
                         frame.node,
                         frame.bind_after,
-                        frame.expected.as_deref(),
+                        frame.expected.as_ref(),
                         frame.path.reachable,
                     );
                     if self.checked.diagnostics.len() != frame.errors_before
@@ -658,15 +690,9 @@ impl<'a> Body<'a, '_> {
         &mut self,
         node: Node<'a>,
         bind_after: Option<Token<'a>>,
-        expected: Option<&str>,
+        expected: Option<&context::Expected>,
         reachable: bool,
     ) {
-        if node.kind() == NodeKind::Constant
-            && let Some((annotation, value)) = annotated_value(node)
-            && let Some(ty) = self.types.annotation(annotation)
-        {
-            self.literal_context(value, Some(&ty));
-        }
         if let Some(name) = bind_after
             && !has_syntax_error(node, self.syntax_errors)
         {
@@ -694,7 +720,7 @@ impl<'a> Body<'a, '_> {
                     {
                         self.remember(value, ty);
                     }
-                    if !self.literal_context(value, ty.as_deref()) {
+                    if self.failed.contains(&value.id()) && self.literals.number(value).is_some() {
                         ty = None;
                     }
                     if kind == BindingKind::Constant {
@@ -739,14 +765,39 @@ impl<'a> Body<'a, '_> {
             }),
             NodeKind::Literal => self.literal(node),
             NodeKind::Binary if values::logical(node).is_some() => self.check_logic(node),
-            NodeKind::Binary => self.arithmetic_type(node, expected, reachable),
+            NodeKind::Binary => self.arithmetic_type(
+                node,
+                expected
+                    .filter(|expected| !matches!(expected.direct, context::Direct::Compound))
+                    .map(|expected| expected.ty.as_ref()),
+                reachable,
+            ),
             NodeKind::Comparison => self.check_comparison(node),
+            NodeKind::Conditional => {
+                let mut branches = nodes(node);
+                if let (Some(first), Some(test), Some(last)) =
+                    (branches.next(), branches.next(), branches.next())
+                {
+                    let selected = self
+                        .known_value(test)
+                        .and_then(Known::boolean)
+                        .map(|yes| if yes { first } else { last });
+                    self.remember_value(node, selected.and_then(|arm| self.known_value(arm)));
+                    self.expression_type(first)
+                        .filter(|ty| self.expression_type(last).as_ref() == Some(ty))
+                } else {
+                    None
+                }
+            }
             NodeKind::List => self.list_literal(node),
             NodeKind::Interpolated => Some("str".into()),
             _ => None,
         };
         if let Some(ty) = ty {
             self.remember(node, ty);
+        }
+        if let Some(expected) = expected {
+            self.select_literal(node, expected);
         }
     }
 
@@ -755,8 +806,7 @@ impl<'a> Body<'a, '_> {
         if spelling == "_" {
             return;
         }
-        let expected = self.local(spelling).and_then(|binding| binding.ty.clone());
-        self.literal_context(rhs, expected.as_deref());
+        self.literal_context(rhs, None);
         let ty = self.expression_type(rhs);
         let known = (kind == BindingKind::Constant)
             .then(|| self.known_value(rhs))
@@ -857,7 +907,8 @@ impl<'a> Body<'a, '_> {
             let failed = self.failed.contains(&evidence.id());
             self.inference
                 .constrain(pending, evidence, ty, failed, self.source, self.checked);
-        } else if let Some(binding) = self.local(receiver.text())
+        } else if !self.failed.contains(&evidence.id())
+            && let Some(binding) = self.local(receiver.text())
             && let Some(expected) = binding.ty.as_deref().and_then(list_element)
             && let Some(actual) = self.expression_type(evidence)
             && actual.as_ref() != expected
@@ -925,12 +976,16 @@ fn annotated_value(node: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
 }
 
 fn evaluation_children(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
-    let mut children = nodes(node);
+    let test = (node.kind() == NodeKind::Conditional)
+        .then(|| nodes(node).nth(1))
+        .flatten();
+    let mut children =
+        nodes(node).filter(move |child| test.is_none_or(|test| test.id() != child.id()));
     // Comprehension clauses introduce names before the leading result runs.
     let result = (node.kind() == NodeKind::Generator)
         .then(|| children.next())
         .flatten();
-    children.chain(result)
+    test.into_iter().chain(children).chain(result)
 }
 
 fn local_binding(node: Node<'_>) -> (Option<usize>, Option<Token<'_>>) {

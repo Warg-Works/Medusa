@@ -98,6 +98,13 @@ impl<'a> Inference<'a> {
         (!var.failed).then(|| evidence.projected(pending).clone())
     }
 
+    pub(super) fn evidence_place(&self, pending: Pending) -> Option<Range<u32>> {
+        self.variables[pending.index]
+            .evidence
+            .as_ref()
+            .map(|evidence| evidence.place.clone())
+    }
+
     pub(super) fn depend(&mut self, receiver: Pending, argument: Pending, site: Node<'a>) {
         if !receiver.element {
             self.dependencies.push(Dependency {
