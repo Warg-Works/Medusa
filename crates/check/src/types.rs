@@ -695,16 +695,26 @@ impl<'a> TypeNames<'a> {
         parts.pop()
     }
 
-    pub(super) fn cast_target(&self, name: &str) -> Option<ValueType> {
+    /// Find the type a written name denotes, independently of how it can be used.
+    pub(super) fn type_named(&self, name: &str) -> Option<ValueType> {
         if self.failed_names.contains(name) {
             None
         } else if let Some(alias) = self.aliases.get(name) {
             *alias
-        } else if self.distinct.contains_key(name) || scalar_type(name) {
+        } else if self.is_declared_type(name) || builtin_type_name(name) {
             Some(self.named(scalar_name(name)))
         } else {
             None
         }
+    }
+
+    pub(super) fn cast_target(&self, name: &str) -> Option<ValueType> {
+        self.type_named(name)
+            .filter(|ty| scalar_type(builtin_name(ty)) || self.is_distinct(ty))
+    }
+
+    pub(super) fn is_alias(&self, name: &str) -> bool {
+        self.aliases.contains_key(name)
     }
 
     pub(super) fn is_distinct(&self, ty: &ValueType) -> bool {
@@ -733,14 +743,18 @@ impl<'a> TypeNames<'a> {
     /// The module that types a member written after a type's name, such as a
     /// variant, a static method or a trait-qualified call.
     pub(super) fn qualified_module(&self, name: &str) -> Option<&'static str> {
-        if self.is_trait_name(name) {
-            Some("M10")
-        } else {
-            (self.nominals.contains(name)
-                || self.refinements.contains(name)
-                || self.first_variant(name).is_some())
-            .then_some("M6")
-        }
+        self.with_name(&self.type_named(name)?, |name| {
+            if self.is_generic_declaration(name) {
+                Some("M7")
+            } else if self.is_trait_name(name) {
+                Some("M10")
+            } else {
+                (self.nominals.contains(name)
+                    || self.refinements.contains(name)
+                    || self.first_variant(name).is_some())
+                .then_some("M6")
+            }
+        })?
     }
 
     pub(super) fn is_component(&self, ty: &ValueType) -> bool {

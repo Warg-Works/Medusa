@@ -729,7 +729,10 @@ impl<'a> Postfix<'a> {
             return None;
         }
         if link.prelude && matches!(name, "Some" | "None" | "Ok" | "Err")
-            || body.records.has_type(&body.types.named(name))
+            || body
+                .types
+                .type_named(name)
+                .is_some_and(|ty| body.records.has_type(&ty))
         {
             return Some("M6");
         }
@@ -843,11 +846,8 @@ impl<'a> Postfix<'a> {
                 body.leave_to(self.chain, module);
                 return None;
             }
-            if let Some(module) = if body.types.is_generic_declaration(self.base.text()) {
-                Some("M7")
-            } else {
-                body.types.qualified_module(self.base.text())
-            } && (member.is_some() || part.kind() == NodeKind::Member)
+            if let Some(module) = body.types.qualified_module(self.base.text())
+                && (member.is_some() || part.kind() == NodeKind::Member)
             {
                 body.leave_to(self.chain, module);
                 return None;
@@ -928,11 +928,7 @@ impl<'a> Postfix<'a> {
                 return None;
             }
             let Some(receiver) = self.ty.as_ref() else {
-                if prelude && self.base.text() == "str" && member.text() == "join" {
-                    body.leave_to(self.chain, "M10");
-                } else {
-                    body.leave_type_member(self.chain, self.base);
-                }
+                body.leave_type_member(self.chain, self.base, member);
                 return None;
             };
             let args = (part.kind() == NodeKind::Arguments).then_some(part);
@@ -1061,26 +1057,22 @@ impl<'a> Body<'a, '_> {
 
     /// A member after the name of a scalar, alias or library type comes with a
     /// later module.
-    fn leave_type_member(&mut self, chain: Node<'_>, base: Node<'_>) {
+    fn leave_type_member(&mut self, chain: Node<'_>, base: Node<'_>, member: Token<'_>) {
         let name = base.text();
         if base.kind() != NodeKind::Name || self.local(name).is_some() {
             return;
         }
-        let Some(ty) = self
-            .types
-            .cast_target(name)
-            .or_else(|| super::builtin_type_name(name).then(|| self.types.named(name)))
-        else {
+        let Some(ty) = self.types.type_named(name) else {
             return;
         };
-        let module = self
-            .types
-            .with_name(&ty, |name| self.types.qualified_module(name))
-            .flatten()
-            .unwrap_or_else(|| match self.type_rule(&ty, true, |_| true) {
+        let module = if ty == ValueType::STR && member.text() == "join" {
+            "M10"
+        } else {
+            match self.receiver_rule(&ty, |_| true) {
                 Rule::Later(module) => module,
                 _ => library_module(self.types, &ty),
-            });
+            }
+        };
         self.leave_to(chain, module);
     }
 
@@ -1243,14 +1235,23 @@ impl<'a> Body<'a, '_> {
 
     fn call_named_type(&mut self, callee: Node<'a>, applied: bool) -> CheckResult {
         let name = callee.text();
-        if self.types.is_generic_declaration(name)
-            || self
-                .local(name)
-                .is_some_and(|binding| binding.kind == super::BindingKind::TypeParameter)
+        if self
+            .local(name)
+            .is_some_and(|binding| binding.kind == super::BindingKind::TypeParameter)
         {
             return Err(Stop::Later("M7"));
         }
-        if let Some(module) = match name {
+        let ty = self.types.type_named(name).ok_or(Stop::Missing)?;
+        let head = self.types.root_name(&ty, true);
+        let family = if self.types.is_option(&ty) {
+            "option"
+        } else {
+            head.as_deref().unwrap_or("")
+        };
+        if self.types.is_generic_declaration(family) {
+            return Err(Stop::Later("M7"));
+        }
+        if let Some(module) = match family {
             "set" | "cell" | "shared" | "weak" => Some("M11"),
             "atomic" | "mutex" | "rwlock" => Some("M14"),
             "ptr" => Some("M7"),
@@ -1259,12 +1260,11 @@ impl<'a> Body<'a, '_> {
         } {
             return Err(Stop::Later(module));
         }
-        let ty = self.types.named(name);
-        let help = if let Some(variant) = self.types.first_variant(name) {
+        let help = if let Some(variant) = self.types.first_variant(family) {
             Some(format!("Name a variant, such as {name}.{variant}."))
-        } else if self.types.is_trait_name(name) {
+        } else if self.types.is_trait_name(family) {
             Some(format!("Call a type that implements {name}."))
-        } else if let Some(help) = constructor_help(name) {
+        } else if let Some(help) = constructor_help(family) {
             Some(help.to_owned())
         } else if applied {
             return Err(Stop::Later("M7"));

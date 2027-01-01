@@ -636,8 +636,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             } else if callee
                                 && (header.later.is_some()
                                     || header.overloads.is_some()
-                                    || self.types.is_nominal(name)
-                                    || self.types.cast_target(name).is_some())
+                                    || self.types.type_named(name).is_some())
                             {
                                 self.states.set(node, TypeState::NoValue);
                             } else if let Some(module) = header.later {

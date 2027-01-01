@@ -73,14 +73,17 @@ impl<'a> Body<'a, '_> {
         to: ValueType,
         reachable: bool,
     ) -> CheckResult {
+        let target = if self.types.is_alias(site.callee.text()) {
+            site.callee.text().into()
+        } else {
+            self.types.display(&to)
+        };
         let mut supplied = nodes(site.arguments);
         let argument = match supplied.next() {
             Some(argument) if argument.kind() != NodeKind::Argument => argument,
             _ => {
-                return self.cast_error(
-                    site.callee,
-                    format!("Conversion to {} needs a value", self.types.display(&to)),
-                );
+                return self
+                    .cast_error(site.callee, format!("Conversion to {target} needs a value"));
             }
         };
         self.literals.for_conversion(argument);
@@ -95,10 +98,8 @@ impl<'a> Body<'a, '_> {
             let Some(mode) = mode.filter(|_| {
                 !site.exact && option.kind() == NodeKind::Argument && supplied.next().is_none()
             }) else {
-                return self.cast_error(
-                    site.callee,
-                    format!("Invalid conversion mode for {}", self.types.display(&to)),
-                );
+                return self
+                    .cast_error(site.callee, format!("Invalid conversion mode for {target}"));
             };
             mode
         } else {
@@ -123,9 +124,8 @@ impl<'a> Body<'a, '_> {
         let rule = conversion_rule(self.types, &from, &to, &base);
         let Some(rule) = rule else {
             let message = format!(
-                "Cannot convert {} directly to {}",
-                self.types.display(&from),
-                self.types.display(&to)
+                "Cannot convert {} directly to {target}",
+                self.types.display(&from)
             );
             if distinct_source && self.types.is_distinct(&to) {
                 self.checked.diagnostics.push(
@@ -153,9 +153,8 @@ impl<'a> Body<'a, '_> {
             return self.cast_error(
                 site.callee,
                 format!(
-                    "Conversion mode cannot convert {} to {}",
-                    self.types.display(&from),
-                    self.types.display(&to)
+                    "Conversion mode cannot convert {} to {target}",
+                    self.types.display(&from)
                 ),
             );
         }
@@ -168,9 +167,8 @@ impl<'a> Body<'a, '_> {
             return self.cast_error(
                 site.callee,
                 format!(
-                    "Conversion from {} to {} requires a rounding mode",
-                    self.types.display(&from),
-                    self.types.display(&to)
+                    "Conversion from {} to {target} requires a rounding mode",
+                    self.types.display(&from)
                 ),
             );
         }
@@ -201,8 +199,7 @@ impl<'a> Body<'a, '_> {
                 return self.cast_error(
                     site.callee,
                     format!(
-                        "Value is not representable in {} under this conversion from {}",
-                        self.types.display(&to),
+                        "Value is not representable in {target} under this conversion from {}",
                         self.types.display(&from)
                     ),
                 );
