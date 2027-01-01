@@ -198,6 +198,51 @@ fn a_binary_operator_of_a_file_does_not_give_the_unary_one() {
 }
 
 #[test]
+fn the_parts_of_a_large_alias_keep_their_type() {
+    let mut header = String::from("alias A0 = int\n");
+    for level in 1..=7 {
+        let below = level - 1;
+        header.push_str(&format!("alias A{level} = tuple[A{below}, A{below}]\n"));
+    }
+    header.push_str("fn g(p: A6, q: A6):\n    pass\n");
+    let mut cases = Cases::default();
+    // Written out, A6 has under 1,024 bytes and A7 has more.
+    for (whole, part) in [("A6", "A5"), ("A7", "A6")] {
+        let read = |lines: &str| {
+            let params = format!("x: {whole}");
+            format!(
+                "{header}{}",
+                function(&params, &format!("a, b = x\n{lines}"))
+            )
+        };
+        let right = format!("first: {part} = a\nsecond: {part} = b");
+        let right = if part == "A6" {
+            format!("{right}\ng(a, b)")
+        } else {
+            right
+        };
+        let right = read(&right);
+        cases.case(format!("the parts of {whole} are {part}"), || {
+            let found = answer(&right);
+            assert!(
+                found.messages.is_empty() && found.undecided.is_empty(),
+                "{:?} {:?}",
+                found.messages,
+                found.undecided
+            );
+        });
+        for name in ["a", "b"] {
+            // A part of unknown type would fit here too.
+            let wrong = read(&format!("«wrong: int = {name}»"));
+            cases.case(format!("{name} of {whole} is no int"), || {
+                within(&wrong, &["M2030"]);
+            });
+        }
+    }
+    cases.finish();
+}
+
+#[test]
 fn doubling_aliases_used_many_times_need_little_memory() {
     let mut source = String::from("alias A0 = int\n");
     for level in 1..=18 {
