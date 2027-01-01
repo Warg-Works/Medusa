@@ -1,41 +1,11 @@
 //! Record source values that need a later type-checking module.
 
 use super::{Body, collections::dictionary_operands, conditions::match_values, nodes};
-use crate::{Undecided, types::ValueType};
+use crate::{Undecided, states::TypeState, types::ValueType};
 use report::{Diagnostic, Span};
 use syntax::{Node, NodeKind};
 
-/// Distinguish unresolved work from a value that must not be checked again.
-enum TypeState {
-    Known,
-    Open,
-    Failed,
-    Never,
-    Later(&'static str),
-    Unclassified,
-}
-
 impl<'a> Body<'a, '_> {
-    fn type_state(&self, node: Node<'_>) -> TypeState {
-        if self.failed.contains(&node.id()) {
-            TypeState::Failed
-        } else if self.never(node) {
-            TypeState::Never
-        } else if let Some(&(_, module)) = self.later.get(&node.id()) {
-            TypeState::Later(module)
-        } else if self.expression_type(node).is_some() {
-            TypeState::Known
-        } else if let Some(&pending) = self.pending.get(&node.id()) {
-            if self.inference.failed(pending) {
-                TypeState::Failed
-            } else {
-                TypeState::Open
-            }
-        } else {
-            TypeState::Unclassified
-        }
-    }
-
     pub(super) fn later_module(&self, node: Node<'_>) -> Option<&'static str> {
         match self.type_state(node) {
             TypeState::Later(module) => Some(module),
@@ -43,8 +13,13 @@ impl<'a> Body<'a, '_> {
         }
     }
 
-    pub(super) fn leave_to(&mut self, node: Node<'a>, module: &'static str) {
-        self.later.entry(node.id()).or_insert((node, module));
+    pub(super) fn leave_to(&mut self, node: Node<'_>, module: &'static str) {
+        if !matches!(
+            self.states.at(node),
+            TypeState::Failed | TypeState::Never | TypeState::Later(_)
+        ) {
+            self.states.set(node, TypeState::Later(module));
+        }
     }
 
     pub(super) fn inherit_undecided(&mut self, node: Node<'a>) {
@@ -69,14 +44,9 @@ impl<'a> Body<'a, '_> {
 
     pub(super) fn publish_undecided(&mut self, declaration: Node<'a>) {
         let mut places: Vec<_> = self
-            .later
-            .values()
-            .filter_map(|&(node, _)| {
-                Some(Undecided {
-                    range: node.range(),
-                    module: self.later_module(node)?,
-                })
-            })
+            .states
+            .later()
+            .map(|(range, module)| Undecided { range, module })
             .collect();
         places.extend(self.later_bindings.values().filter_map(|&(name, module)| {
             let range = name.range();
@@ -93,7 +63,7 @@ impl<'a> Body<'a, '_> {
             .list_shapes
             .values()
             .filter_map(|&(value, _)| match self.type_state(value) {
-                TypeState::Unclassified => Some(value.range()),
+                TypeState::Missing => Some(value.range()),
                 _ => None,
             })
             .collect();

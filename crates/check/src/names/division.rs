@@ -37,7 +37,7 @@ impl<'a> Body<'a, '_> {
         let args = parts
             .next()
             .filter(|part| part.kind() == NodeKind::Arguments)?;
-        if self.failed.contains(&args.id()) {
+        if self.has_failure(args) {
             return None;
         }
         let mut args = nodes(args);

@@ -204,7 +204,7 @@ impl<'a> Body<'a, '_> {
             .get_mut(&start)
             .expect("registered literal");
         if site.selected {
-            return !self.failed.contains(&node.id());
+            return !self.has_failure(node);
         }
         let number = site.number();
         let default = number.default_type();
@@ -215,7 +215,8 @@ impl<'a> Body<'a, '_> {
         site.selected = true;
         if fits {
             let ty = ValueType::from(ty);
-            self.expressions.insert(node.id(), ty.clone());
+            self.states
+                .set(node, crate::states::TypeState::Known(ty.clone()));
             self.checked.occurrences.record(site.token.range(), ty);
         } else {
             let diagnostic = if let Some(origin) = append {
@@ -235,8 +236,7 @@ impl<'a> Body<'a, '_> {
                 literal_error(self.source, site, ty)
             };
             self.checked.diagnostics.push(diagnostic);
-            self.failed.insert(node.id());
-            self.expressions.remove(&node.id());
+            self.mark_failed(node);
             self.checked.occurrences.forget(start);
         }
         fits

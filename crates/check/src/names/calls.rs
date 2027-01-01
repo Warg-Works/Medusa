@@ -283,8 +283,7 @@ impl<'a, 'b> Body<'a, 'b> {
         arguments: Node<'a>,
         parameters: &[BuiltinParameter],
     ) -> bool {
-        if has_syntax_error(arguments, self.syntax_errors) || self.failed.contains(&arguments.id())
-        {
+        if has_syntax_error(arguments, self.syntax_errors) || self.has_failure(arguments) {
             return false;
         }
         let errors = self.checked.diagnostics.len();
@@ -293,7 +292,7 @@ impl<'a, 'b> Body<'a, 'b> {
         self.check_matched(matches, Some(arguments));
         let valid = self.checked.diagnostics.len() == errors;
         if !valid {
-            self.failed.insert(arguments.id());
+            self.mark_failed(arguments);
         }
         valid
     }
@@ -321,7 +320,7 @@ impl<'a, 'b> Body<'a, 'b> {
         Matched { value, input, .. }: Matched<'a, 'b>,
         arguments: Option<Node<'a>>,
     ) {
-        if self.failed.contains(&value.id()) {
+        if self.has_failure(value) {
             return;
         }
         let actual = match &input {
@@ -393,7 +392,7 @@ impl<'a, 'b> Body<'a, 'b> {
             error = error.with_related(label, Span::new(self.source, related.range()));
         }
         self.checked.diagnostics.push(error);
-        self.failed.insert(value.id());
+        self.mark_failed(value);
     }
 
     fn positional_arguments(

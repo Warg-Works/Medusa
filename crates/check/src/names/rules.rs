@@ -166,7 +166,7 @@ impl<'a> Body<'a, '_> {
     fn generic_type(&self, ty: &str) -> bool {
         let name = ty.split('.').next().unwrap_or(ty);
         self.local(name)
-            .is_some_and(|binding| binding.later == Some("M7"))
+            .is_some_and(|binding| binding.later() == Some("M7"))
     }
 
     pub(super) fn type_view<'t>(&'t self, mut ty: &'t str) -> TypeView<'t> {
@@ -192,7 +192,7 @@ impl<'a> Body<'a, '_> {
                     _ if ty.starts_with("dyn ") => Some("M10"),
                     _ => self
                         .local(name)
-                        .and_then(|binding| binding.later)
+                        .and_then(super::Binding::later)
                         .or_else(|| self.headers.get(name).and_then(|header| header.later)),
                 };
             }

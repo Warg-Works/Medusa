@@ -71,8 +71,8 @@ impl<'a> Body<'a, '_> {
     ) -> Option<ValueType> {
         let value = nodes(node).next()?;
         let items = key.into_iter().chain([value]);
-        if items.clone().any(|item| self.failed.contains(&item.id())) {
-            self.failed.insert(node.id());
+        if items.clone().any(|item| self.has_failure(item)) {
+            self.mark_failed(node);
             return None;
         }
         if let Some(module) = items.clone().find_map(|item| self.later_module(item)) {
@@ -162,9 +162,7 @@ impl<'a> Body<'a, '_> {
             (ty, Some(anchor.range()))
         };
         for item in items {
-            if self.failed.contains(&item.id())
-                || self.never(item)
-                || !self.literal_context(item, Some(&ty))
+            if self.has_failure(item) || self.never(item) || !self.literal_context(item, Some(&ty))
             {
                 return None;
             }
@@ -184,7 +182,7 @@ impl<'a> Body<'a, '_> {
     ) -> Option<ValueType> {
         let expected =
             expected.filter(|expected| !matches!(expected.direct, Direct::Compound { .. }));
-        if nodes(literal).any(|item| self.failed.contains(&item.id()) || self.never(item)) {
+        if nodes(literal).any(|item| self.has_failure(item) || self.never(item)) {
             return None;
         }
         if literal.kind() == NodeKind::Tuple {

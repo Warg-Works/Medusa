@@ -165,7 +165,7 @@ impl<'a> Postfix<'a> {
             self.pending = body.open_type(part);
             self.constant = body.constant_place(part);
             self.origin = body.origins.get(&part.id()).copied();
-            self.failed = body.failed.contains(&part.id());
+            self.failed = body.has_failure(part);
             return;
         }
         if let Some(pending) = self.pending {
@@ -241,13 +241,13 @@ impl<'a> Postfix<'a> {
             && site.arguments.id() == part.id()
         {
             self.convert(body, site, ty, values, last, reachable);
-        } else if body.checked.diagnostics.len() == errors && !body.failed.contains(&part.id()) {
+        } else if body.checked.diagnostics.len() == errors && !body.has_failure(part) {
             self.complete_link(body, link, values);
         } else {
             self.pending = None;
             self.ty = None;
         }
-        self.failed = body.checked.diagnostics.len() != errors || body.failed.contains(&part.id());
+        self.failed = body.checked.diagnostics.len() != errors || body.has_failure(part);
         if part.kind() == NodeKind::Arguments {
             // A call produces a new value, not another path to this constant.
             self.constant = None;
@@ -330,6 +330,19 @@ impl<'a> Postfix<'a> {
             .collect();
         if inputs.is_empty() {
             self.ty = self.check_link(body, link);
+            return;
+        }
+        if link.part.kind() == NodeKind::Brackets
+            && receiver.is_none()
+            && let Some(ty) = self
+                .ty
+                .as_deref()
+                .and_then(|ty| super::indexing::index_context(ty, link.part))
+        {
+            // The index can fail independently of the type of the place it selects.
+            let mut prefix = self.clone();
+            body.defer(inputs, move |body| prefix.check_link(body, link));
+            self.ty = Some(ty);
             return;
         }
         if let Some(element) = receiver.and_then(|pending| body.inference.element(pending))
@@ -488,7 +501,7 @@ impl<'a> Postfix<'a> {
                     return None;
                 }
                 if let Some(result) = callable_result(receiver) {
-                    (!body.failed.contains(&part.id())).then(|| result.into())
+                    (!body.has_failure(part)).then(|| result.into())
                 } else {
                     body.not_callable("the result", part.range(), receiver, self.origin, false);
                     None
@@ -538,9 +551,8 @@ impl<'a> Postfix<'a> {
         }
         append_argument(arguments)?;
         let origin = body
-            .pending
-            .get(&self.base.id())
-            .and_then(|&pending| body.inference.evidence_place(pending))
+            .tracked_input(self.base)
+            .and_then(|pending| body.inference.evidence_place(pending))
             .or_else(|| self.origin.map(Token::range));
         Some(Expected {
             ty: list_element(self.ty.as_deref()?)?.into(),
@@ -595,7 +607,7 @@ impl<'a> Body<'a, '_> {
         arguments: Node<'a>,
         callee_type: Option<ValueType>,
     ) -> Option<ValueType> {
-        if self.failed.contains(&callee.id()) {
+        if self.has_failure(callee) {
             return None;
         }
         if callee.kind() != NodeKind::Name {
@@ -612,7 +624,7 @@ impl<'a> Body<'a, '_> {
             let ty = callee_type?;
             return self.call_value(callee, arguments, &ty, binding.origin, true);
         }
-        if self.failed.contains(&arguments.id()) {
+        if self.has_failure(arguments) {
             return None;
         }
         if self.records.0.contains_key(name) {
@@ -654,7 +666,7 @@ impl<'a> Body<'a, '_> {
         callee: Node<'a>,
         arguments: Node<'a>,
     ) -> Option<ValueType> {
-        if self.failed.contains(&arguments.id()) {
+        if self.has_failure(arguments) {
             return None;
         }
         let name = callee.text();
@@ -696,7 +708,7 @@ impl<'a> Body<'a, '_> {
         local: bool,
     ) -> Option<ValueType> {
         if let Some(result) = callable_result(ty) {
-            return (!self.failed.contains(&arguments.id())).then(|| result.into());
+            return (!self.has_failure(arguments)).then(|| result.into());
         }
         self.not_callable(callee.text(), callee.range(), ty, origin, local);
         None
@@ -775,7 +787,7 @@ impl<'a> Body<'a, '_> {
                 };
                 let Some(args) = args else { return Some(ty) };
                 if let Some(result) = callable_result(&ty) {
-                    return (!self.failed.contains(&args.id())).then(|| result.into());
+                    return (!self.has_failure(args)).then(|| result.into());
                 }
                 self.not_callable(member.text(), args.range(), &ty, Some(field.name), false);
                 return None;
@@ -797,7 +809,7 @@ impl<'a> Body<'a, '_> {
                 return None;
             }
             if let Some(args) = args {
-                if self.failed.contains(&args.id()) {
+                if self.has_failure(args) {
                     return None;
                 }
                 return match name {

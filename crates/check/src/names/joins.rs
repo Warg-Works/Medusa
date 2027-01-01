@@ -300,7 +300,7 @@ impl<'a> Body<'a, '_> {
             self.scopes[scope]
                 .get_mut(name)
                 .expect("loop entry binding")
-                .failed = true;
+                .state = crate::states::TypeState::Failed;
         }
         self.graph.after(join.target)
     }
@@ -336,14 +336,14 @@ impl<'a> Body<'a, '_> {
                 breaks
                     .iter()
                     .filter_map(|&jump| nodes(jump).next())
-                    .filter(|value| !self.failed.contains(&value.id())),
+                    .filter(|&value| !self.has_failure(value)),
             )
         });
         let mut first = None;
         let mut conflict = None;
         for jump in breaks {
             let value = match nodes(jump).next() {
-                Some(value) if !self.failed.contains(&value.id()) => self
+                Some(value) if !self.has_failure(value) => self
                     .type_with_peer(value, peer.as_deref().unwrap_or(""), false)
                     .map(|ty| (value.range(), ty)),
                 Some(_) => None,
@@ -406,23 +406,25 @@ impl<'a> Body<'a, '_> {
             }
             if let Some(other) = result.conflict {
                 self.join_error(node, name, &result.first, &other, "exit");
-                result.first.failed = true;
+                result.first.state = crate::states::TypeState::Failed;
             } else if !result.waiting.is_empty() {
                 let inputs: Vec<_> = std::iter::once(&result.first)
                     .chain(&result.waiting)
                     .filter_map(|binding| binding_open(&self.inference, binding))
                     .collect();
                 if inputs.is_empty() {
-                    result.first.failed = self
+                    if self
                         .exit_type(node, name, &result.first, &result.waiting)
-                        .is_none();
+                        .is_none()
+                    {
+                        result.first.state = crate::states::TypeState::Failed;
+                    }
                 } else {
                     let first = result.first.clone();
                     let pending = self.defer(inputs, move |body| {
                         body.exit_type(node, name, &first, &result.waiting)
                     });
-                    result.first.ty = None;
-                    result.first.pending = Some(pending);
+                    result.first.state = crate::states::TypeState::Open(pending);
                 }
             }
             self.before_change(scope, name);
@@ -524,20 +526,14 @@ fn back_edge(site: Node<'_>) -> &'static str {
 }
 
 fn binding_open(inference: &Inference<'_>, binding: &Binding<'_>) -> Option<Pending> {
-    let pending = binding.pending?;
-    (!binding.failed && binding.ty.is_none() && inference.known(pending).is_none())
-        .then_some(pending)
+    match binding.state.resolve(inference) {
+        crate::states::TypeState::Open(pending) => Some(pending),
+        _ => None,
+    }
 }
 
 fn binding_type(inference: &Inference<'_>, binding: &Binding<'_>) -> Option<ValueType> {
-    if binding.failed {
-        None
-    } else {
-        binding
-            .ty
-            .clone()
-            .or_else(|| inference.known(binding.pending?))
-    }
+    binding.ty(inference)
 }
 
 fn join_place(node: Node<'_>) -> Range<u32> {

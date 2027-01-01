@@ -12,6 +12,7 @@ mod inference;
 mod names;
 mod numbers;
 mod scalar;
+mod states;
 mod types;
 
 /// Types of source occurrences, separate from intermediate expression types.

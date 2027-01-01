@@ -79,7 +79,7 @@ impl<'a> Body<'a, '_> {
         receiver: &str,
         brackets: Node<'_>,
     ) -> Result<Option<ValueType>, IndexError> {
-        if self.failed.contains(&brackets.id()) || has_syntax_error(brackets, self.syntax_errors) {
+        if self.has_failure(brackets) || has_syntax_error(brackets, self.syntax_errors) {
             return Ok(None);
         }
         let dict = dictionary(receiver);
@@ -115,7 +115,7 @@ impl<'a> Body<'a, '_> {
                 ));
             }
             let Some(actual) = self.expression_type(index) else {
-                return Ok(None);
+                return Ok(Some(element.into()));
             };
             if actual.as_ref() != key {
                 return Err(IndexError::at(
@@ -152,7 +152,6 @@ impl<'a> Body<'a, '_> {
         }
         let element = sequence.expect("sequence, tuple or dictionary");
         if index.kind() == NodeKind::Range {
-            let mut typed = true;
             for bound in nodes(index) {
                 let value = if bound.kind() == NodeKind::Step {
                     let Some(value) = nodes(bound).next() else {
@@ -162,13 +161,12 @@ impl<'a> Body<'a, '_> {
                 } else {
                     bound
                 };
-                typed &= self.integer_index(value)?;
+                self.integer_index(value)?;
             }
-            Ok(typed.then(|| sequence_index_type(element, index)))
+            Ok(Some(sequence_index_type(element, index)))
         } else {
-            Ok(self
-                .integer_index(index)?
-                .then(|| sequence_index_type(element, index)))
+            self.integer_index(index)?;
+            Ok(Some(sequence_index_type(element, index)))
         }
     }
 
@@ -187,7 +185,7 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn iterable_element(&mut self, iterable: Node<'a>) -> Result<Option<ValueType>, ()> {
-        if self.failed.contains(&iterable.id()) {
+        if self.has_failure(iterable) {
             return Err(());
         }
         if iterable.kind() == NodeKind::Range {
@@ -256,6 +254,9 @@ pub(super) fn index_context(receiver: &str, brackets: Node<'_>) -> Option<ValueT
     let index = indices.next()?;
     if indices.next().is_some() {
         return None;
+    }
+    if let Some((_, item)) = dictionary(receiver) {
+        return (index.kind() != NodeKind::Range).then(|| item.into());
     }
     Some(sequence_index_type(
         indexed_sequence_element(receiver)?,

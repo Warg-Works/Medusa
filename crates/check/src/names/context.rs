@@ -106,10 +106,7 @@ impl<'a> Body<'a, '_> {
                     return None;
                 }
                 let local = self.local(target.text())?;
-                let ty = local
-                    .ty
-                    .clone()
-                    .or_else(|| self.inference.known(local.pending?))?;
+                let ty = local.ty(&self.inference)?;
                 let direct = match operator.text() {
                     "=" if binding.is_some() => Direct::Literal,
                     op => compound(op)?,

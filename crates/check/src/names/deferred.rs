@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     inference::{Pending, Ready},
+    states::TypeState,
     types::ValueType,
 };
 use std::collections::HashSet;
@@ -22,9 +23,30 @@ pub(super) struct Deferred<'a, 'b> {
 
 impl<'a: 'b, 'b> Body<'a, 'b> {
     pub(super) fn open_type(&self, node: Node<'_>) -> Option<Pending> {
-        let pending = *self.pending.get(&node.id())?;
-        (!self.expressions.contains_key(&node.id()) && self.inference.known(pending).is_none())
-            .then_some(pending)
+        match self.type_state(node) {
+            TypeState::Open(pending) => Some(pending),
+            _ => None,
+        }
+    }
+
+    pub(super) fn require(
+        &mut self,
+        nodes: impl IntoIterator<Item = Node<'a>>,
+        check: impl FnOnce(&mut Self) -> Option<ValueType> + 'b,
+    ) -> TypeState {
+        let mut open = Vec::new();
+        for node in nodes {
+            match self.type_state(node) {
+                TypeState::Known(_) => {}
+                TypeState::Open(pending) => open.push(pending),
+                state => return state,
+            }
+        }
+        if open.is_empty() {
+            check(self).map_or(TypeState::NoValue, TypeState::Known)
+        } else {
+            TypeState::Open(self.defer(open, check))
+        }
     }
 
     pub(super) fn defer(

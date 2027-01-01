@@ -6,7 +6,7 @@ use super::{
     flow::OperationKind,
     nodes, words,
 };
-use crate::{inference::Pending, scalar::Known, types::ValueType};
+use crate::{inference::Pending, scalar::Known, states::TypeState, types::ValueType};
 use report::{Diagnostic, Span};
 use std::ops::Range;
 use syntax::{Element, Node, NodeKind, Token};
@@ -26,7 +26,7 @@ impl<'a> Body<'a, '_> {
         value: Node<'a>,
         expected: &str,
     ) -> Option<Known> {
-        if self.failed.contains(&value.id()) {
+        if self.has_failure(value) {
             return None;
         }
         if let Some(input) = self.contract_input(value, expected, Some(name.range())) {
@@ -76,57 +76,78 @@ impl<'a> Body<'a, '_> {
         let Some((target, operator, value)) = assignment(node) else {
             return;
         };
-        if self.failed.contains(&target.id())
-            || self.failed.contains(&value.id())
-            || self.never(value)
-        {
+        if self.has_failure(target) || self.has_failure(value) || self.never(value) {
             return;
         }
-        let expected = self.expression_type(target);
-        if operator.text() == "="
-            && let Some(owner) = self
-                .open_type(target)
-                .and_then(|pending| self.inference.element_owner(pending))
-        {
-            self.element_evidence(owner, value);
+        let Some(direct) = compound(operator.text()) else {
+            self.write_expression(target, value);
+            return;
+        };
+        if self.open_type(target).is_some() || self.open_type(value).is_some() {
+            self.literals.hold(value);
         }
-        let actual = if compound(operator.text()).is_some() {
-            if let Some(module) = self
-                .later_module(target)
-                .or_else(|| self.later_module(value))
-            {
-                self.leave_to(node, module);
-                return;
-            }
-            let (Some(expected), Some(input)) = (expected, self.expression_type(value)) else {
-                return;
-            };
-            let Some(result) =
-                self.binary_result(node, operator, Some(target), value, &expected, &input)
-            else {
-                return;
-            };
-            let errors = self.checked.diagnostics.len();
-            self.binary_value(
-                self.known_value(target),
-                self.known_value(value),
+        let applied = self.require([target, value], move |body| {
+            let expected = body.expression_type(target)?;
+            body.select_literal(
+                value,
+                &Expected {
+                    ty: expected.clone(),
+                    direct,
+                    origin: None,
+                },
+            );
+            let input = body.expression_type(value)?;
+            let result =
+                body.binary_result(node, operator, Some(target), value, &expected, &input)?;
+            let errors = body.checked.diagnostics.len();
+            body.binary_value(
+                body.known_value(target),
+                body.known_value(value),
                 result,
                 operator,
                 reachable,
             );
-            if self.checked.diagnostics.len() != errors {
-                return;
+            if body.checked.diagnostics.len() == errors {
+                body.write_place(target, Some(result.into()));
             }
-            Some(result.into())
+            None
+        });
+        if let TypeState::Later(module) = applied {
+            self.literals.hold(value);
+            self.leave_to(node, module);
+        }
+    }
+
+    pub(super) fn write_expression(&mut self, target: Node<'a>, value: Node<'a>) {
+        if let Some(owner) = self
+            .open_type(target)
+            .and_then(|pending| self.inference.element_owner(pending))
+        {
+            self.element_evidence(owner, value);
+        }
+        if self.open_type(target).is_some() || self.open_type(value).is_some() {
+            self.literals.hold(value);
+            self.require([target, value], move |body| {
+                body.check_place_value(target, value);
+                None
+            });
         } else {
-            self.expression_type(target)
-                .and_then(|expected| self.type_for_contract(value, &expected))
+            self.check_place_value(target, value);
+        }
+    }
+
+    fn check_place_value(&mut self, target: Node<'a>, value: Node<'a>) {
+        let Some(expected) = self.expression_type(target) else {
+            return;
         };
-        self.write_place(target, actual);
+        self.literal_context(value, Some(&expected));
+        if let Some(actual) = self.type_for_contract(value, &expected) {
+            self.write_place(target, Some(actual));
+        }
     }
 
     pub(super) fn write_place(&mut self, target: Node<'a>, actual: Option<ValueType>) {
-        if self.failed.contains(&target.id()) || self.never(target) {
+        if self.has_failure(target) || self.never(target) {
             return;
         }
         let expected = self.expression_type(target);
@@ -213,7 +234,7 @@ impl<'a> Body<'a, '_> {
     pub(super) fn constant_place(&self, target: Node<'a>) -> Option<ConstantPlace<'a>> {
         let base = place_root(target)?;
         let origin = self.shadowed_constant(base.text())?;
-        let pending = self.local(base.text()).and_then(|binding| binding.pending);
+        let pending = self.local(base.text()).and_then(super::Binding::input);
         Some(ConstantPlace {
             base,
             origin,

@@ -197,7 +197,7 @@ impl<'a> Body<'a, '_> {
             if parameter.failed_type
                 && let Some(binding) = self.declared_here(name)
             {
-                binding.failed = true;
+                binding.state = crate::states::TypeState::Failed;
             }
         }
     }
@@ -227,7 +227,7 @@ impl<'a> Body<'a, '_> {
         if pure {
             return None;
         }
-        self.failed.insert(value.id());
+        self.mark_failed(value);
         self.default_error(
             name,
             annotation,
@@ -244,7 +244,7 @@ impl<'a> Body<'a, '_> {
         let Some((annotation, value)) = annotated_value(node) else {
             return;
         };
-        if self.failed.contains(&value.id()) {
+        if self.has_failure(value) {
             return;
         }
         if let (Some(name), Some(expected)) =
@@ -271,7 +271,7 @@ impl<'a> Body<'a, '_> {
         expected: &str,
         origin: Option<Range<u32>>,
     ) {
-        if !self.failed.contains(&node.id())
+        if !self.has_failure(node)
             && let Some(element) = super::list_element(expected)
             && let Some(pending) = self.open_type(node)
         {
@@ -303,7 +303,7 @@ impl<'a> Body<'a, '_> {
         node: Node<'a>,
         expected: &str,
     ) -> Option<ValueType> {
-        if self.failed.contains(&node.id()) {
+        if self.has_failure(node) {
             return None;
         }
         if super::rules::literal_base(self.types, expected) == "char"

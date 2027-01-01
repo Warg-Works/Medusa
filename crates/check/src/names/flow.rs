@@ -274,7 +274,7 @@ impl<'a> Body<'a, '_> {
         fell_through: bool,
     ) {
         if has_syntax_error(node, self.syntax_errors)
-            || value.is_some_and(|value| self.failed.contains(&value.id()))
+            || value.is_some_and(|value| self.has_failure(value))
         {
             return;
         }
@@ -282,7 +282,7 @@ impl<'a> Body<'a, '_> {
         let (annotation, _) = function_values(function);
         let expected = match annotation {
             Some(node) => {
-                if self.failed.contains(&node.id())
+                if self.has_failure(node)
                     || has_syntax_error(node, self.syntax_errors)
                     || !self
                         .types

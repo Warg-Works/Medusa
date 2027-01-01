@@ -31,7 +31,7 @@ impl<'a> Body<'a, '_> {
         let args = parts
             .next()
             .filter(|part| part.kind() == NodeKind::Arguments)?;
-        if self.failed.contains(&args.id()) {
+        if self.has_failure(args) {
             return None;
         }
         let mut supplied = nodes(args);
@@ -113,7 +113,7 @@ impl<'a> Body<'a, '_> {
         {
             arithmetic_action(operator.text())?;
             let right_ty = self.expression_type(right)?;
-            if self.failed.contains(&left.id()) || self.failed.contains(&right.id()) {
+            if self.has_failure(left) || self.has_failure(right) {
                 return None;
             }
             let op = operator.text();

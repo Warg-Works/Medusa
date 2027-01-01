@@ -240,8 +240,8 @@ impl<'a> Body<'a, '_> {
         let Some(value) = values.next().and_then(super::argument_value) else {
             return false;
         };
-        !self.failed.contains(&args.id())
-            && !self.failed.contains(&value.id())
+        !self.has_failure(args)
+            && !self.has_failure(value)
             && values.next().is_none()
             && if name == "panic" {
                 self.expression_type(value).as_deref() == Some("str")
@@ -251,7 +251,7 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn known_value(&self, node: Node<'_>) -> Option<Known> {
-        if self.failed.contains(&node.id()) || self.never(node) {
+        if self.has_failure(node) || self.never(node) {
             return None;
         }
         if let Some(value) = self.known.get(&node.id()) {
@@ -376,7 +376,7 @@ impl<'a> Body<'a, '_> {
                         })
                     }
                     "not" => {
-                        if ty.as_ref() != "bool" && !self.failed.contains(&inner.id()) {
+                        if ty.as_ref() != "bool" && !self.has_failure(inner) {
                             self.boolean_error(operator, &ty);
                             return None;
                         }
@@ -427,7 +427,7 @@ impl<'a> Body<'a, '_> {
                     super::rules::Rule::Later(module) => {
                         later.get_or_insert(module);
                     }
-                    _ if !self.failed.contains(&child.id()) => {
+                    _ if !self.has_failure(child) => {
                         self.boolean_error(last, &ty);
                         return None;
                     }

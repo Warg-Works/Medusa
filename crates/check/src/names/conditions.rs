@@ -53,7 +53,7 @@ impl<'a> Body<'a, '_> {
             if self.never(value) {
                 continue;
             }
-            if self.failed.contains(&value.id()) || !self.literal_context(value, expected) {
+            if self.has_failure(value) || !self.literal_context(value, expected) {
                 return None;
             }
             let ty = self.type_for_contract(value, expected.unwrap_or(""))?;
@@ -80,7 +80,7 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn require_bool(&mut self, condition: Node<'a>) -> bool {
-        if self.failed.contains(&condition.id()) || self.later_module(condition).is_some() {
+        if self.has_failure(condition) || self.later_module(condition).is_some() {
             return false;
         }
         if let Some(ty) = self.expression_type(condition)
@@ -96,7 +96,7 @@ impl<'a> Body<'a, '_> {
                 Diagnostic::error("M2032", format!("Condition requires bool, found {ty}"))
                     .at(Span::new(self.source, condition.range())),
             );
-            self.failed.insert(condition.id());
+            self.mark_failed(condition);
             return false;
         }
         true
@@ -109,11 +109,7 @@ impl<'a> Body<'a, '_> {
     ) -> Option<ValueType> {
         let mut parts = nodes(node);
         let (first, test, last) = (parts.next()?, parts.next()?, parts.next()?);
-        if !self.require_bool(test)
-            || [first, last]
-                .iter()
-                .any(|arm| self.failed.contains(&arm.id()))
-        {
+        if !self.require_bool(test) || [first, last].iter().any(|&arm| self.has_failure(arm)) {
             return None;
         }
         let expected = expected

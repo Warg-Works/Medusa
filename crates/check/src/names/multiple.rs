@@ -38,10 +38,10 @@ impl<'a> Part<'a> {
                 let ty = body.type_for_contract(node, expected.unwrap_or(""));
                 Value {
                     ty,
-                    pending: body.pending.get(&node.id()).copied(),
+                    pending: body.tracked_input(node),
                     known: body.known_value(node),
                     converted: direct && body.conversions.contains(&node.id()),
-                    failed: body.failed.contains(&node.id()),
+                    failed: body.has_failure(node),
                     empty_list: node.kind() == NodeKind::List && nodes(node).next().is_none(),
                     site: Some(node.range()),
                     later: body.later_module(node),
@@ -138,9 +138,15 @@ impl<'a> Multiple<'a> {
     ) -> Option<Node<'a>> {
         body.block = block.unwrap_or_else(|| body.graph.detached());
         if let Some(Write { target, part }) = self.place.take() {
-            let expected = body.expression_type(target);
-            let value = part.value(body, expected.as_deref());
-            self.write(body, target, value);
+            if let Some(place) = body.constant_place(target) {
+                body.constant_write(place, false, None);
+            } else if let Part::Direct(value) | Part::Item(value) = part {
+                body.write_expression(target, value);
+            } else {
+                let expected = body.expression_type(target);
+                let value = part.value(body, expected.as_deref());
+                self.write(body, target, value);
+            }
         }
         if self.writes.is_none() {
             self.writes = Some(self.plan_writes(body));
@@ -314,10 +320,7 @@ fn place_type(body: &Body<'_, '_>, target: Node<'_>) -> Option<ValueType> {
     match target.kind() {
         NodeKind::Name => {
             let binding = body.local(target.text())?;
-            binding
-                .ty
-                .clone()
-                .or_else(|| body.inference.known(binding.pending?))
+            binding.ty(&body.inference)
         }
         NodeKind::Chain => {
             let mut parts = nodes(target);

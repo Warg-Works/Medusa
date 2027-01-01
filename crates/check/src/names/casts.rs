@@ -78,7 +78,7 @@ impl<'a> Body<'a, '_> {
             _ => return self.cast_error(site.callee, format!("Conversion to {to} needs a value")),
         };
         self.literals.for_conversion(argument);
-        if self.failed.contains(&argument.id()) {
+        if self.has_failure(argument) {
             return None;
         }
         let mode = if let Some(option) = supplied.next() {

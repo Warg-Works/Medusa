@@ -151,7 +151,7 @@ impl<'a> Body<'a, '_> {
         left: Node<'a>,
         right: Node<'a>,
     ) -> Option<()> {
-        if self.failed.contains(&left.id()) || self.failed.contains(&right.id()) {
+        if self.has_failure(left) || self.has_failure(right) {
             return None;
         }
         if let Some(module) = self.later_module(right).or_else(|| self.later_module(left)) {
@@ -212,7 +212,7 @@ impl<'a> Body<'a, '_> {
         right: Node<'a>,
     ) -> bool {
         let op = operator.text();
-        if self.failed.contains(&left.id()) || self.failed.contains(&right.id()) {
+        if self.has_failure(left) || self.has_failure(right) {
             return false;
         }
         if let Some(module) = self.later_module(left).or_else(|| self.later_module(right)) {
