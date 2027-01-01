@@ -101,6 +101,37 @@ pub(super) fn logical(node: Node<'_>) -> Option<bool> {
 }
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn always_traps(&self, node: Node<'_>) -> bool {
+        let mut parts = nodes(node);
+        let Some(callee) = parts.next().filter(|part| part.kind() == NodeKind::Name) else {
+            return false;
+        };
+        let name = callee.text();
+        if !matches!(name, "panic" | "assert")
+            || self.local(name).is_some()
+            || self.headers.contains_key(name)
+        {
+            return false;
+        }
+        let Some(args) = parts
+            .next()
+            .filter(|part| part.kind() == NodeKind::Arguments)
+        else {
+            return false;
+        };
+        let mut values = nodes(args);
+        let Some(value) = values.next() else {
+            return false;
+        };
+        !self.failed.contains(&value.id())
+            && values.next().is_none()
+            && if name == "panic" {
+                self.expression_type(value).as_deref() == Some("str")
+            } else {
+                self.known_value(value).and_then(Known::boolean) == Some(false)
+            }
+    }
+
     pub(super) fn known_value(&self, node: Node<'_>) -> Option<Known> {
         if self.failed.contains(&node.id()) {
             return None;

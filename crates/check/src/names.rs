@@ -19,6 +19,7 @@ mod comparison;
 mod context;
 mod deferred;
 mod division;
+mod flow;
 mod literals;
 mod members;
 mod signatures;
@@ -137,6 +138,7 @@ pub(super) fn check(
                 deferred_diagnostics: Vec::new(),
                 origins: HashMap::new(),
                 cast_arguments: HashSet::new(),
+                aborts: HashSet::new(),
             };
             body.check_uses(declaration);
             body.checked
@@ -349,6 +351,7 @@ struct Body<'a, 'b> {
     deferred_diagnostics: Vec<Diagnostic>,
     origins: HashMap<usize, Token<'a>>,
     cast_arguments: HashSet<usize>,
+    aborts: HashSet<usize>,
 }
 
 impl<'a, 'b> Body<'a, 'b> {
@@ -835,6 +838,11 @@ impl<'a, 'b> Body<'a, 'b> {
         let ty = match node.kind() {
             NodeKind::Chain => {
                 self.collect_list_evidence(node);
+                if self.always_traps(node)
+                    || nodes(node).any(|child| self.aborts.contains(&child.id()))
+                {
+                    self.aborts.insert(node.id());
+                }
                 if let Some((site, to)) = self.visible_cast(node) {
                     self.check_conversion(node, site, to, reachable)
                 } else {
@@ -844,6 +852,9 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
             }
             NodeKind::Paren | NodeKind::Prefix => nodes(node).next().and_then(|value| {
+                if self.aborts.contains(&value.id()) {
+                    self.aborts.insert(node.id());
+                }
                 self.wrapped_literal(node, value);
                 if let Some(&pending) = self.pending.get(&value.id()) {
                     self.remember_pending(node, pending);
@@ -880,7 +891,18 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
             }
             NodeKind::List => self.list_literal(node),
+            NodeKind::Tuple if nodes(node).next().is_none() => Some("unit".into()),
             NodeKind::Interpolated => Some("str".into()),
+            NodeKind::Function => {
+                self.check_returns(node);
+                None
+            }
+            NodeKind::Expression | NodeKind::Arguments | NodeKind::Argument => {
+                if nodes(node).any(|child| self.aborts.contains(&child.id())) {
+                    self.aborts.insert(node.id());
+                }
+                None
+            }
             NodeKind::Parameter => {
                 self.check_default(node);
                 None

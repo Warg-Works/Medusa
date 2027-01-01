@@ -164,6 +164,10 @@ example = "Missing required argument enabled"
 meaning = "An argument has a type incompatible with its parameter."
 example = "Argument enabled has type i64, expected bool"
 
+[M2026]
+meaning = "A reachable exit does not return the declared result type."
+example = "Function enabled can reach its end without returning bool"
+
 [M6001]
 meaning = "The native library and compiler disagree on a required version."
 example = "The native library has LLVM 22.1, but Medusa needs LLVM 23.1."
