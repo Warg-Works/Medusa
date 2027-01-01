@@ -69,6 +69,22 @@ that explains it. All errors of a file are reported together.
 
 ### Known faults
 
+`check` is silent about some mistakes:
+
+- The name of a type used as a value, such as `h = int`, or `g(R)` for a record
+  `R`.
+- Some ordinary expressions are not checked at all, such as `set()`, or `w.n`
+  where `w` is a generic record `W[int]`. A [development
+  build](development.md) stops with a crash on them.
+- A wrong use of a list whose element type is not yet known can pass: after
+  `x = []`, both `_ = sum(x)` and `x.append("a")` are accepted.
+- The values given to a record are not checked: `P(x="a", z=1)` passes for a
+  record `P` whose only field is `x: int`.
+
+It also rejects some correct programs. Beside a list of type `list[int]?`, or of
+a union type, an empty list written `x = []` gives `M2008`. Write its type:
+`x: list[int] = []`.
+
 A number written without a type can be taken as `i64` too early: with
 `values = [1, 2, 3]`, `return values[0]` from a function that returns `i32` is
 rejected. Write `values: list[i32] = [1, 2, 3]`.
