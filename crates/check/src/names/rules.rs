@@ -17,6 +17,7 @@ pub(super) enum Rule {
 /// An option or refinement uses its underlying type to decide eligibility.
 pub(super) struct TypeView {
     base: ValueType,
+    generic_nominal: bool,
     pub(super) wrapper: Option<&'static str>,
     pub(super) later: Option<&'static str>,
 }
@@ -66,9 +67,11 @@ impl<'a> Operators<'a> {
                     .iter()
                     .filter_map(|parameter| parameter.ty.as_ref())
                 {
-                    if types.with_name(ty, |name| types.is_nominal(name)) == Some(true) {
+                    if types.with_name(ty, |name| types.is_nominal(name)) == Some(true)
+                        || types.generic_nominal_head(ty).is_some()
+                    {
                         operators
-                            .entry(*ty)
+                            .entry(types.canonical(*ty))
                             .or_default()
                             .insert((op, signature.parameters.len()));
                     }
@@ -161,8 +164,12 @@ impl<'a> Body<'a, '_> {
             {
                 return Rule::Later(wrapper.unwrap_or("M10"));
             }
-            if self.records.inherits(&actual, &expected) {
-                return Rule::Later("M6");
+            let record = self
+                .types
+                .generic_nominal_head(&actual)
+                .map_or(actual, |name| self.types.named(&name));
+            if self.records.inherits(&record, &expected) {
+                return Rule::Later(wrapper.unwrap_or("M6"));
             }
             if let RuleParts::Dyn(interface) = to
                 && self.types.is_component(&actual)
@@ -171,6 +178,9 @@ impl<'a> Body<'a, '_> {
                     return Rule::Later(wrapper.unwrap_or("M10"));
                 }
                 continue;
+            }
+            if self.different_applications(&actual, &expected) {
+                return Rule::Later(wrapper.unwrap_or("M7"));
             }
             if let Some(module) = self
                 .type_view(&actual)
@@ -192,6 +202,13 @@ impl<'a> Body<'a, '_> {
         };
         self.local(&name)
             .is_some_and(|binding| matches!(binding.state, TypeState::Later("M7")))
+    }
+
+    pub(super) fn different_applications(&self, a: &ValueType, b: &ValueType) -> bool {
+        !self.types.same(*a, *b)
+            && self.types.generic_nominal_head(a).is_some_and(|name| {
+                self.types.generic_nominal_head(b).as_deref() == Some(name.as_ref())
+            })
     }
 
     pub(super) fn type_view(&self, ty: &ValueType) -> TypeView {
@@ -218,11 +235,9 @@ impl<'a> Body<'a, '_> {
                 let root = self.types.root_name(&ty, true);
                 let name = root.as_deref().unwrap_or("");
                 break match name {
-                    _ if self.types.applied_generic_alias(&ty)
-                        || self.types.is_declared_application(&ty) =>
-                    {
-                        Some("M7")
-                    }
+                    _ if self.types.applied_generic_alias(&ty) => Some("M7"),
+                    _ if self.types.generic_nominal_head(&ty).is_some() => None,
+                    _ if self.types.is_declared_application(&ty) => Some("M7"),
                     "ptr" => Some("M7"),
                     "shared" | "weak" | "cell" => Some("M11"),
                     "atomic" | "mutex" | "rwlock" => Some("M14"),
@@ -236,6 +251,7 @@ impl<'a> Body<'a, '_> {
         };
         TypeView {
             base: ty,
+            generic_nominal: self.types.generic_nominal_head(&ty).is_some(),
             wrapper,
             later,
         }
@@ -249,6 +265,28 @@ impl<'a> Body<'a, '_> {
         accepts: impl FnOnce(&ValueType) -> bool,
     ) -> Rule {
         let ty = self.type_view(ty);
+        self.require_type(ty, tensors, accepts)
+    }
+
+    /// An operation on the receiver itself can need its generic members or layout.
+    pub(super) fn receiver_rule(
+        &self,
+        ty: &ValueType,
+        accepts: impl FnOnce(&ValueType) -> bool,
+    ) -> Rule {
+        let mut ty = self.type_view(ty);
+        if ty.generic_nominal {
+            ty.later = Some("M7");
+        }
+        self.require_type(ty, true, accepts)
+    }
+
+    fn require_type(
+        &self,
+        ty: TypeView,
+        tensors: bool,
+        accepts: impl FnOnce(&ValueType) -> bool,
+    ) -> Rule {
         if let Some(module) = ty
             .later
             .or_else(|| (tensors && tensor(self.types, &ty.base)).then_some("M12"))
@@ -284,8 +322,13 @@ impl<'a> Body<'a, '_> {
                 .later
                 .or_else(|| (tensors && tensor(self.types, &ty.base)).then_some("M12"))
                 .or_else(|| {
-                    (overloadable && self.operators.declares(&ty.base, op, arity)).then_some("M10")
+                    (overloadable
+                        && self
+                            .operators
+                            .declares(&self.types.canonical(ty.base), op, arity))
+                    .then_some("M10")
                 })
+                .or_else(|| (op == "[]" && ty.generic_nominal).then_some("M7"))
             {
                 return Rule::Later(ty.wrapper.unwrap_or(module));
             }

@@ -328,6 +328,10 @@ impl<'a> Body<'a, '_> {
         let (Some(a), Some(b)) = (a, b) else {
             return false;
         };
+        if equality && self.different_applications(&a, &b) {
+            self.leave_to(expression, "M7");
+            return false;
+        }
         let ordering = !equality && !identity;
         let rule = if ordering {
             self.ordering_rule(op, &a, &b)

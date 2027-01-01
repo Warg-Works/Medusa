@@ -275,7 +275,7 @@ impl<'a> Body<'a, '_> {
         if as_range(iterable).is_some() {
             return Ok(ty);
         }
-        let rule = self.type_rule(&ty, true, |base| {
+        let rule = self.receiver_rule(&ty, |base| {
             iterable_item(self.types, base).is_some() || self.component_iterates(base)
         });
         match rule {

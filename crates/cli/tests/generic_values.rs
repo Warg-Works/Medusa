@@ -236,7 +236,9 @@ fn as_a_field_a_default_a_bound_and_an_index() {
     );
     let mut cases = Cases::default();
     for (plain, generic) in PAIRS {
-        let program = |ty: &str| format!("{HEAD}fn f(v: {ty}, a: int = v):\n    pass\n");
+        // The default has a line of its own, so the length of the type does not move it.
+        let program =
+            |ty: &str| format!("{HEAD}fn f(\n    v: {ty},\n    a: int = v,\n):\n    pass\n");
         cases.case(generic, || {
             assert_eq!(
                 said(&program(generic), generic, plain),

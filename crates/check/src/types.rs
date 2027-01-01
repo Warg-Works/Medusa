@@ -380,6 +380,12 @@ impl<'a> TypeNames<'a> {
             .is_some_and(|base| self.is_declared_type(&base))
     }
 
+    /// An applied record, enum or component has a known nominal declaration.
+    pub(super) fn generic_nominal_head(&self, ty: &ValueType) -> Option<Arc<str>> {
+        self.application_head(ty)
+            .filter(|name| self.generic_nominals.contains(name.as_ref()))
+    }
+
     /// The name of the constructor, not a spelling of the application.
     pub(super) fn application_head(&self, ty: &ValueType) -> Option<Arc<str>> {
         let table = self.table.borrow();
@@ -738,17 +744,16 @@ impl<'a> TypeNames<'a> {
     }
 
     pub(super) fn is_component(&self, ty: &ValueType) -> bool {
-        self.with_name(ty, |name| self.component_traits.contains_key(name))
-            .unwrap_or(false)
+        self.root_name(ty, true)
+            .is_some_and(|name| self.component_traits.contains_key(name.as_ref()))
     }
 
     pub(super) fn implements(&self, component: &ValueType, trait_type: &ValueType) -> bool {
-        self.with_name(component, |name| {
+        self.root_name(component, true).is_some_and(|name| {
             self.component_traits
-                .get(name)
+                .get(name.as_ref())
                 .is_some_and(|traits| traits.iter().any(|&ty| self.same(ty, *trait_type)))
         })
-        .unwrap_or(false)
     }
 }
 

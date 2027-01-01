@@ -394,7 +394,7 @@ impl<'a> Body<'a, '_> {
     }
 
     fn destructure_rule(&self, ty: &ValueType) -> Rule {
-        self.type_rule(ty, true, |base| {
+        self.receiver_rule(ty, |base| {
             self.types.is_interned_tuple(base)
                 || destructurable_sequence(self.types, base).is_some()
         })

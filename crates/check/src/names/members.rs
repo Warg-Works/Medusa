@@ -1037,9 +1037,9 @@ impl<'a> Body<'a, '_> {
             self.leave_to(chain, "M7");
             return true;
         }
-        if let Rule::Later(module) = self.type_rule(receiver, true, |base| {
-            callable_result(self.types, base).is_some()
-        }) {
+        if let Rule::Later(module) =
+            self.receiver_rule(receiver, |base| callable_result(self.types, base).is_some())
+        {
             self.leave_to(chain, module);
             true
         } else {
@@ -1368,7 +1368,7 @@ impl<'a> Body<'a, '_> {
             self.leave_to(chain, "M10");
             return None;
         }
-        match self.type_rule(receiver, true, |base| {
+        match self.receiver_rule(receiver, |base| {
             library_has_member(self.types, base, name)
                 || !matches!(self.records.lookup(base, name), MemberLookup::Missing)
         }) {
