@@ -251,13 +251,16 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(self.types
             {
                 Some(Rule::Local) => return element,
                 Some(Rule::Later(module)) => self.leave_to(chain, module),
-                _ => self.argument_type_error(
-                    a,
-                    Some("values"),
-                    ArgumentExpected::Description("a collection of ordered values"),
-                    &ty,
-                    None,
-                ),
+                _ => {
+                    self.argument_type_error(
+                        a,
+                        Some("values"),
+                        ArgumentExpected::Description("a collection of ordered values"),
+                        &ty,
+                        None,
+                    );
+                    self.mark_failed(chain);
+                }
             }
             return None;
         };
@@ -266,13 +269,16 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(self.types
         let actual = self.type_with_peer(b, &peer, false)?;
         match self.ordering_rule("<", &first, &actual) {
             Rule::Local if self.types.same(first, actual) => return Some(first),
-            Rule::Local => self.argument_type_error(
-                b,
-                Some("b"),
-                ArgumentExpected::Type(&first),
-                &actual,
-                None,
-            ),
+            Rule::Local => {
+                self.argument_type_error(
+                    b,
+                    Some("b"),
+                    ArgumentExpected::Type(&first),
+                    &actual,
+                    None,
+                );
+                self.mark_failed(chain);
+            }
             Rule::Later(module) => {
                 self.leave_to(chain, module);
                 self.hold_peer_literals([a, b], module);
@@ -291,6 +297,7 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(self.types
                     ty,
                     None,
                 );
+                self.mark_failed(chain);
             }
         }
         None

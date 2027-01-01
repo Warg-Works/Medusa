@@ -3,6 +3,7 @@
 use super::{Body, arithmetic::common_type, nodes, tokens};
 use crate::{
     scalar::{Integer, Known},
+    states::Stop,
     types::{ValueType, builtin_name, integer_layout as integer_type},
 };
 use report::{Diagnostic, Span};
@@ -52,6 +53,7 @@ impl<'a> Body<'a, '_> {
         let (a_ty, b_ty) = self.numeric_call_types(a, b)?;
         if integer_type(&a_ty).is_none() || integer_type(&b_ty).is_none() {
             self.operator_type_error(operator, "integer operands", &a_ty, &b_ty);
+            self.mark_failed(node);
             return None;
         }
         let Some(ty) = common_type(&a_ty, &b_ty) else {
@@ -66,6 +68,7 @@ impl<'a> Body<'a, '_> {
                 )
                 .at(Span::new(self.source, operator.range())),
             );
+            self.mark_failed(node);
             return None;
         };
         let known = self.integer_division(
@@ -75,6 +78,10 @@ impl<'a> Body<'a, '_> {
             operator,
             reachable,
         );
+        let Ok(known) = known else {
+            self.mark_failed(node);
+            return None;
+        };
         if parts.next().is_none() {
             self.remember_value(node, known);
         }
@@ -88,8 +95,10 @@ impl<'a> Body<'a, '_> {
         ty: &ValueType,
         operator: Token<'_>,
         reachable: bool,
-    ) -> Option<Known> {
-        let (signed, width) = integer_type(ty)?;
+    ) -> Result<Option<Known>, Stop> {
+        let Some((signed, width)) = integer_type(ty) else {
+            return Ok(None);
+        };
         if let Some(Known::Integer(b)) = b
             && b.magnitude == 0
         {
@@ -101,14 +110,15 @@ impl<'a> Body<'a, '_> {
                     )
                     .at(Span::new(self.source, operator.range())),
                 );
+                return Err(Stop::Failed);
             }
-            return None;
+            return Ok(None);
         }
         let (Some(Known::Integer(a)), Some(Known::Integer(b))) = (a, b) else {
             if reachable {
                 self.guard_operation(operator.range(), *ty);
             }
-            return None;
+            return Ok(None);
         };
         let op = operator.text().trim_end_matches('=');
         let floor = matches!(op, "//" | "%");
@@ -116,7 +126,10 @@ impl<'a> Body<'a, '_> {
         let mut result = a.divide(b, floor, remainder);
         if op == "ceil_div" && a.negative == b.negative && !a.magnitude.is_multiple_of(b.magnitude)
         {
-            result = Integer::new(result.magnitude.checked_add(1)?, false);
+            let Some(next) = result.magnitude.checked_add(1) else {
+                return Ok(None);
+            };
+            result = Integer::new(next, false);
         }
         let max = Integer::max(signed, width);
         if result > max {
@@ -132,10 +145,11 @@ impl<'a> Body<'a, '_> {
                     )
                     .at(Span::new(self.source, operator.range())),
                 );
+                return Err(Stop::Failed);
             }
-            None
+            Ok(None)
         } else {
-            Some(Known::Integer(result))
+            Ok(Some(Known::Integer(result)))
         }
     }
 }

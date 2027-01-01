@@ -8,7 +8,7 @@ use super::{
     signatures::{Parameter, Passing, Signature},
     words,
 };
-use crate::states::TypeState;
+use crate::states::{Stop, TypeState};
 use crate::{
     has_syntax_error,
     types::{TypeNames, ValueType, builtin_name},
@@ -280,23 +280,31 @@ impl<'a, 'b> Body<'a, 'b> {
                         parameter.origin(),
                         None,
                     );
+                    malformed = true;
                 }
             }
+        }
+        if malformed {
+            self.mark_failed(arguments);
         }
         matches
     }
 
-    pub(super) fn check_arguments(&mut self, call: BoundCall<'a, 'b>) {
-        self.check_matched(call.matches, None);
+    pub(super) fn check_arguments(&mut self, arguments: Node<'a>, call: BoundCall<'a, 'b>) {
+        let inputs = self.check_matched(call.matches, arguments, false);
+        if !inputs.is_empty() {
+            let pending = self.defer_check(inputs, |_| Ok(ValueType::UNIT));
+            self.remember_pending(arguments, pending);
+        }
     }
 
-    pub(super) fn check_late_arguments(&mut self, call: BoundCall<'a, 'b>) {
+    pub(super) fn check_late_arguments(&mut self, arguments: Node<'a>, call: BoundCall<'a, 'b>) {
         for matched in &call.matches {
             if let Some(ty) = matched.input.ty() {
                 self.literal_context(matched.value, Some(ty));
             }
         }
-        self.check_arguments(call);
+        self.check_arguments(arguments, call);
     }
 
     pub(super) fn check_builtin_arguments(
@@ -308,18 +316,19 @@ impl<'a, 'b> Body<'a, 'b> {
         if has_syntax_error(arguments, self.syntax_errors) || self.has_failure(arguments) {
             return false;
         }
-        let errors = self.checked.diagnostics.len();
         let parameters: Vec<_> = parameters.iter().copied().map(Formal::Builtin).collect();
         let matches = self.bind_arguments(name.text(), name.range(), arguments, &parameters);
-        self.check_matched(matches, Some(arguments));
-        let valid = self.checked.diagnostics.len() == errors;
-        if !valid {
-            self.mark_failed(arguments);
-        }
-        valid
+        self.check_matched(matches, arguments, true);
+        !self.has_failure(arguments)
     }
 
-    fn check_matched(&mut self, matches: Vec<Matched<'a, 'b>>, arguments: Option<Node<'a>>) {
+    fn check_matched(
+        &mut self,
+        matches: Vec<Matched<'a, 'b>>,
+        arguments: Node<'a>,
+        builtin: bool,
+    ) -> Vec<crate::inference::Pending> {
+        let mut checks = Vec::new();
         for matched in matches {
             let pending = if let Some(ty) = matched.input.ty() {
                 self.contract_input(matched.value, ty, matched.input.origin().map(Token::range))
@@ -330,23 +339,27 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
             };
             if let Some(pending) = pending {
-                self.defer([pending], move |body| {
-                    body.check_input(matched, arguments);
-                    None
-                });
-            } else {
-                self.check_input(matched, arguments);
+                checks.push(self.defer_check([pending], move |body| {
+                    body.check_input(matched, builtin.then_some(arguments))
+                        .map(|()| ValueType::UNIT)
+                }));
+            } else if self
+                .check_input(matched, builtin.then_some(arguments))
+                .is_err()
+            {
+                self.mark_failed(arguments);
             }
         }
+        checks
     }
 
     fn check_input(
         &mut self,
         Matched { value, input, .. }: Matched<'a, 'b>,
         arguments: Option<Node<'a>>,
-    ) {
+    ) -> Result<(), Stop> {
         if self.has_failure(value) {
-            return;
+            return Err(Stop::Failed);
         }
         let actual = match &input {
             Input::Named(Formal::Builtin(parameter)) => {
@@ -354,14 +367,14 @@ impl<'a, 'b> Body<'a, 'b> {
                     if let Some(arguments) = arguments {
                         self.leave_to(arguments, module);
                     }
-                    return;
+                    return Ok(());
                 }
                 let TypeState::Known(ty) = self.type_state(value) else {
-                    return;
+                    return Ok(());
                 };
                 // The pair is judged together by the same rule as `<`.
                 if matches!(parameter.kind, super::builtins::Kind::OrderingOperand) {
-                    return;
+                    return Ok(());
                 }
                 match self.type_rule(&ty, parameter.kind.takes_tensor(), |base| {
                     parameter.kind.accepts(self.types, base)
@@ -377,7 +390,9 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
             }
             _ => {
-                let Some(expected) = input.ty() else { return };
+                let Some(expected) = input.ty() else {
+                    return Ok(());
+                };
                 self.type_for_contract(value, expected)
                     .filter(|ty| !self.types.same(*ty, *expected))
             }
@@ -397,7 +412,9 @@ impl<'a, 'b> Body<'a, 'b> {
                 Input::Positional(ty, origin) => (None, ArgumentExpected::Type(ty), *origin),
             };
             self.argument_type_error(value, name, expected, &actual, related);
+            return Err(Stop::Failed);
         }
+        Ok(())
     }
 
     pub(super) fn argument_type_error(
@@ -520,6 +537,10 @@ impl<'a, 'b> Body<'a, 'b> {
                 origin,
                 None,
             );
+            malformed = true;
+        }
+        if malformed {
+            self.mark_failed(arguments);
         }
         Some(matches)
     }

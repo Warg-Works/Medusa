@@ -226,9 +226,8 @@ pub(super) fn check(
                             .as_ref()
                             .is_some_and(|span| declaration.range().contains(&span.start))
                 });
-            let errors_before_inference = body.checked.diagnostics.len();
-            body.inference.publish(source, body.checked, body_has_error);
-            if !body_has_error && body.checked.diagnostics.len() == errors_before_inference {
+            let unresolved = body.inference.publish(source, body.checked, body_has_error);
+            if !body_has_error && !unresolved {
                 body.complete_states(declaration);
             }
             if cfg!(debug_assertions) && first_failed_value.is_none() {
@@ -427,7 +426,6 @@ struct Frame<'a, 'b, I> {
     pattern: Option<PendingPattern<'a>>,
     scope: bool,
     in_body: bool,
-    errors_before: usize,
     expected: Option<context::Expected>,
     result_type: Option<context::Expected>,
     child_context: Option<(context::Route, context::Expected)>,
@@ -544,10 +542,8 @@ impl<'a, 'b> Body<'a, 'b> {
                         continue;
                     }
                     if (parent.node.kind() == Brackets || write_index)
-                        && let Some(head) = self.type_union_head(node)
+                        && self.reject_non_value_use(node, None)
                     {
-                        self.reject_non_value(head, NonValueName::Type);
-                        self.mark_failed(node);
                         let parent = levels.last_mut().expect("an index has a parent");
                         parent.path.completed(self, parent.node, node, Some(entry));
                         continue;
@@ -560,7 +556,11 @@ impl<'a, 'b> Body<'a, 'b> {
                 match node.kind() {
                     Name => {
                         let name = node.text();
-                        if let Some(binding) = self.local(name) {
+                        let non_value =
+                            self.reject_non_value_use(node, levels.last().map(|frame| frame.node));
+                        if non_value {
+                            // Its own diagnostic is the answer for this occurrence.
+                        } else if let Some(binding) = self.local(name) {
                             let known = binding.known;
                             let origin = binding.type_origin.or(binding.origin);
                             let state = binding.state.clone();
@@ -585,13 +585,6 @@ impl<'a, 'b> Body<'a, 'b> {
                                 state => self.states.set(node, state),
                             }
                             self.remember_value(node, known);
-                        } else if let Some(kind) = self.non_value_name(name)
-                            && !self.types.failed_type_name(name)
-                            && !levels
-                                .last()
-                                .is_some_and(|frame| allows_non_value(frame.node, node, kind))
-                        {
-                            self.reject_non_value(node, kind);
                         } else if let Some(header) = self.headers.get(name) {
                             let known = header.known;
                             self.origins.insert(node.id(), header.first);
@@ -653,9 +646,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             parent.path.completed(self, parent.node, node, Some(entry));
                         }
                     }
-                    Binary if let Some(first) = self.type_union_head(node) => {
-                        self.reject_non_value(first, NonValueName::Type);
-                        self.mark_failed(node);
+                    Binary if self.reject_non_value_use(node, None) => {
                         if let Some(parent) = levels.last_mut() {
                             parent.path.completed(self, parent.node, node, Some(entry));
                         }
@@ -862,7 +853,6 @@ impl<'a, 'b> Body<'a, 'b> {
                                 match_suite,
                             )
                         };
-                        let errors_before = self.checked.diagnostics.len();
                         let call = levels
                             .last()
                             .filter(|_| kind == Arguments)
@@ -889,7 +879,6 @@ impl<'a, 'b> Body<'a, 'b> {
                             pattern,
                             scope,
                             in_body,
-                            errors_before,
                             expected,
                             result_type,
                             child_context,
@@ -1008,7 +997,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     }
                     self.block = end.unwrap_or_else(|| self.graph.detached());
                     if let Some(call) = frame.call {
-                        self.check_arguments(call);
+                        self.check_arguments(frame.node, call);
                     }
                     let reachable = end.is_some_and(|block| self.graph.reachable(block));
                     if frame.multiple.is_none() {
@@ -1064,9 +1053,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     if end.is_none() && frame.outer_graph.is_none() {
                         self.states.set(frame.node, TypeState::Never);
                     }
-                    if self.checked.diagnostics.len() != frame.errors_before
-                        || nodes(frame.node).any(|child| self.has_failure(child))
-                    {
+                    if nodes(frame.node).any(|child| self.has_failure(child)) {
                         self.mark_failed(frame.node);
                     }
                     if frame.scope {
@@ -1394,6 +1381,31 @@ impl<'a, 'b> Body<'a, 'b> {
         } else {
             builtin_type_name(name).then_some(NonValueName::Type)
         }
+    }
+
+    /// A complete name or type-shaped form can stand only where its parent
+    /// accepts a qualifier, a constructor, or a type argument.
+    fn reject_non_value_use(&mut self, form: Node<'a>, parent: Option<Node<'a>>) -> bool {
+        let head = if form.kind() == NodeKind::Name {
+            Some(form)
+        } else {
+            self.type_union_head(form)
+        };
+        let Some(head) = head else { return false };
+        let name = head.text();
+        let Some(kind) = self.non_value_name(name) else {
+            return false;
+        };
+        if self.types.failed_type_name(name)
+            || parent.is_some_and(|parent| allows_non_value(parent, form, kind))
+        {
+            return false;
+        }
+        self.reject_non_value(head, kind);
+        if form.id() != head.id() {
+            self.mark_failed(form);
+        }
+        true
     }
 
     fn reject_non_value(&mut self, node: Node<'a>, kind: NonValueName) {
@@ -2091,6 +2103,7 @@ impl<'a, 'b> Body<'a, 'b> {
         if let Some(scope) = scope {
             let binding = &self.scopes[scope][spelling];
             let previous = binding.state.clone();
+            let binding_origin = binding.origin.map(|name| name.range().start);
             let captured = scope < self.first_scope;
             let can_retype = !captured && binding.kind == BindingKind::Variable;
             let prior = match binding.state {
@@ -2155,10 +2168,42 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.assignment_error(spelling, name.range(), expected, actual, origin);
                 return;
             }
+            let pending_retype = if retyping
+                && ty.is_none()
+                && let Some(conversion) = pending
+            {
+                let prior = previous.resolve(&self.inference);
+                let mut inputs = vec![conversion];
+                if let TypeState::Open(input) = prior {
+                    inputs.push(input);
+                }
+                Some(self.after_checks(inputs, move |body| {
+                    let prior = prior.resolve(&body.inference);
+                    let actual = body.inference.known(conversion);
+                    let state = actual.map_or_else(|| prior.clone(), TypeState::Known);
+                    let changed = actual.is_some_and(
+                        |ty| !matches!(prior, TypeState::Known(old) if body.types.same(ty, old)),
+                    );
+                    let operation = if changed {
+                        OperationKind::Retype
+                    } else {
+                        OperationKind::Assign
+                    };
+                    body.operation(
+                        operation,
+                        name.range(),
+                        binding_origin,
+                        OperationType::At(Site::Binding(name.range().start)),
+                    );
+                    state.answer()
+                }))
+            } else {
+                None
+            };
             if can_retype && (retyping || (!failed && may_fill)) {
                 let state = match ty {
                     Some(ty) => Some(TypeState::Known(ty)),
-                    None => pending.map(TypeState::Open),
+                    None => pending_retype.or(pending).map(TypeState::Open),
                 };
                 if let Some(state) = state {
                     self.before_change(scope, spelling);
@@ -2182,26 +2227,7 @@ impl<'a, 'b> Body<'a, 'b> {
             let origin = binding.origin.map(|origin| origin.range().start);
             let state = write_later.map_or_else(|| binding.state.clone(), TypeState::Later);
             let site = self.save_binding_use(name, state);
-            if retyping
-                && ty.is_none()
-                && let Some(output) = pending
-            {
-                let mut inputs = vec![output];
-                if let TypeState::Open(input) = previous.resolve(&self.inference) {
-                    inputs.push(input);
-                }
-                self.defer(inputs, move |body| {
-                    let actual = body.inference.known(output)?;
-                    let operation = match previous.resolve(&body.inference) {
-                        TypeState::Known(previous) if body.types.same(previous, actual) => {
-                            OperationKind::Assign
-                        }
-                        _ => OperationKind::Retype,
-                    };
-                    body.operation(operation, name.range(), origin, OperationType::At(site));
-                    None
-                });
-            } else {
+            if pending_retype.is_none() {
                 let operation = if retyping
                     && match (ty, current) {
                         (Some(ty), Some(current)) => !self.types.same(ty, current),
@@ -2318,6 +2344,9 @@ impl<'a, 'b> Body<'a, 'b> {
             return;
         };
         self.element_evidence(pending, evidence);
+        if self.inference.failed(pending) {
+            self.mark_failed(node);
+        }
     }
 
     fn element_evidence(&mut self, receiver: Pending, value: Node<'a>) {

@@ -5,7 +5,7 @@ use super::{
     members::{one_scalar, string_literal},
     nodes, words,
 };
-use crate::states::TypeState;
+use crate::states::{CheckResult, Stop};
 use crate::{
     conversion::{Mode, literal_cast, needs_mode, value_cast},
     numbers::float_max,
@@ -72,7 +72,7 @@ impl<'a> Body<'a, '_> {
         site: CastSite<'a>,
         to: ValueType,
         reachable: bool,
-    ) -> Option<ValueType> {
+    ) -> CheckResult {
         let mut supplied = nodes(site.arguments);
         let argument = match supplied.next() {
             Some(argument) if argument.kind() != NodeKind::Argument => argument,
@@ -84,9 +84,7 @@ impl<'a> Body<'a, '_> {
             }
         };
         self.literals.for_conversion(argument);
-        if self.has_failure(argument) {
-            return None;
-        }
+        let mut from = self.type_state(argument).answer()?;
         let mode = if let Some(option) = supplied.next() {
             let mode = words(option)
                 .next()
@@ -106,13 +104,6 @@ impl<'a> Body<'a, '_> {
         } else {
             Mode::Plain
         };
-        if let TypeState::Later(module) = self.type_state(argument) {
-            self.leave_to(site.arguments, module);
-            return None;
-        }
-        let TypeState::Known(mut from) = self.type_state(argument) else {
-            return None;
-        };
         let base = self.types.distinct_base(&to).unwrap_or(to);
         let to_integer = integer_type(&base).is_some();
         let base_name = builtin_name(&base);
@@ -127,8 +118,7 @@ impl<'a> Body<'a, '_> {
             conversion_rule(self.types, source, &to, &base).is_some()
         });
         if let super::rules::Rule::Later(module) = eligibility {
-            self.leave_to(site.arguments, module);
-            return None;
+            return Err(Stop::Later(module));
         }
         let rule = conversion_rule(self.types, &from, &to, &base);
         let Some(rule) = rule else {
@@ -143,19 +133,17 @@ impl<'a> Body<'a, '_> {
                         .at(Span::new(self.source, site.callee.range()))
                         .with_help("Convert through the base type first."),
                 );
-                return None;
+                return Err(Stop::Failed);
             }
             return self.cast_error(site.callee, message);
         };
         if self.types.refinement_base(&to).is_some() {
-            self.leave_to(site.arguments, "M6");
-            return None;
+            return Err(Stop::Later("M6"));
         }
         if site.exact {
-            return Some(
-                self.types
-                    .apply("result", [to, self.types.named("ConversionError")]),
-            );
+            return Ok(self
+                .types
+                .apply("result", [to, self.types.named("ConversionError")]));
         }
         if (mode == Mode::Wrap && (!to_integer || integer_type(&from).is_none()))
             || (matches!(mode, Mode::Floor | Mode::Ceil | Mode::Truncate) && !to_integer)
@@ -191,7 +179,7 @@ impl<'a> Body<'a, '_> {
                 if let Some(node) = result {
                     self.remember_value(node, value);
                 }
-                return Some(to);
+                return Ok(to);
             }
             Rule::Number if let Some(literal) = literal => {
                 Some(literal_cast(literal, mode, base_name))
@@ -225,14 +213,14 @@ impl<'a> Body<'a, '_> {
         } else if reachable && !self.types.same(from, base) {
             self.guard_operation(site.callee.range(), to);
         }
-        Some(to)
+        Ok(to)
     }
 
-    fn cast_error(&mut self, callee: Node<'_>, message: String) -> Option<ValueType> {
+    fn cast_error(&mut self, callee: Node<'_>, message: String) -> CheckResult {
         self.checked
             .diagnostics
             .push(Diagnostic::error("M2013", message).at(Span::new(self.source, callee.range())));
-        None
+        Err(Stop::Failed)
     }
 }
 

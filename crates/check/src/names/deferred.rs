@@ -3,6 +3,7 @@
 use super::{
     Body,
     flow::{BlockId, GraphEntry},
+    nodes,
 };
 use crate::{
     inference::{Pending, Ready},
@@ -20,6 +21,7 @@ pub(super) struct Deferred<'a, 'b> {
     remaining: usize,
     block: BlockId,
     projections: Vec<Pending>,
+    observe_stops: bool,
 }
 
 impl<'a: 'b, 'b> Body<'a, 'b> {
@@ -67,6 +69,24 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
         inputs: impl IntoIterator<Item = Pending>,
         check: impl FnOnce(&mut Self) -> CheckResult + 'b,
     ) -> Pending {
+        self.schedule_check(inputs, false, check)
+    }
+
+    /// A replacement must observe failure as well as success to keep the old binding.
+    pub(super) fn after_checks(
+        &mut self,
+        inputs: impl IntoIterator<Item = Pending>,
+        check: impl FnOnce(&mut Self) -> CheckResult + 'b,
+    ) -> Pending {
+        self.schedule_check(inputs, true, check)
+    }
+
+    fn schedule_check(
+        &mut self,
+        inputs: impl IntoIterator<Item = Pending>,
+        observe_stops: bool,
+        check: impl FnOnce(&mut Self) -> CheckResult + 'b,
+    ) -> Pending {
         let inputs: HashSet<_> = inputs.into_iter().collect();
         debug_assert!(!inputs.is_empty());
         let output = self.inference.operation();
@@ -78,6 +98,7 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                 remaining: inputs.len(),
                 block: self.block,
                 projections: Vec::new(),
+                observe_stops,
             },
         );
         for input in inputs {
@@ -133,21 +154,19 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
         true
     }
 
-    /// Preserve the stop written by an expression check when its result is saved.
+    /// Read the state of a checked expression without mistaking an earlier open
+    /// state for the answer of its own deferred check.
     pub(super) fn run_value_check(
         &mut self,
         node: Node<'_>,
         check: impl FnOnce(&mut Self) -> Option<ValueType>,
     ) -> CheckResult {
-        let errors = self.checked.diagnostics.len();
         let result = check(self);
-        if self.checked.diagnostics.len() != errors {
+        if nodes(node).any(|operand| self.has_failure(operand)) {
             return Err(Stop::Failed);
         }
         match self.states.at(node) {
-            TypeState::Failed => Err(Stop::Failed),
-            TypeState::Never => Err(Stop::Never),
-            TypeState::Later(module) => Err(Stop::Later(module)),
+            state @ (TypeState::Failed | TypeState::Never | TypeState::Later(_)) => state.answer(),
             _ => result.ok_or(Stop::NoValue),
         }
     }
@@ -179,7 +198,7 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                     } else {
                         self.inference.stopped(input)
                     };
-                    if let Some(stop) = stop {
+                    if let Some(stop) = stop.filter(|_| !work.observe_stops) {
                         let work = self.deferred.remove(&output).expect("stopped check");
                         for part in work.projections {
                             self.inference.resolve_check(part, Err(stop));

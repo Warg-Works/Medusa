@@ -338,7 +338,7 @@ impl<'a> Body<'a, '_> {
         ty: &ValueType,
         operator: Token<'_>,
         reachable: bool,
-    ) -> Option<Known> {
+    ) -> Result<Option<Known>, crate::states::Stop> {
         let op = operator.text().trim_end_matches('=');
         if matches!(op, "//" | "%") {
             return self.integer_division(left, right, ty, operator, reachable);
@@ -346,8 +346,14 @@ impl<'a> Body<'a, '_> {
         if reachable && (left.is_none() || right.is_none()) && integer_type(ty).is_some() {
             self.guard_operation(operator.range(), *ty);
         }
-        let value = left?.arithmetic(right?, op, builtin_name(ty));
-        self.operation_value(value, operator, reachable)
+        match left.zip(right) {
+            Some((left, right)) => self.operation_value(
+                left.arithmetic(right, op, builtin_name(ty)),
+                operator,
+                reachable,
+            ),
+            None => Ok(None),
+        }
     }
 
     fn operation_value(
@@ -355,18 +361,17 @@ impl<'a> Body<'a, '_> {
         value: Result<Option<Known>, String>,
         operator: Token<'_>,
         reachable: bool,
-    ) -> Option<Known> {
+    ) -> Result<Option<Known>, crate::states::Stop> {
         match value {
-            Ok(value) => value,
-            Err(message) => {
-                if reachable {
-                    self.checked.diagnostics.push(
-                        Diagnostic::error("M2012", message)
-                            .at(Span::new(self.source, operator.range())),
-                    );
-                }
-                None
+            Ok(value) => Ok(value),
+            Err(message) if reachable => {
+                self.checked.diagnostics.push(
+                    Diagnostic::error("M2012", message)
+                        .at(Span::new(self.source, operator.range())),
+                );
+                Err(crate::states::Stop::Failed)
             }
+            Err(_) => Ok(None),
         }
     }
 
@@ -384,86 +389,99 @@ impl<'a> Body<'a, '_> {
             return Some(ty);
         }
         let known = self.known_value(inner);
-        let value = if node.kind() == NodeKind::Paren {
-            known
-        } else {
-            let operator = tokens(node).next()?;
-            let op = operator.text();
-            if matches!(op, "+" | "-" | "~" | "not")
-                && let super::rules::Rule::Later(module) =
-                    self.operator_rule(op, &ty, None, |base, _| match op {
-                        "+" | "-" => super::arithmetic::numeric(base),
-                        "~" => integer_type(base).is_some(),
-                        "not" => *base == ValueType::BOOL,
-                        _ => false,
-                    })
-            {
-                self.leave_to(node, module);
-                return None;
-            }
-            match op {
-                "+" | "-" => {
-                    if !super::arithmetic::numeric(&ty) {
-                        self.checked.diagnostics.push(
-                            Diagnostic::error(
-                                "M2014",
-                                format!(
-                                    "{} requires a numeric operand, found {}",
-                                    operator.text(),
-                                    self.types.display(&ty)
-                                ),
-                            )
-                            .at(Span::new(self.source, operator.range())),
-                        );
-                        return None;
-                    }
-                    if operator.text() == "+" {
-                        self.remember_value(node, known);
-                        return Some(ty);
-                    }
-                    if reachable && known.is_none() && integer_type(&ty).is_some() {
-                        self.guard_operation(operator.range(), ty);
-                    }
-                    known.and_then(|value| {
-                        self.operation_value(value.negate(builtin_name(&ty)), operator, reachable)
-                    })
+        let value =
+            if node.kind() == NodeKind::Paren {
+                known
+            } else {
+                let operator = tokens(node).next()?;
+                let op = operator.text();
+                if matches!(op, "+" | "-" | "~" | "not")
+                    && let super::rules::Rule::Later(module) =
+                        self.operator_rule(op, &ty, None, |base, _| match op {
+                            "+" | "-" => super::arithmetic::numeric(base),
+                            "~" => integer_type(base).is_some(),
+                            "not" => *base == ValueType::BOOL,
+                            _ => false,
+                        })
+                {
+                    self.leave_to(node, module);
+                    return None;
                 }
-                "not" => {
-                    if ty != ValueType::BOOL && !self.has_failure(inner) {
-                        self.boolean_error(operator, &ty);
-                        return None;
+                match op {
+                    "+" | "-" => {
+                        if !super::arithmetic::numeric(&ty) {
+                            self.checked.diagnostics.push(
+                                Diagnostic::error(
+                                    "M2014",
+                                    format!(
+                                        "{} requires a numeric operand, found {}",
+                                        operator.text(),
+                                        self.types.display(&ty)
+                                    ),
+                                )
+                                .at(Span::new(self.source, operator.range())),
+                            );
+                            self.mark_failed(node);
+                            return None;
+                        }
+                        if operator.text() == "+" {
+                            self.remember_value(node, known);
+                            return Some(ty);
+                        }
+                        if reachable && known.is_none() && integer_type(&ty).is_some() {
+                            self.guard_operation(operator.range(), ty);
+                        }
+                        if let Some(value) = known {
+                            let result = self.operation_value(
+                                value.negate(builtin_name(&ty)),
+                                operator,
+                                reachable,
+                            );
+                            let Ok(result) = result else {
+                                self.mark_failed(node);
+                                return None;
+                            };
+                            result
+                        } else {
+                            None
+                        }
                     }
-                    known
-                        .and_then(Known::boolean)
-                        .map(|value| Known::Bool(!value))
-                }
-                "~" => {
-                    let Some((signed, width)) = integer_type(&ty) else {
-                        self.checked.diagnostics.push(
-                            Diagnostic::error(
-                                "M2014",
-                                format!(
-                                    "~ requires an integer operand, found {}",
-                                    self.types.display(&ty)
-                                ),
-                            )
-                            .at(Span::new(self.source, operator.range())),
-                        );
-                        return None;
-                    };
-                    match known {
-                        Some(Known::Integer(value)) => Some(Known::Integer(Integer::from_bits(
-                            !value.bits(),
-                            signed,
-                            width,
-                        ))),
-                        _ => None,
+                    "not" => {
+                        if ty != ValueType::BOOL && !self.has_failure(inner) {
+                            self.boolean_error(operator, &ty);
+                            self.mark_failed(node);
+                            return None;
+                        }
+                        known
+                            .and_then(Known::boolean)
+                            .map(|value| Known::Bool(!value))
                     }
+                    "~" => {
+                        let Some((signed, width)) = integer_type(&ty) else {
+                            self.checked.diagnostics.push(
+                                Diagnostic::error(
+                                    "M2014",
+                                    format!(
+                                        "~ requires an integer operand, found {}",
+                                        self.types.display(&ty)
+                                    ),
+                                )
+                                .at(Span::new(self.source, operator.range())),
+                            );
+                            self.mark_failed(node);
+                            return None;
+                        };
+                        match known {
+                            Some(Known::Integer(value)) => Some(Known::Integer(
+                                Integer::from_bits(!value.bits(), signed, width),
+                            )),
+                            _ => None,
+                        }
+                    }
+                    "move" => return Some(ty),
+                    _ => None,
                 }
-                "move" => return Some(ty),
-                _ => None,
-            }
-        };
+            };
         self.remember_value(node, value);
         Some(ty)
     }
@@ -485,6 +503,7 @@ impl<'a> Body<'a, '_> {
                     }
                     _ if !self.has_failure(child) => {
                         self.boolean_error(last, ty);
+                        self.mark_failed(node);
                         return None;
                     }
                     _ => {}

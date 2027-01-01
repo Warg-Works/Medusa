@@ -47,6 +47,7 @@ impl<'a> Body<'a, '_> {
                         )
                         .at(Span::new(self.source, operator.range())),
                     );
+                    self.mark_failed(node);
                 }
             }
             TypeState::Later(module) => self.leave_to(node, module),
@@ -109,6 +110,7 @@ impl<'a> Body<'a, '_> {
                             Span::new(self.source, earlier.range()),
                         ),
                     );
+                    self.mark_failed(node);
                     return None;
                 }
             } else {
@@ -244,6 +246,7 @@ impl<'a> Body<'a, '_> {
                     Span::new(self.source, first.range()),
                 ),
             );
+            self.mark_failed(node);
             return None;
         }
         if let Some(choice) = self.condition_value(test) {

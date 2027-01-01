@@ -68,6 +68,7 @@ impl<'a> Body<'a, '_> {
                         )
                         .at(Span::new(self.source, name_token.range())),
                     );
+                    self.mark_failed(node);
                     return None;
                 };
                 common
@@ -299,10 +300,20 @@ impl<'a> Body<'a, '_> {
                 known = self.known_value(first);
             }
             if !value_failed {
-                let errors = self.checked.diagnostics.len();
-                known =
-                    self.binary_value(known, self.known_value(right), &common, operator, reachable);
-                value_failed = self.checked.diagnostics.len() != errors;
+                match self.binary_value(
+                    known,
+                    self.known_value(right),
+                    &common,
+                    operator,
+                    reachable,
+                ) {
+                    Ok(result) => known = result,
+                    Err(_) => {
+                        known = None;
+                        value_failed = true;
+                        self.mark_failed(node);
+                    }
+                }
             }
             ty = common;
             first_pair = false;
@@ -334,6 +345,7 @@ impl<'a> Body<'a, '_> {
                 self.literals.hold(right);
             } else {
                 self.operator_type_error(operator, expected, a, b);
+                self.mark_failed(expression);
             }
             return None;
         }
@@ -346,6 +358,7 @@ impl<'a> Body<'a, '_> {
         }
         common_type(&arithmetic_input(a), &arithmetic_input(b)).or_else(|| {
             self.promotion_error(action, operator, left, right, a, b);
+            self.mark_failed(expression);
             None
         })
     }
@@ -357,7 +370,7 @@ impl<'a> Body<'a, '_> {
         ty: &ValueType,
         operator: Token<'_>,
         reachable: bool,
-    ) -> Option<Known> {
+    ) -> Result<Option<Known>, crate::states::Stop> {
         let op = operator.text().trim_end_matches('=');
         if integer_bits(op) || op == "**" {
             self.known_bits(a, b, ty, operator, reachable)

@@ -138,16 +138,17 @@ impl<'a> Body<'a, '_> {
             };
             let result =
                 body.binary_result(node, operator, Some(target), value, &expected, &input)?;
-            let errors = body.checked.diagnostics.len();
-            body.binary_value(
+            let computed = body.binary_value(
                 body.known_value(target),
                 body.known_value(value),
                 &result,
                 operator,
                 reachable,
             );
-            if body.checked.diagnostics.len() == errors {
+            if computed.is_ok() {
                 body.write_place(target, Some(result));
+            } else {
+                body.mark_failed(node);
             }
             None
         });

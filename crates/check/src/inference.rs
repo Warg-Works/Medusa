@@ -516,6 +516,10 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 
     pub(super) fn resolve_check(&mut self, pending: Pending, answer: CheckResult) {
+        debug_assert!(
+            !matches!(answer, Err(Stop::Open(_))),
+            "a ready check still has an open input"
+        );
         let var = &mut self.variables[pending.index];
         if let VariableKind::Operation(result) = &mut var.kind {
             var.failed = matches!(answer, Err(Stop::Failed));
@@ -594,11 +598,12 @@ impl<'a, 'b> Inference<'a, 'b> {
         source: &Arc<Source>,
         checked: &mut Checked,
         body_has_error: bool,
-    ) {
+    ) -> bool {
         let mut parents = vec![Vec::new(); self.variables.len()];
         let mut children = vec![None; self.variables.len()];
         let mut later = vec![None; self.variables.len()];
         let mut work = VecDeque::new();
+        let mut unresolved = false;
         for (index, var) in self.variables.iter().enumerate() {
             if index != var.parent || var.failed {
                 continue;
@@ -658,6 +663,7 @@ impl<'a, 'b> Inference<'a, 'b> {
                     }
                 })
             {
+                unresolved = true;
                 checked.diagnostics.push(
                     Diagnostic::error(
                         "M2007",
@@ -672,6 +678,7 @@ impl<'a, 'b> Inference<'a, 'b> {
             }
         }
         self.final_modules = later;
+        unresolved
     }
 }
 

@@ -398,11 +398,13 @@ impl<'a> Body<'a, '_> {
                     .as_ref()
                     .and_then(|expected| expected.origin.clone());
                 let key_type = body.dictionary_item(
+                    node,
                     [key],
                     contract.as_ref().map(|(key, _)| key),
                     origin.clone(),
                 )?;
                 let value_type = body.dictionary_item(
+                    node,
                     [value],
                     contract.as_ref().map(|(_, value)| value),
                     origin,
@@ -460,11 +462,13 @@ impl<'a> Body<'a, '_> {
         let contract = expected.and_then(|expected| dictionary(self.types, &expected.ty));
         let origin = expected.and_then(|expected| expected.origin.clone());
         let key = self.dictionary_item(
+            literal,
             parts.iter().map(|&(key, _)| key),
             contract.as_ref().map(|(key, _)| key),
             origin.clone(),
         )?;
         let value = self.dictionary_item(
+            literal,
             parts.iter().map(|&(_, value)| value),
             contract.as_ref().map(|(_, value)| value),
             origin,
@@ -474,6 +478,7 @@ impl<'a> Body<'a, '_> {
 
     fn dictionary_item(
         &mut self,
+        owner: Node<'_>,
         items: impl IntoIterator<IntoIter: Clone, Item = Node<'a>>,
         expected: Option<&ValueType>,
         origin: Option<Range<u32>>,
@@ -489,11 +494,15 @@ impl<'a> Body<'a, '_> {
         for item in items {
             if self.has_failure(item) || self.never(item) || !self.literal_context(item, Some(&ty))
             {
+                if self.has_failure(item) {
+                    self.mark_failed(owner);
+                }
                 return None;
             }
             let actual = self.type_for_contract(item, &ty)?;
             if !self.types.same(actual, ty) {
                 self.item_error(item, &ty, &actual, origin);
+                self.mark_failed(owner);
                 return None;
             }
         }
@@ -532,6 +541,7 @@ impl<'a> Body<'a, '_> {
                     &item,
                     expected.and_then(|expected| expected.origin.clone()),
                 );
+                self.mark_failed(literal);
                 return None;
             }
             return Some(self.bracket_type(literal.kind(), item));
@@ -556,6 +566,7 @@ impl<'a> Body<'a, '_> {
             let actual = self.type_for_contract(item, &element)?;
             if !self.types.same(actual, element) {
                 self.item_error(item, &element, &actual, origin);
+                self.mark_failed(literal);
                 return None;
             }
         }
@@ -574,6 +585,7 @@ impl<'a> Body<'a, '_> {
                 && count != have as u128
             {
                 self.length_error(literal, "Array", count, have);
+                self.mark_failed(literal);
                 return None;
             }
             Some(expected.ty)
@@ -631,6 +643,7 @@ impl<'a> Body<'a, '_> {
         if let Some(parts) = expected_items {
             if parts.len() != items.len() {
                 self.length_error(literal, "Tuple", parts.len() as u128, items.len());
+                self.mark_failed(literal);
                 return None;
             }
             let mut wrong = false;
@@ -641,6 +654,9 @@ impl<'a> Body<'a, '_> {
                     self.item_error(item, &part, &actual, origin.clone());
                     wrong = true;
                 }
+            }
+            if wrong {
+                self.mark_failed(literal);
             }
             return (!wrong).then(|| expected.expect("tuple annotation").ty);
         }

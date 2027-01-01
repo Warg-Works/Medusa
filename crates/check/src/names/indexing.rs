@@ -124,6 +124,7 @@ impl<'a> Body<'a, '_> {
                     self.types.display(receiver)
                 ),
             );
+            self.mark_failed(chain);
             return None;
         }
         match self.index_result(receiver, brackets) {
@@ -143,6 +144,7 @@ impl<'a> Body<'a, '_> {
             }
             Err(error) => {
                 self.index_error(error.place.unwrap_or(place), error.message);
+                self.mark_failed(chain);
                 None
             }
         }
@@ -234,10 +236,13 @@ impl<'a> Body<'a, '_> {
         }
         let element = sequence.expect("sequence, tuple or dictionary");
         if let Some(range) = as_range(index) {
-            Ok(self
-                .check_range_inputs(range)
-                .is_ok()
-                .then(|| sequence_index_type(self.types, element, index)))
+            match self.check_range_inputs(range) {
+                Ok(()) => Ok(Some(sequence_index_type(self.types, element, index))),
+                Err(stop) => {
+                    self.states.set(index, TypeState::checked(Err(stop)));
+                    Ok(None)
+                }
+            }
         } else {
             self.integer_index(index)?;
             Ok(Some(sequence_index_type(self.types, element, index)))

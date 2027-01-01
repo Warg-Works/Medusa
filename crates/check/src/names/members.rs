@@ -367,12 +367,12 @@ impl<'a> Postfix<'a> {
         }
         if part.kind() == NodeKind::Arguments && self.check_constant_list_write(body, part) {
             self.failed = true;
+            body.mark_failed(self.chain);
             self.member = None;
             self.pending = None;
             self.ty = None;
             return;
         }
-        let errors = body.checked.diagnostics.len();
         let direct = std::mem::replace(&mut self.direct, false);
         let link = Link {
             part,
@@ -401,6 +401,9 @@ impl<'a> Postfix<'a> {
             && let Some(value) = append_argument(part)
         {
             body.element_evidence(receiver, value);
+            if body.inference.failed(receiver) {
+                body.mark_failed(self.chain);
+            }
             self.ty = body.inference.known(receiver);
             self.pending = self.ty.is_none().then_some(receiver);
         }
@@ -416,13 +419,13 @@ impl<'a> Postfix<'a> {
             && site.arguments.id() == part.id()
         {
             self.convert(body, site, ty, values, last, reachable);
-        } else if body.checked.diagnostics.len() == errors && !body.has_failure(part) {
+        } else if !body.has_failure(part) && !body.has_failure(self.chain) {
             self.complete_link(body, link, values);
         } else {
             self.pending = None;
             self.ty = None;
         }
-        self.failed = body.checked.diagnostics.len() != errors || body.has_failure(part);
+        self.failed = body.has_failure(part) || body.has_failure(self.chain);
         if part.kind() == NodeKind::Arguments {
             // A call produces a new value, not another path to this constant.
             self.constant = None;
@@ -478,22 +481,21 @@ impl<'a> Postfix<'a> {
         let arguments = site.arguments;
         self.pending = None;
         if inputs.is_empty() {
-            self.ty = body.check_conversion(result, site, ty, reachable);
-            if let TypeState::Later(module) = body.type_state(arguments) {
-                body.leave_to(chain, module);
-            } else if self.ty.is_none() && recovering {
-                self.ty = Some(ty);
+            let answer = body.check_conversion(result, site, ty, reachable);
+            self.ty = answer.ok();
+            if let Err(stop) = answer {
+                body.states.set(chain, TypeState::checked(Err(stop)));
+                if matches!(stop, Stop::Later(_)) {
+                    body.states.set(arguments, TypeState::checked(Err(stop)));
+                }
             }
         } else {
-            let expected = ty;
             let output = body.defer_check(inputs, move |body| {
-                body.run_value_check(chain, |body| {
-                    let ty = body.check_conversion(result, site, expected, reachable);
-                    if let TypeState::Later(module) = body.type_state(arguments) {
-                        body.leave_to(chain, module);
-                    }
-                    ty
-                })
+                let answer = body.check_conversion(result, site, ty, reachable);
+                if let Err(stop @ Stop::Later(_)) = answer {
+                    body.states.set(arguments, TypeState::checked(Err(stop)));
+                }
+                answer
             });
             self.ty = None;
             self.pending = Some(output);
@@ -557,6 +559,7 @@ impl<'a> Postfix<'a> {
         }
         let inputs: Vec<_> = receiver
             .into_iter()
+            .chain(body.open_inputs([link.part]))
             .chain(
                 values
                     .iter()
@@ -593,7 +596,6 @@ impl<'a> Postfix<'a> {
             && link.part.kind() == NodeKind::Brackets
             && inputs.len() == 1
         {
-            let errors = body.checked.diagnostics.len();
             let open = body.types.open_part();
             let kind = body.check_index(
                 self.chain,
@@ -616,7 +618,7 @@ impl<'a> Postfix<'a> {
                 self.ty = None;
                 return;
             }
-            if body.checked.diagnostics.len() != errors {
+            if body.has_failure(self.chain) {
                 self.ty = None;
                 return;
             }
@@ -631,9 +633,14 @@ impl<'a> Postfix<'a> {
                     prefix.ty = body.inference.known(receiver);
                     if link.part.kind() == NodeKind::Arguments {
                         if prefix.check_constant_list_write(body, link.part) {
+                            body.mark_failed(prefix.chain);
                             return None;
                         }
                         prefix.bind_late(body, link.part, link.local.or(prefix.origin));
+                        if body.has_failure(link.part) {
+                            body.mark_failed(prefix.chain);
+                            return None;
+                        }
                     }
                 }
                 prefix.check_link(body, link)
@@ -693,7 +700,7 @@ impl<'a> Postfix<'a> {
             (receiver, origin)
         };
         if let Some(call) = body.postfix_arguments(args, &ty, origin) {
-            body.check_late_arguments(call);
+            body.check_late_arguments(args, call);
         }
     }
 
@@ -782,6 +789,7 @@ impl<'a> Postfix<'a> {
                     place.clone(),
                     format!("Cannot index the prelude function {}", self.base.text()),
                 );
+                body.mark_failed(self.chain);
                 return None;
             }
             if member.is_none()
@@ -793,11 +801,13 @@ impl<'a> Postfix<'a> {
                 )
             {
                 body.member_error("Function", self.base.text(), name);
+                body.mark_failed(self.chain);
                 return None;
             }
         }
         if prelude && part.kind() == NodeKind::Arguments {
             if !body.prelude_arguments(self.chain) {
+                body.mark_failed(self.chain);
                 return None;
             }
             if let TypeState::Later(module) = body.type_state(part) {
@@ -826,7 +836,14 @@ impl<'a> Postfix<'a> {
                 return None;
             }
             if let Some(local) = local {
-                return body.call_value(self.base, part, self.ty.as_ref()?, Some(local), true);
+                return body.call_value(
+                    self.chain,
+                    self.base,
+                    part,
+                    self.ty.as_ref()?,
+                    Some(local),
+                    true,
+                );
             }
             return body.call(self.chain, self.base, part, self.ty.take());
         }
@@ -838,6 +855,7 @@ impl<'a> Postfix<'a> {
             if prelude && matches!(self.base.text(), "checked" | "wrapping" | "saturating") {
                 if policy(self.base.text(), member.text()).is_none() {
                     body.member_error("Arithmetic policy", self.base.text(), member);
+                    body.mark_failed(self.chain);
                 } else {
                     body.leave_to(self.chain, "M10");
                 }
@@ -868,6 +886,7 @@ impl<'a> Postfix<'a> {
                     (!body.has_failure(part)).then_some(result)
                 } else {
                     body.not_callable("the result", part.range(), receiver, self.origin, false);
+                    body.mark_failed(self.chain);
                     None
                 }
             }
@@ -1004,6 +1023,7 @@ impl<'a> Body<'a, '_> {
         }
         if callee.kind() != NodeKind::Name {
             return self.call_value(
+                chain,
                 callee,
                 arguments,
                 callee_type.as_ref()?,
@@ -1014,7 +1034,7 @@ impl<'a> Body<'a, '_> {
         let name = callee.text();
         if let Some(binding) = self.local(name) {
             let ty = callee_type?;
-            return self.call_value(callee, arguments, &ty, binding.origin, true);
+            return self.call_value(chain, callee, arguments, &ty, binding.origin, true);
         }
         if self.has_failure(arguments) {
             return None;
@@ -1037,6 +1057,7 @@ impl<'a> Body<'a, '_> {
             }
             if let Some(ty) = callee_type {
                 return self.call_value(
+                    chain,
                     callee,
                     arguments,
                     &ty,
@@ -1137,6 +1158,7 @@ impl<'a> Body<'a, '_> {
                     &ty,
                     None,
                 );
+                self.mark_failed(chain);
             }
         }
         result
@@ -1188,6 +1210,7 @@ impl<'a> Body<'a, '_> {
 
     fn call_value(
         &mut self,
+        chain: Node<'_>,
         callee: Node<'_>,
         arguments: Node<'_>,
         ty: &ValueType,
@@ -1195,9 +1218,13 @@ impl<'a> Body<'a, '_> {
         local: bool,
     ) -> Option<ValueType> {
         if let Some(result) = callable_result(self.types, ty) {
+            if self.has_failure(arguments) {
+                self.mark_failed(chain);
+            }
             return (!self.has_failure(arguments)).then_some(result);
         }
         self.not_callable(callee.text(), callee.range(), ty, origin, local);
+        self.mark_failed(chain);
         None
     }
 
@@ -1253,6 +1280,7 @@ impl<'a> Body<'a, '_> {
         }
         if self.types.is_enum(receiver) {
             self.member_error("Type", &self.types.display(receiver), member);
+            self.mark_failed(chain);
             return None;
         }
         if self.types.is_option(receiver) && library_has_member(self.types, receiver, name) {
@@ -1273,6 +1301,7 @@ impl<'a> Body<'a, '_> {
             }
             Rule::Refused if self.type_view(receiver).wrapper.is_some() => {
                 self.member_error("Type", &self.types.display(receiver), member);
+                self.mark_failed(chain);
                 return None;
             }
             _ => {}
@@ -1292,6 +1321,7 @@ impl<'a> Body<'a, '_> {
                     return (!self.has_failure(args)).then_some(result);
                 }
                 self.not_callable(member.text(), args.range(), &ty, Some(field.name), false);
+                self.mark_failed(chain);
                 return None;
             }
             MemberLookup::Later => {
@@ -1300,6 +1330,7 @@ impl<'a> Body<'a, '_> {
             }
             MemberLookup::Missing if self.records.has_type(receiver) => {
                 self.member_error("Type", &self.types.display(receiver), member);
+                self.mark_failed(chain);
                 return None;
             }
             MemberLookup::Missing => {}
@@ -1313,6 +1344,7 @@ impl<'a> Body<'a, '_> {
             || self.types.is_distinct(receiver)
         {
             self.member_error("Type", &self.types.display(receiver), member);
+            self.mark_failed(chain);
             return None;
         }
         if library_family(self.types, receiver, library_members)
@@ -1321,6 +1353,7 @@ impl<'a> Body<'a, '_> {
         {
             if !library_has_member(self.types, receiver, name) {
                 self.member_error("Type", &self.types.display(receiver), member);
+                self.mark_failed(chain);
                 return None;
             }
             if let Some(args) = args {
@@ -1380,6 +1413,7 @@ impl<'a> Body<'a, '_> {
                     .with_related("List declared here", Span::new(self.source, origin.range()));
             }
             self.checked.diagnostics.push(error);
+            self.mark_failed(chain);
             return None;
         }
         Some(ValueType::UNIT)

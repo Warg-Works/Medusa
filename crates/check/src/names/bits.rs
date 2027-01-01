@@ -3,6 +3,7 @@
 use super::Body;
 use crate::{
     scalar::{Integer, Known},
+    states::Stop,
     types::{ValueType, builtin_name, integer_layout as integer_type},
 };
 use report::{Diagnostic, Span};
@@ -20,8 +21,10 @@ impl Body<'_, '_> {
         ty: &ValueType,
         operator: Token<'_>,
         reachable: bool,
-    ) -> Option<Known> {
-        let (signed, width) = integer_type(ty)?;
+    ) -> Result<Option<Known>, Stop> {
+        let Some((signed, width)) = integer_type(ty) else {
+            return Ok(None);
+        };
         let op = operator.text().trim_end_matches('=');
         let shift = matches!(op, "<<" | ">>");
         if let Some(Known::Integer(count)) = right
@@ -47,14 +50,15 @@ impl Body<'_, '_> {
                 self.checked.diagnostics.push(
                     Diagnostic::error(code, message).at(Span::new(self.source, operator.range())),
                 );
+                return Err(Stop::Failed);
             }
-            return None;
+            return Ok(None);
         }
         let (Some(Known::Integer(a)), Some(Known::Integer(b))) = (left, right) else {
             if reachable && (shift || op == "**") {
                 self.guard_operation(operator.range(), *ty);
             }
-            return None;
+            return Ok(None);
         };
         let result = match op {
             "&" => Some(Integer::from_bits(a.bits() & b.bits(), signed, width)),
@@ -71,10 +75,10 @@ impl Body<'_, '_> {
                     "*",
                     signed,
                     width,
-                )?
-                .ok(),
+                )
+                .and_then(Result::ok),
             "**" => power(a, b.magnitude, signed, width),
-            _ => return None,
+            _ => return Ok(None),
         };
         if result.is_none() && reachable {
             self.checked.diagnostics.push(
@@ -84,8 +88,9 @@ impl Body<'_, '_> {
                 )
                 .at(Span::new(self.source, operator.range())),
             );
+            return Err(Stop::Failed);
         }
-        result.map(Known::Integer)
+        Ok(result.map(Known::Integer))
     }
 }
 

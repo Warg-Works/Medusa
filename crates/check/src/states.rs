@@ -17,6 +17,7 @@ pub(super) enum Stop {
     Failed,
     Never,
     Later(&'static str),
+    Open(Pending),
 }
 
 pub(super) type CheckResult = Result<ValueType, Stop>;
@@ -34,6 +35,17 @@ pub(super) enum TypeState {
 }
 
 impl TypeState {
+    pub(super) fn answer(self) -> CheckResult {
+        match self {
+            Self::Known(ty) => Ok(ty),
+            Self::Failed => Err(Stop::Failed),
+            Self::Never => Err(Stop::Never),
+            Self::Later(module) => Err(Stop::Later(module)),
+            Self::NoValue | Self::Missing => Err(Stop::NoValue),
+            Self::Open(pending) => Err(Stop::Open(pending)),
+        }
+    }
+
     pub(super) fn checked(result: CheckResult) -> Self {
         match result {
             Ok(ty) => Self::Known(ty),
@@ -41,6 +53,7 @@ impl TypeState {
             Err(Stop::Failed) => Self::Failed,
             Err(Stop::Never) => Self::Never,
             Err(Stop::Later(module)) => Self::Later(module),
+            Err(Stop::Open(pending)) => Self::Open(pending),
         }
     }
 

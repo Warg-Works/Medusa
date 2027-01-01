@@ -228,6 +228,7 @@ impl<'a> Body<'a, '_> {
                 operator.first.range().start..operator.end,
             )),
         );
+        self.mark_failed(expression);
         None
     }
 
@@ -287,6 +288,7 @@ impl<'a> Body<'a, '_> {
                         || self.type_view(&b).wrapper.is_some()) =>
             {
                 self.operator_type_error(operator, "compatible comparable operands", &a, &b);
+                self.mark_failed(expression);
                 return false;
             }
             _ => {}
@@ -300,6 +302,7 @@ impl<'a> Body<'a, '_> {
             && self.types.list_element(&b).is_some()
         {
             self.operator_type_error(operator, "lists of the same type", &a, &b);
+            self.mark_failed(expression);
             return false;
         }
         let Some(peer) = self.peer_type([left, right]) else {
@@ -341,7 +344,10 @@ impl<'a> Body<'a, '_> {
                 return true;
             }
             self.operator_type_error(operator, "compatible ordered operands", &a, &b);
+        } else {
+            return false;
         }
+        self.mark_failed(expression);
         false
     }
 }
