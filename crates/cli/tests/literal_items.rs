@@ -65,6 +65,33 @@ fn an_empty_list_is_rejected_by_a_place_that_asks_for_something_else() {
 }
 
 #[test]
+fn an_empty_list_passes_where_nothing_asks_for_another_type() {
+    accepts("fn f():\n    a = [[1], []]\n");
+    accepts("fn f(c: bool):\n    a = [1] if c else []\n");
+    accepts("fn f():\n    a = []\n    a = []\n    a.append(1)\n    a = [2]\n");
+    related("fn f():\n    a = [‹1›, «[]»]\n", "M2008");
+}
+
+#[test]
+fn a_comprehension_for_an_array_has_no_wrong_number_of_items() {
+    // What else it gives is left open: the number of its items is not written.
+    for marked in [
+        "fn f():\n    a: array[int, 3] = [x for x in [7, 42, 9]]\n",
+        "fn pick(values: array[int, 3]) -> int = values[0]\nfn f():\n    a = pick([x for x in [7, 42, 9]])\n",
+        "fn f() -> array[int, 3] = [x for x in [7, 42, 9]]\n",
+    ] {
+        let source = report::Source::new(semantics::FILE, marked);
+        let parsed = syntax::parse(&source);
+        assert!(parsed.diagnostics.is_empty(), "invalid fixture: {marked}");
+        let checked = check::check(&source, &parsed);
+        assert!(
+            checked.diagnostics.iter().all(|d| d.code != "M2008"),
+            "{marked}"
+        );
+    }
+}
+
+#[test]
 fn a_bracket_literal_takes_an_expected_array() {
     let pick = "fn pick(values: array[i32, 3]) -> i32 = values[0]\n";
     accepts(&format!("{pick}fn f():\n    a = pick([7, 42, 9])\n"));
