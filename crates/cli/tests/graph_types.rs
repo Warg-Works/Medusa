@@ -31,10 +31,11 @@ fn operations(text: &str) -> Vec<Operation> {
         assert!(KINDS.contains(kind), "{kind} in {text}");
         assert!(ty.is_some(), "no type for {kind} of {part:?} in {text}");
         let word = !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_');
-        if word && *kind != "guard" {
-            if let Some(found) = checked.type_at(range.start as u32) {
-                assert_eq!(ty.as_deref(), Some(found), "{kind} of {part:?} in {text}");
-            }
+        if word
+            && *kind != "guard"
+            && let Some(found) = checked.type_at(range.start as u32)
+        {
+            assert_eq!(ty.as_deref(), Some(found), "{kind} of {part:?} in {text}");
         }
     }
     operations
