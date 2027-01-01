@@ -83,7 +83,7 @@ fn a_bracket_literal_takes_an_expected_array() {
     }
     // Without an expected array it stays a list.
     types(
-        &body("«a» = [1, 2, 3]\na.append(4)"),
+        &body("«a» = [1, 2, 3]\n«a».append(4)"),
         &["list[i64]", "list[i64]"],
     );
 }
