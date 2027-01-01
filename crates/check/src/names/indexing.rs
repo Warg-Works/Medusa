@@ -132,6 +132,7 @@ impl<'a> Body<'a, '_> {
         if indices.next().is_some() || self.has_failure(index) {
             return None;
         }
+        self.inference.partial_type(receiver)?;
         if let Some(item) = self.inference.stored_element(receiver)
             && matches!(self.type_state(index), TypeState::Known(ty) if integer_type(&ty).is_some())
         {
@@ -154,7 +155,7 @@ impl<'a> Body<'a, '_> {
                 };
                 Some((parts.get(offset)?.clone(), false))
             }
-            Shape::Dict(key, value) if matches!(self.type_state(index), TypeState::Known(ty) if self.types.same(ty, *key)) => {
+            Shape::Dict(key, value, true) if matches!(self.type_state(index), TypeState::Known(ty) if self.types.same(ty, *key)) => {
                 Some((value.clone(), true))
             }
             _ => None,

@@ -352,7 +352,7 @@ impl<'a> Body<'a, '_> {
                             ));
                         }
                     }
-                    Shape::Dict(_, TypeState::Open(value)) => {
+                    Shape::Dict(_, TypeState::Open(value), true) => {
                         if let Some((_, ty)) = super::indexing::dictionary(self.types, &ty) {
                             work.push((*value, ty));
                         }

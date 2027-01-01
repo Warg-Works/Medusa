@@ -189,7 +189,7 @@ impl<'a> Body<'a, '_> {
                         (Some(Shape::Tuple(a)), Some(Shape::Tuple(b))) if a.len() == b.len() => {
                             work.extend(a.iter().cloned().zip(b.iter().cloned()));
                         }
-                        (Some(Shape::Dict(ka, a)), Some(Shape::Dict(kb, b)))
+                        (Some(Shape::Dict(ka, a, true)), Some(Shape::Dict(kb, b, true)))
                             if self.types.same(*ka, *kb) =>
                         {
                             work.push((a.clone(), b.clone()));
@@ -220,7 +220,7 @@ impl<'a> Body<'a, '_> {
                                         .zip(types.into_iter().map(TypeState::Known)),
                                 );
                             }
-                            Some(Shape::Dict(key, value)) => {
+                            Some(Shape::Dict(key, value, true)) => {
                                 let Some((_, item)) = dictionary(self.types, &ty)
                                     .filter(|(other, _)| self.types.same(*key, *other))
                                 else {
@@ -289,14 +289,28 @@ impl<'a> Body<'a, '_> {
             NodeKind::Tuple => Some(Shape::Tuple(
                 values.iter().map(|&node| self.type_state(node)).collect(),
             )),
-            NodeKind::List | NodeKind::Set => Some(Shape::Items(
-                if literal.kind() == NodeKind::List {
+            NodeKind::List | NodeKind::Set => {
+                let head = if literal.kind() == NodeKind::List {
                     "list"
                 } else {
                     "set"
-                },
-                values.iter().map(|&node| self.type_state(node)).collect(),
-            )),
+                };
+                let mut parts: Vec<_> = values.iter().map(|&node| self.type_state(node)).collect();
+                if let [only] = values
+                    && only.kind() == NodeKind::Generator
+                    && let TypeState::Open(output) = parts[0]
+                {
+                    let Some(Shape::Generator(item)) = self.inference.shape(output) else {
+                        return None;
+                    };
+                    parts[0] = item.clone();
+                }
+                let agreed = matches!(parts.as_slice(), [_])
+                    || matches!(parts.first(), Some(TypeState::Open(first)) if parts[1..]
+                        .iter().all(|item| matches!(item, TypeState::Open(other)
+                            if self.inference.same_type(*first, *other))));
+                Some(Shape::Items(head, parts, agreed))
+            }
             NodeKind::Dict => {
                 let first = nodes(literal).next()?;
                 let (key, value) = if let Some(generator) = dictionary_generator(first) {
@@ -307,7 +321,14 @@ impl<'a> Body<'a, '_> {
                 let TypeState::Known(key) = self.type_state(key) else {
                     return None;
                 };
-                Some(Shape::Dict(key, self.type_state(value)))
+                let value = self.type_state(value);
+                let agreed = values.len() <= 2
+                    || values.chunks_exact(2).all(|pair| {
+                        matches!(self.type_state(pair[0]), TypeState::Known(ty) if self.types.same(ty, key))
+                            && matches!((&value, self.type_state(pair[1])),
+                                (TypeState::Open(a), TypeState::Open(b)) if self.inference.same_type(*a, b))
+                    });
+                Some(Shape::Dict(key, value, agreed))
             }
             _ => None,
         }
@@ -610,8 +631,9 @@ impl<'a> Body<'a, '_> {
                         && scalar_type(builtin_name(&expected.ty)))
             })
             || !items.iter().all(|&item| {
-                matches!(self.type_state(item), TypeState::Open(input)
-                    if self.inference.is_open_list(input) || self.inference.shape(input).is_some())
+                item.kind() != NodeKind::Generator
+                    && matches!(self.type_state(item), TypeState::Open(input)
+                        if self.inference.partial_type(input).is_some())
             })
         {
             return false;

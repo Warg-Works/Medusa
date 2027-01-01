@@ -34,21 +34,21 @@ struct Variable<'a> {
     waiting: Vec<Ready<'a>>,
 }
 
-/// A projection that can be read before the whole collection has a type.
+/// Parts of an open value. Item and dictionary shapes say whether their peers agree.
 #[derive(Clone)]
 pub(super) enum Shape {
     Value(TypeState),
     Tuple(Vec<TypeState>),
-    Items(&'static str, Vec<TypeState>),
-    Dict(ValueType, TypeState),
+    Items(&'static str, Vec<TypeState>, bool),
+    Dict(ValueType, TypeState, bool),
     Generator(TypeState),
 }
 
 impl Shape {
     fn parts(&self) -> &[TypeState] {
         match self {
-            Self::Tuple(parts) | Self::Items(_, parts) => parts,
-            Self::Value(value) | Self::Dict(_, value) | Self::Generator(value) => {
+            Self::Tuple(parts) | Self::Items(_, parts, _) => parts,
+            Self::Value(value) | Self::Dict(_, value, _) | Self::Generator(value) => {
                 std::slice::from_ref(value)
             }
         }
@@ -424,7 +424,7 @@ impl<'a, 'b> Inference<'a, 'b> {
         self.list(pending).is_some() && self.known(pending).is_none() && !self.failed(pending)
     }
 
-    /// The parts already determined by an open value, without choosing any remaining type.
+    /// Read a type with holes, but not one whose own check can still change it.
     pub(super) fn partial_type(&self, input: Pending) -> Option<ValueType> {
         enum Part {
             Read(TypeState),
@@ -445,7 +445,7 @@ impl<'a, 'b> Inference<'a, 'b> {
                         if let Some(&ty) = built.get(&input) {
                             types.push(ty);
                         } else if !active.insert(input) {
-                            types.push(hole);
+                            return None;
                         } else if let Some(list) = self.list(input) {
                             work.push(Part::Build(input, "list", 1));
                             let element = self
@@ -462,27 +462,28 @@ impl<'a, 'b> Inference<'a, 'b> {
                         } else if let Some(shape) = self.shape(input) {
                             let build = match shape {
                                 Shape::Tuple(parts) => Part::Build(input, "tuple", parts.len()),
-                                Shape::Items(head, _) => Part::Build(input, head, 1),
-                                Shape::Dict(key, _) => Part::Dictionary(input, *key),
+                                Shape::Items(head, _, true) => Part::Build(input, head, 1),
+                                Shape::Dict(key, _, true) => Part::Dictionary(input, *key),
+                                Shape::Items(_, _, false) | Shape::Dict(_, _, false) => {
+                                    return None;
+                                }
                                 Shape::Generator(_) => Part::Build(input, "generator", 1),
                                 Shape::Value(_) => Part::Build(input, "", 1),
                             };
                             let parts = match shape {
-                                Shape::Items(_, items) => &items[..items.len().min(1)],
+                                Shape::Items(_, items, _) => std::slice::from_ref(items.first()?),
                                 _ => shape.parts(),
                             };
                             work.push(build);
-                            if parts.is_empty() && matches!(shape, Shape::Items(..)) {
-                                types.push(hole);
-                            } else {
-                                work.extend(parts.iter().rev().cloned().map(Part::Read));
-                            }
-                        } else {
+                            work.extend(parts.iter().rev().cloned().map(Part::Read));
+                        } else if self.element_owner(input).is_some() {
                             active.remove(&input);
                             types.push(hole);
+                        } else {
+                            return None;
                         }
                     }
-                    _ => types.push(hole),
+                    _ => return None,
                 },
                 Part::Build(input, head, count) => {
                     let start = types.len() - count;
