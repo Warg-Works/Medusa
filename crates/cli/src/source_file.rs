@@ -19,10 +19,13 @@ pub(super) fn run(args: &[OsString], format: bool) -> Result<(u8, Vec<Diagnostic
     let mut path = None;
     let mut json = false;
     let mut check = false;
+    let mut release = false;
     for arg in args {
         match arg.to_str() {
             Some("--json") if !json => json = true,
             Some("--check") if format && !check => check = true,
+            // A profile is accepted for check, but does not change source rules.
+            Some("--release") if !format && !release => release = true,
             _ if path.is_none() && is_source_path(arg) => path = Some(Path::new(arg)),
             _ if path.is_none() && !arg.as_encoded_bytes().starts_with(b"-") => {
                 return Err(usage(format!(
@@ -52,6 +55,10 @@ pub(super) fn run(args: &[OsString], format: bool) -> Result<(u8, Vec<Diagnostic
         exit: 1,
     })?;
     let mut parsed = syntax::parse(&source);
+    if !format {
+        let checked = check::check(&source, &parsed);
+        parsed.diagnostics.extend(checked.diagnostics);
+    }
     if parsed.has_errors() {
         return Ok((1, parsed.diagnostics));
     }

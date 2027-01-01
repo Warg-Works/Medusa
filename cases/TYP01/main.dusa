@@ -1,0 +1,4 @@
+fn choose(flag: bool):
+    num = 7
+    if flag:
+        num = f32(num)

@@ -1,0 +1,251 @@
+//! Contracts for the prelude calls checked by the front end.
+
+use super::{
+    Body, arithmetic::numeric, collections::generated_item, members::sequence_element, nodes,
+    signatures::Passing, words,
+};
+use crate::states::TypeState;
+use crate::{numbers::integer_type, types::ValueType};
+use syntax::{Node, NodeKind};
+
+/// The kind of an input the prelude accepts without a source annotation.
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Any,
+    Text,
+    Bool,
+    Integer,
+    Numeric,
+    Sized,
+    Collection,
+    Generator,
+}
+
+impl Kind {
+    pub(super) fn takes_tensor(self) -> bool {
+        matches!(
+            self,
+            Self::Integer | Self::Numeric | Self::Sized | Self::Collection
+        )
+    }
+
+    pub(super) fn accepts(self, ty: &str) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Text => ty == "str",
+            Self::Bool => ty == "bool",
+            Self::Integer => integer_type(ty).is_some(),
+            Self::Numeric => numeric(ty),
+            Self::Sized => ty == "str" || Self::Collection.accepts(ty),
+            Self::Generator => generated_item(ty).is_some(),
+            Self::Collection => {
+                ty == "bytes"
+                    || ty.split_once('[').is_some_and(|(kind, _)| {
+                        matches!(
+                            kind,
+                            "list"
+                                | "slice"
+                                | "array"
+                                | "buffer"
+                                | "tuple"
+                                | "dict"
+                                | "set"
+                                | "vec"
+                                | "matrix"
+                                | "tensor"
+                        )
+                    })
+            }
+        }
+    }
+
+    pub(super) fn spelling(self) -> &'static str {
+        match self {
+            Self::Any => "any type",
+            Self::Text => "str",
+            Self::Bool => "bool",
+            Self::Integer => "an integer",
+            Self::Numeric => "a number",
+            Self::Sized => "text or a collection",
+            Self::Collection => "a collection",
+            Self::Generator => "a generator",
+        }
+    }
+}
+
+/// A prelude parameter has a name and passing rule, but no source location.
+#[derive(Clone, Copy)]
+pub(super) struct BuiltinParameter {
+    pub(super) name: &'static str,
+    pub(super) passing: Passing,
+    pub(super) optional: bool,
+    pub(super) kind: Kind,
+}
+
+const fn required(name: &'static str, kind: Kind) -> BuiltinParameter {
+    BuiltinParameter {
+        name,
+        passing: Passing::Either,
+        optional: false,
+        kind,
+    }
+}
+
+const fn positional(name: &'static str, kind: Kind) -> BuiltinParameter {
+    BuiltinParameter {
+        passing: Passing::PositionalOnly,
+        ..required(name, kind)
+    }
+}
+
+const fn default(name: &'static str, kind: Kind) -> BuiltinParameter {
+    BuiltinParameter {
+        passing: Passing::NamedOnly,
+        optional: true,
+        ..required(name, kind)
+    }
+}
+
+pub(super) const APPEND: &[BuiltinParameter] = &[required("x", Kind::Any)];
+const PAIR: &[BuiltinParameter] = &[
+    positional("a", Kind::Integer),
+    positional("b", Kind::Integer),
+];
+const TWO_VALUES: &[BuiltinParameter] = &[positional("a", Kind::Any), positional("b", Kind::Any)];
+const STATISTIC: &[BuiltinParameter] = &[
+    positional("values", Kind::Collection),
+    default("axis", Kind::Any),
+    default("keepdims", Kind::Bool),
+    default("nan_policy", Kind::Any),
+    default("accum", Kind::Any),
+];
+
+fn prelude(name: &str) -> Option<&'static [BuiltinParameter]> {
+    use Kind::*;
+    Some(match name {
+        "len" => const { &[required("x", Sized)] },
+        "byte_len" | "chars" | "graphemes" | "bytes_of" => const { &[required("text", Text)] },
+        "panic" => const { &[required("message", Text)] },
+        "assert" | "debug_assert" => const { &[required("condition", Bool)] },
+        "trunc_div" | "rem" | "ceil_div" => PAIR,
+        "is_close" => {
+            const {
+                &[
+                    required("a", Numeric),
+                    required("b", Numeric),
+                    default("rel", Numeric),
+                    default("abs", Numeric),
+                ]
+            }
+        }
+        "drop" => const { &[required("x", Any)] },
+        "print" => {
+            const {
+                &[
+                    BuiltinParameter {
+                        passing: Passing::Variadic,
+                        ..required("values", Any)
+                    },
+                    default("sep", Text),
+                    default("end", Text),
+                ]
+            }
+        }
+        "sum" => STATISTIC,
+        _ => return None,
+    })
+}
+
+pub(super) fn policy(namespace: &str, name: &str) -> Option<&'static [BuiltinParameter]> {
+    Some(match name {
+        "add" | "sub" | "mul" | "pow" => PAIR,
+        "neg" => const { &[positional("x", Kind::Integer)] },
+        "div" | "floor_div" | "mod" | "shl" | "shr" if namespace == "checked" => PAIR,
+        _ => return None,
+    })
+}
+
+pub(super) fn append_argument(args: Node<'_>) -> Option<Node<'_>> {
+    let mut supplied = nodes(args);
+    let argument = supplied.next()?;
+    if supplied.next().is_some()
+        || (argument.kind() == NodeKind::Argument
+            && !words(argument)
+                .next()
+                .is_some_and(|name| name.text() == APPEND[0].name))
+    {
+        return None;
+    }
+    super::argument_value(argument)
+}
+
+impl<'a> Body<'a, '_> {
+    pub(super) fn prelude_arguments(&mut self, chain: Node<'a>) -> bool {
+        let check = || {
+            let mut parts = nodes(chain);
+            let callee = parts.next().filter(|node| node.kind() == NodeKind::Name)?;
+            let name = words(callee).next()?;
+            let first = parts.next()?;
+            if first.kind() == NodeKind::Arguments {
+                let generator = matches!(name.text(), "sum" | "min" | "max")
+                    && nodes(first)
+                        .next()
+                        .and_then(super::argument_value)
+                        .is_some_and(|arg| {
+matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(&ty).is_some())
+});
+                let parameters = if generator {
+                    const { &[positional("values", Kind::Generator)] }
+                } else if matches!(name.text(), "min" | "max") {
+                    if nodes(first)
+                        .filter(|arg| arg.kind() != NodeKind::Argument)
+                        .nth(1)
+                        .is_some()
+                    {
+                        TWO_VALUES
+                    } else {
+                        STATISTIC
+                    }
+                } else {
+                    prelude(name.text())?
+                };
+                Some((name, first, parameters))
+            } else if first.kind() == NodeKind::Member
+                && matches!(name.text(), "checked" | "wrapping" | "saturating")
+            {
+                let member = words(first).next()?;
+                let args = parts
+                    .next()
+                    .filter(|node| node.kind() == NodeKind::Arguments)?;
+                Some((member, args, policy(name.text(), member.text())?))
+            } else {
+                None
+            }
+        };
+        check().is_none_or(|(name, args, parameters)| {
+            self.check_builtin_arguments(name, args, parameters)
+        })
+    }
+
+    pub(super) fn extremum(&mut self, args: Node<'a>) -> Option<ValueType> {
+        let mut positional = nodes(args).filter(|arg| arg.kind() != NodeKind::Argument);
+        let a = positional.next()?;
+        let Some(b) = positional.next() else {
+            let TypeState::Known(ty) = self.type_state(a) else {
+                return None;
+            };
+            return sequence_element(&ty)
+                .or_else(|| generated_item(&ty))
+                .or((ty.as_ref() == "bytes").then_some("u8"))
+                .map(ValueType::from);
+        };
+        let peer = self.peer_type([a, b])?;
+        let a = self.type_with_peer(a, &peer, false)?;
+        let actual = self.type_with_peer(b, &peer, false)?;
+        if a != actual {
+            self.argument_type_error(b, Some("b"), &a, &actual, None);
+            return None;
+        }
+        Some(a)
+    }
+}

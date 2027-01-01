@@ -1,0 +1,2137 @@
+//! Collect file declarations before checking name uses in their signatures and bodies.
+
+use crate::declarations::{ValueName, check_constants, value_name};
+use crate::inference::{Inference, Pending};
+use crate::scalar::Known;
+use crate::states::{Site, States, TypeState};
+use crate::types::{TypeNames, ValueType, scalar_name};
+use crate::{Checked, has_syntax_error, syntax_error_in};
+use flow::{BlockId, OperationKind, OperationType};
+use report::{Diagnostic, Source, Span};
+use signatures::Signature;
+use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::sync::Arc;
+use syntax::{Element, Node, NodeKind, Token, TokenKind};
+
+mod arithmetic;
+mod bits;
+mod builtins;
+mod calls;
+mod casts;
+mod collections;
+mod comparison;
+mod conditions;
+mod context;
+mod deferred;
+mod division;
+mod flow;
+mod indexing;
+mod joins;
+mod literals;
+mod members;
+mod multiple;
+mod rules;
+mod signatures;
+mod undecided;
+mod values;
+mod writes;
+pub(crate) use casts::cast_site;
+pub(crate) use flow::Graph;
+
+/// The declarations for one visible file name, indexed by overload signature.
+struct Header<'a> {
+    first: Token<'a>,
+    overloads: Option<HashMap<Vec<ValueType>, (Token<'a>, usize)>>,
+    constant: bool,
+    constant_type: Option<ValueType>,
+    failed_initializer: bool,
+    later: Option<&'static str>,
+    known: Option<Known>,
+}
+
+type Headers<'a> = HashMap<&'a str, Header<'a>>;
+
+pub(super) fn check(
+    source: &Arc<Source>,
+    root: Node<'_>,
+    checked: &mut Checked,
+    syntax_errors: &[u32],
+) {
+    let mut declarations = Vec::new();
+    let mut levels = vec![nodes(root)];
+    while let Some(children) = levels.last_mut() {
+        match children.next() {
+            Some(group) if group.kind() == NodeKind::Group => {
+                if let Some(suite) = child(group, NodeKind::Suite) {
+                    levels.push(nodes(suite));
+                }
+            }
+            Some(node) if node.kind() != NodeKind::Error => declarations.push(node),
+            Some(_) => {}
+            None => {
+                levels.pop();
+            }
+        }
+    }
+
+    let types = TypeNames::collect(
+        &declarations,
+        source,
+        &mut checked.diagnostics,
+        syntax_errors,
+    );
+    let mut headers = Headers::new();
+    let mut signatures = HashMap::new();
+    for &declaration in &declarations {
+        let names = if declaration.kind() == NodeKind::Import {
+            import_names(declaration)
+        } else {
+            declaration_name(declaration).into_iter().collect()
+        };
+        for name in names {
+            let signature = if declaration.kind() == NodeKind::Function {
+                let Some(parameters) = child(declaration, NodeKind::Parameters) else {
+                    continue;
+                };
+                let Some(contract) = Signature::read(declaration, &types, syntax_errors, |_| false)
+                else {
+                    continue;
+                };
+                signatures.insert(declaration.id(), contract);
+                Some((signature(declaration, parameters, &types), declaration.id()))
+            } else {
+                None
+            };
+            let constant = declaration.kind() == NodeKind::Constant
+                && value_name(name.text()) == ValueName::Constant;
+            let constant_type = constant
+                .then(|| annotated_value(declaration).and_then(|(ty, _)| types.annotation(ty)))
+                .flatten();
+            let failed_initializer =
+                constant && damaged_initializer(declaration, syntax_errors).is_some();
+            if let Some(earlier) = register(
+                &mut headers,
+                name,
+                signature,
+                constant,
+                constant_type,
+                failed_initializer,
+                (declaration.kind() == NodeKind::Import).then_some("M9"),
+            ) {
+                checked.diagnostics.push(
+                    Diagnostic::error("M2003", format!("Duplicate declaration of {}", name.text()))
+                        .at(Span::new(source, name.range()))
+                        .with_related("First declared here", Span::new(source, earlier.range())),
+                );
+            }
+        }
+    }
+    let constant_order = check_constants(
+        &declarations,
+        |name| !file_function(&headers, name) && types.cast_target(name).is_some(),
+        source,
+        &mut checked.diagnostics,
+        syntax_errors,
+    );
+    let records = members::Records::collect(&declarations, &headers, &types);
+    let operators = rules::Operators::collect(&declarations, &signatures, &types);
+    let ordered_ids: HashSet<_> = constant_order.iter().map(|node| node.id()).collect();
+    let ordered = constant_order.into_iter().chain(
+        declarations
+            .into_iter()
+            .filter(|node| !ordered_ids.contains(&node.id())),
+    );
+    for declaration in ordered {
+        if declaration.kind() != NodeKind::Import {
+            let first_graph = checked.bodies.len();
+            let mut body = Body {
+                source,
+                headers: &headers,
+                signatures: &signatures,
+                types: &types,
+                records: &records,
+                operators: &operators,
+                checked,
+                syntax_errors,
+                scopes: Vec::new(),
+                states: States::default(),
+                conversions: HashMap::new(),
+                inference: Inference::new(),
+                literals: literals::Literals::default(),
+                known: HashMap::new(),
+                deferred: HashMap::new(),
+                deferred_diagnostics: Vec::new(),
+                origins: HashMap::new(),
+                cast_arguments: HashSet::new(),
+                graph: Graph::new(),
+                late_slot: None,
+                late_operations: HashMap::new(),
+                block: 0,
+                joins: Vec::new(),
+                first_join: 0,
+                first_scope: 0,
+            };
+            body.check_uses(declaration);
+            body.checked
+                .diagnostics
+                .append(&mut body.deferred_diagnostics);
+            body.finish_literals();
+            let constant = (declaration.kind() == NodeKind::Constant)
+                .then(|| {
+                    let name = declaration_name(declaration)?;
+                    let value = nodes(declaration).last()?;
+                    let known = match annotated_value(declaration) {
+                        Some((annotation, _)) => types
+                            .annotation(annotation)
+                            .and_then(|ty| body.initializer_value(name, value, &ty)),
+                        None => body.known_value(value),
+                    };
+                    let ty = match body.type_state(value) {
+                        TypeState::Known(ty) => Some(ty),
+                        _ => None,
+                    };
+                    Some((name, ty, known, body.has_failure(value)))
+                })
+                .flatten();
+            let body_has_error = has_syntax_error(declaration, syntax_errors)
+                || body.checked.diagnostics.iter().any(|error| {
+                    error.severity == report::Severity::Error
+                        && error
+                            .span
+                            .as_ref()
+                            .is_some_and(|span| declaration.range().contains(&span.start))
+                });
+            let errors_before_inference = body.checked.diagnostics.len();
+            body.inference.publish(source, body.checked, body_has_error);
+            if !body_has_error && body.checked.diagnostics.len() == errors_before_inference {
+                body.complete_states(declaration);
+            }
+            body.states.publish(&body.inference, body.checked);
+            if body.graph.has_operations() {
+                body.checked.bodies.push((
+                    declaration.range(),
+                    std::mem::replace(&mut body.graph, Graph::new()),
+                ));
+            }
+            body.publish_late_operations(first_graph);
+            body.publish_undecided();
+            drop(body);
+            if let Some((name, ty, known, failed)) = constant
+                && let Some(header) = headers.get_mut(name.text())
+                && header.first.range() == name.range()
+            {
+                header.constant_type = header.constant_type.take().or(ty);
+                header.known = known;
+                header.failed_initializer |= failed;
+            }
+        }
+    }
+}
+
+fn register<'a>(
+    headers: &mut Headers<'a>,
+    name: Token<'a>,
+    signature: Option<(Vec<ValueType>, usize)>,
+    constant: bool,
+    constant_type: Option<ValueType>,
+    failed_initializer: bool,
+    later: Option<&'static str>,
+) -> Option<Token<'a>> {
+    match headers.entry(name.text()) {
+        Entry::Vacant(slot) => {
+            slot.insert(Header {
+                first: name,
+                overloads: signature.map(|(key, id)| HashMap::from([(key, (name, id))])),
+                constant,
+                constant_type,
+                failed_initializer,
+                later,
+                known: None,
+            });
+            None
+        }
+        Entry::Occupied(mut slot) => {
+            let header = slot.get_mut();
+            match (&mut header.overloads, signature) {
+                (Some(overloads), Some((key, id))) => match overloads.entry(key) {
+                    Entry::Occupied(existing) => Some(existing.get().0),
+                    Entry::Vacant(empty) => {
+                        empty.insert((name, id));
+                        None
+                    }
+                },
+                _ => Some(header.first),
+            }
+        }
+    }
+}
+
+fn file_function(headers: &Headers<'_>, name: &str) -> bool {
+    headers
+        .get(name)
+        .is_some_and(|header| header.overloads.is_some())
+}
+
+pub(super) fn declaration_name(node: Node<'_>) -> Option<Token<'_>> {
+    match node.kind() {
+        NodeKind::Function => words(node).skip_while(|token| token.text() != "fn").nth(1),
+        NodeKind::Alias
+        | NodeKind::Type
+        | NodeKind::Enum
+        | NodeKind::Record
+        | NodeKind::Component
+        | NodeKind::Trait => words(node).nth(1),
+        NodeKind::Constant => words(node).next(),
+        _ => None,
+    }
+}
+
+pub(super) fn import_names(node: Node<'_>) -> Vec<Token<'_>> {
+    // The single-file checker knows import bindings, not the contents of other files.
+    let mut keywords = words(node);
+    match keywords.next().map(Token::text) {
+        Some("from") => keywords.skip(1).collect(),
+        Some("import") => {
+            if keywords.next().is_some_and(|token| token.text() == "as") {
+                keywords.take(1).collect()
+            } else {
+                child(node, NodeKind::Path)
+                    .and_then(|path| words(path).last())
+                    .into_iter()
+                    .collect()
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn signature(function: Node<'_>, parameters: Node<'_>, types: &TypeNames<'_>) -> Vec<ValueType> {
+    let mut key = Vec::new();
+    let generics = child(function, NodeKind::Generics);
+    if let Some(generics) = generics {
+        key.push(generics.text().into());
+    }
+    key.push("(".into());
+    let positional_only = nodes(parameters).find_map(|parameter| {
+        tokens(parameter)
+            .any(|token| token.text() == "/")
+            .then(|| parameter.range().start)
+    });
+    for parameter in nodes(parameters).filter(|node| node.kind() == NodeKind::Parameter) {
+        let start = key.len();
+        for element in parameter.children() {
+            match element {
+                Element::Node(node) if node.kind() == NodeKind::Attribute => {}
+                Element::Node(node) => {
+                    // On a generic signature, the parameter may refer to a local type name.
+                    key.push(if generics.is_some() {
+                        scalar_name(node.text()).into()
+                    } else {
+                        types.annotation(node).unwrap_or_else(|| node.text().into())
+                    });
+                }
+                Element::Token(token) if token.kind() == TokenKind::Newline => {}
+                Element::Token(token) => match token.text() {
+                    "=" => break,
+                    ":" => {
+                        if positional_only.is_some_and(|end| parameter.range().start < end)
+                            || key.get(start).is_some_and(|s| s.as_ref() == "*")
+                        {
+                            key.pop();
+                        }
+                        key.push(":".into());
+                    }
+                    "/" => {}
+                    text => key.push(text.into()),
+                },
+            }
+        }
+        if key.len() > start {
+            key.push(",".into());
+        }
+    }
+    key
+}
+
+/// Work remaining within a node, including a binding installed after its initializer.
+struct Frame<'a, 'b, I> {
+    node: Node<'a>,
+    children: I,
+    skip: Option<usize>,
+    bind_after: Option<Token<'a>>,
+    pattern: Option<PendingPattern<'a>>,
+    scope: bool,
+    in_body: bool,
+    errors_before: usize,
+    expected: Option<context::Expected>,
+    result_type: Option<context::Expected>,
+    child_context: Option<(context::Route, context::Expected)>,
+    call: Option<calls::BoundCall<'a, 'b>>,
+    postfix: Option<members::Postfix<'a>>,
+    outer_graph: Option<OuterBody>,
+    function: Option<Node<'a>>,
+    match_subject: Option<Node<'a>>,
+    comprehension_key: Option<Node<'a>>,
+    multiple: Option<multiple::Multiple<'a>>,
+    path: values::Path<'a>,
+}
+
+/// Checker state suspended while visiting a nested function or closure.
+struct OuterBody {
+    graph: Graph,
+    block: BlockId,
+    first_join: usize,
+    first_scope: usize,
+}
+
+/// A loop or comprehension pattern waits until the iterable has been evaluated.
+struct PendingPattern<'a> {
+    target: Node<'a>,
+    iterable: Node<'a>,
+    ready: bool,
+}
+
+/// How a local binding may be updated after declaration.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingKind {
+    Variable,
+    Fixed,
+    Constant,
+}
+
+/// The identity and current type of a local declaration.
+#[derive(Clone)]
+struct Binding<'a> {
+    origin: Option<Token<'a>>,
+    type_origin: Option<Token<'a>>,
+    kind: BindingKind,
+    state: TypeState,
+    known: Option<Known>,
+}
+
+type Scope<'a> = HashMap<&'a str, Binding<'a>>;
+
+/// The visible local bindings and intermediate expression types of one declaration.
+struct Body<'a, 'b> {
+    source: &'b Arc<Source>,
+    headers: &'b Headers<'a>,
+    signatures: &'b HashMap<usize, Signature<'a>>,
+    types: &'b TypeNames<'a>,
+    records: &'b members::Records<'a>,
+    operators: &'b rules::Operators<'a>,
+    checked: &'b mut Checked,
+    syntax_errors: &'b [u32],
+    scopes: Vec<Scope<'a>>,
+    states: States,
+    conversions: HashMap<usize, ValueType>,
+    inference: Inference<'a>,
+    literals: literals::Literals<'a>,
+    known: HashMap<usize, Known>,
+    deferred: HashMap<Pending, deferred::Deferred<'a, 'b>>,
+    deferred_diagnostics: Vec<Diagnostic>,
+    origins: HashMap<usize, Token<'a>>,
+    cast_arguments: HashSet<usize>,
+    graph: Graph,
+    late_slot: Option<Pending>,
+    late_operations: HashMap<Pending, Vec<flow::GraphEntry>>,
+    block: BlockId,
+    joins: Vec<joins::Join<'a>>,
+    first_join: usize,
+    first_scope: usize,
+}
+
+impl<'a, 'b> Body<'a, 'b> {
+    fn check_uses(&mut self, declaration: Node<'a>) {
+        use NodeKind::*;
+        let mut levels: Vec<Frame<'a, 'b, _>> = Vec::new();
+        let mut next = Some((declaration, None::<context::Expected>, 0));
+        loop {
+            if let Some((node, expected, entry)) = next.take() {
+                self.block = entry;
+                if let Some(parent) = levels.last_mut()
+                    && annotation_child(parent.node, node)
+                {
+                    self.check_annotation(node);
+                    parent.path.completed(self, parent.node, node, Some(entry));
+                    continue;
+                }
+                match node.kind() {
+                    Name => {
+                        let name = node.text();
+                        if let Some(binding) = self.local(name) {
+                            let known = binding.known;
+                            let origin = binding.type_origin.or(binding.origin);
+                            let state = binding.state.clone();
+                            if let Some(origin) = origin {
+                                self.origins.insert(node.id(), origin);
+                            }
+                            match state {
+                                TypeState::Open(pending) => {
+                                    self.remember_pending(node, pending);
+                                    if let Some(expected) = expected
+                                        .as_ref()
+                                        .filter(|expected| expected.constrains_list())
+                                    {
+                                        self.apply_list_context(
+                                            node,
+                                            &expected.ty,
+                                            expected.origin.clone(),
+                                        );
+                                    }
+                                }
+                                TypeState::Known(ty) => self.remember(node, ty),
+                                state => self.states.set(node, state),
+                            }
+                            self.remember_value(node, known);
+                        } else if let Some(header) = self.headers.get(name) {
+                            let known = header.known;
+                            self.origins.insert(node.id(), header.first);
+                            let signature = self.named_signature(node);
+                            let callee = levels
+                                .last()
+                                .is_some_and(|frame| call_base(frame.node, node));
+                            if header.failed_initializer
+                                || signature.is_some_and(|signature| signature.failed_type)
+                            {
+                                self.mark_failed(node);
+                            } else if callee
+                                && (header.later.is_some()
+                                    || header.overloads.is_some()
+                                    || self.types.is_nominal(name)
+                                    || self.types.cast_target(name).is_some())
+                            {
+                                self.states.set(node, TypeState::NoValue);
+                            } else if let Some(module) = header.later {
+                                self.leave_to(node, module);
+                            } else if let Some(ty) = header
+                                .constant_type
+                                .clone()
+                                .or_else(|| signature?.callable_type.clone())
+                            {
+                                self.remember(node, ty);
+                            } else if header.overloads.is_some() {
+                                self.leave_to(node, "M10");
+                            } else {
+                                self.states.set(node, TypeState::NoValue);
+                            }
+                            self.remember_value(node, known);
+                        } else if name == "None" {
+                            self.leave_to(node, "M6");
+                        } else if builtin_use(node, levels.last().map(|frame| frame.node)) {
+                            let base = levels
+                                .last()
+                                .is_some_and(|frame| chain_base(frame.node, node));
+                            self.states.set(
+                                node,
+                                if base || builtin_type_name(name) {
+                                    TypeState::NoValue
+                                } else {
+                                    TypeState::Later("M10")
+                                },
+                            );
+                        } else if !has_syntax_error(node, self.syntax_errors) {
+                            self.checked.diagnostics.push(
+                                Diagnostic::error("M2002", format!("Unknown name {name}"))
+                                    .at(Span::new(self.source, node.range())),
+                            );
+                            self.mark_failed(node);
+                        }
+                        self.states.expect(node);
+                        let binding = self.origins.get(&node.id()).map(|name| name.range().start);
+                        self.observe_expression(node);
+                        self.evaluate(node, binding);
+                        if let Some(parent) = levels.last_mut() {
+                            parent.path.completed(self, parent.node, node, Some(entry));
+                        }
+                    }
+                    Error | Attribute | Import | Generics => {
+                        if let Some(parent) = levels.last_mut() {
+                            parent.path.completed(self, parent.node, node, Some(entry));
+                        }
+                    }
+                    kind => {
+                        let outer_graph = matches!(kind, Function | Closure).then(|| OuterBody {
+                            graph: std::mem::replace(&mut self.graph, Graph::new()),
+                            block: std::mem::replace(&mut self.block, 0),
+                            first_join: std::mem::replace(&mut self.first_join, self.joins.len()),
+                            first_scope: std::mem::replace(
+                                &mut self.first_scope,
+                                self.scopes.len(),
+                            ),
+                        });
+                        let entry = self.block;
+                        let in_body = matches!(kind, Function | Closure)
+                            || levels
+                                .last()
+                                .is_some_and(|frame: &Frame<'_, '_, _>| frame.in_body);
+                        let direct_function_suite = kind == Suite
+                            && levels.last().is_some_and(|frame: &Frame<'_, '_, _>| {
+                                frame.node.kind() == Function
+                            });
+                        let scope = !direct_function_suite
+                            && matches!(
+                                kind,
+                                Function
+                                    | Suite
+                                    | Closure
+                                    | Alias
+                                    | Type
+                                    | Record
+                                    | Component
+                                    | Trait
+                                    | Enum
+                                    | Predicate
+                                    | For
+                                    | Arm
+                                    | Generator
+                            );
+                        if scope {
+                            self.scopes.push(HashMap::new());
+                            if let Some(module) = receiver_module(kind) {
+                                self.implicit_receiver("Self", module);
+                            }
+                            if kind == Function
+                                && declaration_name(node).is_some()
+                                && !nodes(node)
+                                    .any(|part| part.kind() == Modifier && part.text() == "static")
+                                && let Some(module) = levels
+                                    .iter()
+                                    .rev()
+                                    .take_while(|frame| {
+                                        !matches!(frame.node.kind(), Function | Closure)
+                                    })
+                                    .find_map(|frame| receiver_module(frame.node.kind()))
+                            {
+                                self.implicit_receiver("self", module);
+                            }
+                            if kind == Suite
+                                && let Some(name) =
+                                    levels.last().and_then(|frame| with_binder(frame.node))
+                            {
+                                self.declare(name, BindingKind::Fixed, None);
+                                self.defer_binding(name, "M6");
+                            }
+                            self.enter_scope(node);
+                            if kind == Predicate
+                                && let Some(ty) = levels
+                                    .iter()
+                                    .rev()
+                                    .find(|frame| frame.node.kind() == Type)
+                                    .and_then(|frame| declaration_name(frame.node))
+                                    .and_then(|name| self.types.refinement_base(name.text()))
+                            {
+                                self.scopes
+                                    .last_mut()
+                                    .expect("predicate scope")
+                                    .get_mut("value")
+                                    .expect("predicate value")
+                                    .state = TypeState::Known(ty.into());
+                            }
+                        }
+                        if matches!(kind, If | Match) || joins::is_loop(kind) {
+                            self.begin_join(node, entry, expected.as_ref());
+                        }
+                        let parent = levels.last();
+                        let comprehension_key = parent
+                            .filter(|frame| kind == Generator && frame.node.kind() == Pair)
+                            .and_then(|frame| nodes(frame.node).next());
+                        let match_suite =
+                            kind == Suite && parent.is_some_and(|frame| frame.node.kind() == Match);
+                        let match_subject = match kind {
+                            Match => nodes(node).next(),
+                            Suite if match_suite => parent.and_then(|frame| frame.match_subject),
+                            Arm => parent.and_then(|frame| frame.match_subject),
+                            _ => None,
+                        };
+                        let (mut skip, bind_after) = if in_body {
+                            local_binding(node)
+                        } else {
+                            (None, None)
+                        };
+                        let damaged_initializer = (bind_after.is_some() || kind == Constant)
+                            .then(|| damaged_initializer(node, self.syntax_errors))
+                            .flatten();
+                        let multiple = (kind == Assignment
+                            && in_body
+                            && !has_syntax_error(node, self.syntax_errors))
+                        .then(|| multiple::Multiple::read(node))
+                        .flatten();
+                        if kind == Parameter {
+                            skip = self.impure_default(node);
+                        }
+                        let mut pattern = None;
+                        if let Some((cast, _)) = self.visible_cast(node) {
+                            self.cast_arguments.insert(cast.arguments.id());
+                        }
+                        if matches!(kind, For | Arm | Clause) {
+                            let mut parts = nodes(node);
+                            if let Some(target) = parts.next() {
+                                skip = Some(target.id());
+                                if kind == Arm {
+                                    let state = if target.kind() == Name {
+                                        match_subject.map_or(TypeState::Missing, |subject| {
+                                            self.type_state(subject)
+                                        })
+                                    } else {
+                                        TypeState::Later("M6")
+                                    };
+                                    self.bind_pattern(target, state);
+                                } else if let Some(iterable) = parts.next() {
+                                    pattern = Some(PendingPattern {
+                                        target,
+                                        iterable,
+                                        ready: false,
+                                    });
+                                }
+                            }
+                        }
+                        let (result_type, expression_body) = match kind {
+                            Function => {
+                                let (result, body) = context::function_values(node);
+                                let ty = if let Some(signature) = self.signatures.get(&node.id()) {
+                                    signature.result.clone()
+                                } else if declaration_name(node).is_none() {
+                                    result.and_then(|ty| self.types.annotation(ty))
+                                } else {
+                                    result.map_or_else(
+                                        || Some("unit".into()),
+                                        |ty| self.types.annotation(ty),
+                                    )
+                                };
+                                (
+                                    ty.map(|ty| {
+                                        let mut expected = context::Expected::literal(ty);
+                                        expected.origin = result.map(Node::range);
+                                        expected
+                                    }),
+                                    body,
+                                )
+                            }
+                            Closure => (None, None),
+                            _ => (
+                                levels.last().and_then(|frame| frame.result_type.clone()),
+                                None,
+                            ),
+                        };
+                        let child_context = if let Some(key) = comprehension_key {
+                            context::dictionary_context(key, nodes(node).next(), expected.as_ref())
+                        } else {
+                            self.child_context(
+                                node,
+                                bind_after,
+                                expected.as_ref(),
+                                result_type.as_ref(),
+                                expression_body,
+                                match_suite,
+                            )
+                        };
+                        let errors_before = self.checked.diagnostics.len();
+                        let call = levels
+                            .last()
+                            .filter(|_| kind == Arguments)
+                            .and_then(|frame| frame.postfix.as_ref())
+                            .and_then(|postfix| postfix.bind(self, node));
+                        let function = match kind {
+                            Function => Some(node),
+                            Closure => None,
+                            _ => levels.last().and_then(|frame| frame.function),
+                        };
+                        let guard_miss = parent.and_then(|frame| frame.path.next_arm_block());
+                        levels.push(Frame {
+                            node,
+                            children: evaluation_children(
+                                node,
+                                multiple.as_ref().map(|parts| parts.values_start()),
+                                comprehension_key,
+                            )
+                            .filter(move |child| {
+                                damaged_initializer.is_none_or(|start| child.range().start < start)
+                            }),
+                            skip,
+                            bind_after,
+                            pattern,
+                            scope,
+                            in_body,
+                            errors_before,
+                            expected,
+                            result_type,
+                            child_context,
+                            call,
+                            postfix: (kind == Chain)
+                                .then(|| members::Postfix::new(node))
+                                .flatten(),
+                            outer_graph,
+                            function,
+                            match_subject,
+                            comprehension_key,
+                            multiple,
+                            path: values::Path::new(node, entry, self, match_suite, guard_miss),
+                        });
+                    }
+                }
+            }
+            let Some(frame) = levels.last_mut() else {
+                break;
+            };
+            // The iterable is the first non-pattern child. The binding becomes
+            // visible to guards and the body only after that child is complete.
+            if frame.pattern.as_ref().is_some_and(|pattern| pattern.ready) {
+                let pattern = frame.pattern.take().expect("a pending loop pattern");
+                let iterable = pattern.iterable;
+                if let Some(block) = frame.path.end {
+                    self.block = block;
+                }
+                let state = if let TypeState::Open(input) = self.type_state(iterable) {
+                    let output = self.defer([input], move |body| {
+                        body.iterable_element(iterable).ok().flatten()
+                    });
+                    TypeState::Open(output)
+                } else {
+                    match self.iterable_element(iterable) {
+                        Ok(Some(ty)) => TypeState::Known(ty),
+                        Err(()) => TypeState::Failed,
+                        Ok(None) => match self.type_state(iterable) {
+                            TypeState::Later(module) => TypeState::Later(module),
+                            _ => TypeState::Missing,
+                        },
+                    }
+                };
+                self.bind_pattern(pattern.target, state);
+            }
+            let child = frame.children.next();
+            if let Some(postfix) = &mut frame.postfix {
+                if let Some(block) = frame.path.end {
+                    self.block = block;
+                }
+                let reachable = frame
+                    .path
+                    .end
+                    .is_some_and(|block| self.graph.reachable(block));
+                postfix.next(self, child, reachable);
+            }
+            if child.is_none()
+                && let Some(multiple) = &mut frame.multiple
+                && let Some(place) = multiple.next_place(self, frame.path.end)
+            {
+                let entry = frame.path.enter(self, frame.node, place);
+                next = Some((place, None, entry));
+                continue;
+            }
+            match child {
+                Some(node)
+                    if frame.skip != Some(node.id())
+                        && !(node.kind() == Argument
+                            && self.cast_arguments.contains(&frame.node.id())) =>
+                {
+                    if let Some(pattern) = &mut frame.pattern {
+                        pattern.ready = node.id() == pattern.iterable.id();
+                    }
+                    let expected = frame
+                        .multiple
+                        .as_ref()
+                        .and_then(|multiple| multiple.context(self, node))
+                        .or_else(|| {
+                            frame
+                                .child_context
+                                .as_ref()
+                                .and_then(|(route, expected)| route.expected(node, expected))
+                        })
+                        .or_else(|| frame.call.as_mut().and_then(|call| call.context(node)))
+                        .or_else(|| self.fixed_assignment_context(frame.node, node))
+                        .or_else(|| {
+                            frame
+                                .postfix
+                                .as_ref()
+                                .and_then(|postfix| postfix.context(self, node))
+                        });
+                    let entry = frame.path.enter(self, frame.node, node);
+                    next = Some((node, expected, entry));
+                }
+                Some(_) => {}
+                None => {
+                    let mut frame = levels.pop().expect("the current frame exists");
+                    let kind = frame.node.kind();
+                    frame.path.finish(self, frame.node);
+                    let mut end = frame.path.end;
+                    if joins::is_loop(kind) || matches!(kind, If | Match) {
+                        if kind == If {
+                            self.join_implicit_edge(end);
+                        }
+                        end = self.finish_join();
+                    }
+                    self.block = end.unwrap_or_else(|| self.graph.detached());
+                    if let Some(call) = frame.call {
+                        self.check_arguments(call);
+                    }
+                    let reachable = end.is_some_and(|block| self.graph.reachable(block));
+                    if frame.multiple.is_none() {
+                        let postfix = frame.postfix.and_then(|postfix| postfix.result(self));
+                        self.finish(
+                            frame.node,
+                            frame.bind_after,
+                            frame.expected.as_ref(),
+                            postfix,
+                            reachable,
+                            frame.comprehension_key,
+                        );
+                    }
+                    end = end.and_then(|block| self.finish_edge(frame.node, frame.function, block));
+                    if end.is_none() && frame.outer_graph.is_none() {
+                        self.states.set(frame.node, TypeState::Never);
+                    }
+                    if self.checked.diagnostics.len() != frame.errors_before
+                        || nodes(frame.node).any(|child| self.has_failure(child))
+                    {
+                        self.mark_failed(frame.node);
+                    }
+                    if frame.scope {
+                        self.scopes.pop();
+                    }
+                    self.settle_open_types();
+                    if let Some(outer) = frame.outer_graph {
+                        let graph = std::mem::replace(&mut self.graph, outer.graph);
+                        self.checked.bodies.push((frame.node.range(), graph));
+                        self.block = outer.block;
+                        self.first_join = outer.first_join;
+                        self.first_scope = outer.first_scope;
+                        end = Some(outer.block);
+                    }
+                    if let Some(parent) = levels.last_mut() {
+                        parent.path.completed(self, parent.node, frame.node, end);
+                    }
+                }
+            }
+        }
+    }
+
+    fn local(&self, name: &str) -> Option<&Binding<'a>> {
+        self.scopes.iter().rev().find_map(|scope| scope.get(name))
+    }
+
+    fn enter_scope(&mut self, node: Node<'a>) {
+        use NodeKind::{Attribute, Closure, Function, Generics, Parameter, Parameters, Predicate};
+        if let Some(generics) = child(node, Generics) {
+            for name in nodes(generics).filter_map(|item| words(item).next()) {
+                self.declare(name, BindingKind::Fixed, None);
+                if let Some(binding) = self.declared_here(name) {
+                    binding.state = TypeState::Later("M7");
+                }
+            }
+        }
+        if matches!(node.kind(), Function | Closure) {
+            if node.kind() == Function {
+                if let Some(signature) = self.signatures.get(&node.id()) {
+                    self.declare_parameters(signature);
+                    return;
+                }
+                if let Some(signature) =
+                    Signature::read(node, self.types, self.syntax_errors, |name| {
+                        self.local(name).is_some()
+                    })
+                {
+                    self.declare_parameters(&signature);
+                    return;
+                }
+            }
+            if let Some(parameters) = child(node, Parameters) {
+                for parameter in nodes(parameters).filter(|item| item.kind() == Parameter) {
+                    if let Some(name) = words(parameter).last() {
+                        if self.shadowed_constant(name.text()).is_some() {
+                            self.declare(name, BindingKind::Fixed, None);
+                            continue;
+                        }
+                        if name.text() == "_" {
+                            continue;
+                        }
+                        let ty = nodes(parameter)
+                            .find(|node| node.kind() != Attribute)
+                            .and_then(|annotation| self.types.annotation(annotation));
+                        // For closures and recovered headers, keep the first binding.
+                        let scope = self.scopes.last_mut().expect("function scope");
+                        scope.entry(name.text()).or_insert(Binding {
+                            origin: Some(name),
+                            type_origin: None,
+                            kind: BindingKind::Fixed,
+                            state: ty.map_or(TypeState::Missing, TypeState::Known),
+                            known: None,
+                        });
+                    }
+                }
+            } else if node.kind() == Closure
+                && let Some(binder) = words(node).last()
+            {
+                self.declare(binder, BindingKind::Fixed, None);
+                self.defer_binding(binder, "M10");
+            }
+        } else if node.kind() == Predicate {
+            self.scopes.last_mut().expect("predicate scope").insert(
+                "value",
+                Binding {
+                    origin: None,
+                    type_origin: None,
+                    kind: BindingKind::Fixed,
+                    state: TypeState::Missing,
+                    known: None,
+                },
+            );
+        }
+    }
+
+    fn implicit_receiver(&mut self, name: &'a str, module: &'static str) {
+        self.scopes.last_mut().expect("receiver scope").insert(
+            name,
+            Binding {
+                origin: None,
+                type_origin: None,
+                kind: BindingKind::Fixed,
+                state: TypeState::Later(module),
+                known: None,
+            },
+        );
+    }
+
+    fn declared_here(&mut self, name: Token<'a>) -> Option<&mut Binding<'a>> {
+        self.scopes
+            .last_mut()?
+            .get_mut(name.text())
+            .filter(|binding| {
+                binding
+                    .origin
+                    .is_some_and(|origin| origin.range() == name.range())
+            })
+    }
+
+    fn defer_binding(&mut self, name: Token<'a>, module: &'static str) {
+        if let Some(binding) = self.declared_here(name) {
+            binding.state = TypeState::Later(module);
+            self.save_binding_use(name, TypeState::Later(module));
+        }
+    }
+
+    fn save_binding_use(&mut self, name: Token<'a>, state: TypeState) -> Site {
+        let range = name.range();
+        let site = Site::Binding(range.start);
+        self.states.set_site(site, range.clone(), state);
+        self.states.observe(range, site);
+        site
+    }
+
+    fn bind_pattern(&mut self, pattern: Node<'a>, state: TypeState) {
+        let mut pending = vec![(pattern, state)];
+        while let Some((node, state)) = pending.pop() {
+            match node.kind() {
+                NodeKind::Name => {
+                    if let Some(name) = words(node).next() {
+                        let ty = match &state {
+                            TypeState::Known(ty) => Some(ty.clone()),
+                            _ => None,
+                        };
+                        self.declare(name, BindingKind::Fixed, ty);
+                        if let Some(binding) = self.declared_here(name) {
+                            binding.state = state.clone();
+                            self.save_binding_use(name, state);
+                        }
+                    }
+                }
+                NodeKind::Paren => pending.extend(nodes(node).map(|child| (child, state.clone()))),
+                NodeKind::Arguments | NodeKind::Argument | NodeKind::Destructure => {
+                    let start = pending.len();
+                    pending.extend(nodes(node).map(|child| {
+                        (
+                            child,
+                            match state {
+                                TypeState::Failed | TypeState::Later(_) => state.clone(),
+                                _ => TypeState::Later("M6"),
+                            },
+                        )
+                    }));
+                    pending[start..].reverse();
+                }
+                NodeKind::Tuple => {
+                    let targets: Vec<_> = nodes(node).collect();
+                    let parts = self.project_parts(state, targets.len(), node.range());
+                    pending.extend(targets.into_iter().zip(parts).rev());
+                }
+                NodeKind::Alternatives => {
+                    if let Some(first) = nodes(node).next() {
+                        pending.push((first, state));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn declare(&mut self, name: Token<'a>, kind: BindingKind, ty: Option<ValueType>) {
+        let spelling = name.text();
+        if spelling == "_" || self.scopes.is_empty() {
+            return;
+        }
+        let same_block = self.scopes.last().and_then(|scope| scope.get(spelling));
+        let conflict = same_block
+            .and_then(|binding| binding.origin)
+            .map(|origin| (origin, false))
+            .or_else(|| {
+                self.shadowed_constant(spelling)
+                    .map(|origin| (origin, true))
+            });
+        if let Some((origin, shadowing)) = conflict {
+            let message = if shadowing {
+                format!("Cannot shadow constant {spelling}")
+            } else {
+                format!("Duplicate declaration of {spelling}")
+            };
+            self.checked.diagnostics.push(
+                Diagnostic::error("M2003", message)
+                    .at(Span::new(self.source, name.range()))
+                    .with_related(
+                        "First declared here",
+                        Span::new(self.source, origin.range()),
+                    ),
+            );
+            return;
+        }
+        let state = ty.map_or(TypeState::Missing, TypeState::Known);
+        let site = self.save_binding_use(name, state.clone());
+        self.operation(
+            OperationKind::Declare,
+            name.range(),
+            Some(name.range().start),
+            OperationType::At(site),
+        );
+        self.scopes.last_mut().expect("declaration scope").insert(
+            spelling,
+            Binding {
+                origin: Some(name),
+                type_origin: None,
+                kind,
+                state,
+                known: None,
+            },
+        );
+    }
+
+    fn shadowed_constant(&self, name: &str) -> Option<Token<'a>> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| {
+                scope
+                    .get(name)
+                    .filter(|binding| binding.kind == BindingKind::Constant)?
+                    .origin
+            })
+            .or_else(|| {
+                self.headers
+                    .get(name)
+                    .filter(|header| header.constant)
+                    .map(|header| header.first)
+            })
+    }
+
+    fn remember(&mut self, node: Node<'_>, ty: ValueType) {
+        if matches!(
+            self.states.at(node),
+            TypeState::Failed | TypeState::Never | TypeState::Later(_)
+        ) {
+            return;
+        }
+        self.states.set(node, TypeState::Known(ty));
+        self.observe_expression(node);
+    }
+
+    fn remember_pending(&mut self, node: Node<'_>, pending: Pending) {
+        if matches!(
+            self.states.at(node),
+            TypeState::Failed | TypeState::Never | TypeState::Later(_)
+        ) {
+            return;
+        }
+        self.states.set(node, TypeState::Open(pending));
+        self.observe_expression(node);
+    }
+
+    fn observe_expression(&mut self, node: Node<'_>) {
+        if matches!(node.kind(), NodeKind::Name | NodeKind::Literal)
+            && self.literals.site(node).is_none()
+        {
+            self.states
+                .observe(node.range(), Site::Expression(node.id()));
+        }
+    }
+
+    fn type_state(&self, node: Node<'_>) -> TypeState {
+        self.states.at(node).resolve(&self.inference)
+    }
+
+    fn has_failure(&self, node: Node<'_>) -> bool {
+        matches!(self.type_state(node), TypeState::Failed)
+    }
+
+    fn mark_failed(&mut self, node: Node<'_>) {
+        self.states.set(node, TypeState::Failed);
+    }
+
+    fn check_annotation(&mut self, annotation: Node<'a>) {
+        let mut pending = vec![annotation];
+        let mut failed = false;
+        while let Some(node) = pending.pop() {
+            self.states.set(node, TypeState::NoValue);
+            if node.kind() == NodeKind::Name
+                && !builtin(node.text())
+                && self.local(node.text()).is_none()
+                && !self.headers.contains_key(node.text())
+                && !has_syntax_error(node, self.syntax_errors)
+            {
+                self.checked.diagnostics.push(
+                    Diagnostic::error("M2002", format!("Unknown name {}", node.text()))
+                        .at(Span::new(self.source, node.range())),
+                );
+                self.mark_failed(node);
+                failed = true;
+            }
+            pending.extend(nodes(node));
+        }
+        if failed {
+            self.mark_failed(annotation);
+        }
+    }
+
+    fn complete_states(&mut self, declaration: Node<'a>) {
+        let missing = self.states.missing(&self.inference);
+        debug_assert!(
+            missing.is_empty(),
+            "value without a type state at {:?} in {}: {:?}",
+            missing.first(),
+            self.source.name(),
+            missing.first().map(|range| {
+                let start = range.start.saturating_sub(declaration.range().start) as usize;
+                let end = range.end.saturating_sub(declaration.range().start) as usize;
+                declaration.text().get(start..end).unwrap_or("")
+            })
+        );
+        self.checked
+            .undecided
+            .extend(missing.into_iter().map(|range| crate::Undecided {
+                range,
+                module: "none",
+            }));
+    }
+
+    fn never(&self, node: Node<'_>) -> bool {
+        matches!(self.type_state(node), TypeState::Never)
+    }
+
+    fn finish(
+        &mut self,
+        node: Node<'a>,
+        bind_after: Option<Token<'a>>,
+        expected: Option<&context::Expected>,
+        postfix: Option<ValueType>,
+        reachable: bool,
+        comprehension_key: Option<Node<'a>>,
+    ) {
+        if (node.kind() == NodeKind::Assignment || bind_after.is_some())
+            && has_syntax_error(node, self.syntax_errors)
+        {
+            if let Some(name) = bind_after
+                && damaged_initializer(node, self.syntax_errors).is_some()
+            {
+                self.recover_binding(node.kind(), name);
+            }
+            return;
+        }
+        if node.kind() == NodeKind::Assignment {
+            if self.constant_assignment(node) {
+                return;
+            }
+            if bind_after.is_none() {
+                self.fixed_assignment(node, reachable);
+            }
+        }
+        if let Some(name) = bind_after {
+            let mut children = nodes(node);
+            let Some(kind) = self.binding_kind(name) else {
+                return;
+            };
+            if node.kind() == NodeKind::Field {
+                let ty = children
+                    .next()
+                    .and_then(|annotation| self.types.annotation(annotation));
+                let known = children
+                    .next()
+                    .and_then(|value| self.initializer_value(name, value, ty.as_deref()?));
+                if kind == BindingKind::Constant && !tokens(node).any(|token| token.text() == "=") {
+                    self.checked.diagnostics.push(
+                        Diagnostic::error(
+                            "M2006",
+                            format!("Constant {} needs an initializer", name.text()),
+                        )
+                        .at(Span::new(self.source, name.range())),
+                    );
+                }
+                self.declare(name, kind, ty);
+                if let Some(binding) = self
+                    .scopes
+                    .last_mut()
+                    .and_then(|scope| scope.get_mut(name.text()))
+                    && binding
+                        .origin
+                        .is_some_and(|origin| origin.range() == name.range())
+                {
+                    binding.known = known.filter(|_| kind == BindingKind::Constant);
+                }
+            } else if let Some(rhs) = children.nth(1) {
+                self.assign(name, kind, rhs);
+            }
+        }
+        let ty = match node.kind() {
+            NodeKind::Chain => postfix,
+            NodeKind::Paren | NodeKind::Prefix => nodes(node).next().and_then(|value| {
+                if node.kind() == NodeKind::Prefix
+                    && let Some(module) = values::prefix_module(node)
+                {
+                    self.leave_to(node, module);
+                    return None;
+                }
+                self.wrapped_literal(node, value);
+                if node.kind() == NodeKind::Paren {
+                    if let Some(origin) = self.origins.get(&value.id()).copied() {
+                        self.origins.insert(node.id(), origin);
+                    }
+                    if let TypeState::Open(pending) = self.states.at(value) {
+                        self.remember_pending(node, pending);
+                    }
+                } else if self.defer_value(node, [value], move |body| {
+                    body.unary_or_paren(node, value, reachable)
+                }) {
+                    return None;
+                }
+                self.unary_or_paren(node, value, reachable)
+            }),
+            NodeKind::Literal if node.text() == "None" => {
+                self.leave_to(node, "M6");
+                None
+            }
+            NodeKind::Literal => self.literal(node),
+            NodeKind::Binary if values::logical(node).is_some() => {
+                if self.defer_value(node, nodes(node), move |body| body.check_logic(node)) {
+                    None
+                } else {
+                    self.check_logic(node)
+                }
+            }
+            NodeKind::Binary => {
+                if let TypeState::Later(module) = self.first_later(nodes(node)) {
+                    self.hold_peer_literals(nodes(node), module);
+                    self.leave_to(node, module);
+                    return;
+                }
+                let expected = expected
+                    .filter(|expected| !matches!(expected.direct, context::Direct::Compound { .. }))
+                    .map(|expected| expected.ty.clone());
+                let late_expected = expected.clone();
+                if tokens(node).all(|token| arithmetic::arithmetic_action(token.text()).is_some())
+                    && self.defer_value(node, nodes(node), move |body| {
+                        body.arithmetic_type(node, late_expected.as_deref(), reachable)
+                    })
+                {
+                    for operand in nodes(node) {
+                        self.literals.hold(operand);
+                    }
+                    None
+                } else {
+                    self.arithmetic_type(node, expected.as_deref(), reachable)
+                }
+            }
+            NodeKind::Comparison
+                if !matches!(
+                    self.type_state(node),
+                    TypeState::Later(_) | TypeState::Open(_)
+                ) =>
+            {
+                Some("bool".into())
+            }
+            NodeKind::Conditional
+            | NodeKind::Match
+            | NodeKind::List
+            | NodeKind::Set
+            | NodeKind::Tuple
+            | NodeKind::Dict => self.finish_value(node, expected),
+            NodeKind::Generator => self.finish_generator(node, comprehension_key, expected),
+            NodeKind::If | NodeKind::ElseIf | NodeKind::While => {
+                if let Some(condition) = nodes(node).next() {
+                    self.check_condition(condition);
+                }
+                None
+            }
+            NodeKind::Arm | NodeKind::Clause => {
+                if let Some(condition) = conditions::guard(node) {
+                    self.check_condition(condition);
+                }
+                None
+            }
+            NodeKind::Break | NodeKind::Continue => {
+                self.check_loop_jump(node);
+                None
+            }
+            NodeKind::Function if declaration_name(node).is_none() => {
+                let ty = context::function_values(node).0.and_then(|_| {
+                    Signature::read(node, self.types, self.syntax_errors, |name| {
+                        self.local(name).is_some()
+                    })?
+                    .callable_type
+                });
+                if ty.is_none() {
+                    self.leave_to(node, "M10");
+                }
+                ty
+            }
+            NodeKind::Closure => {
+                self.leave_to(node, "M10");
+                None
+            }
+            NodeKind::Launch => {
+                self.leave_to(node, "M19");
+                None
+            }
+            NodeKind::Interpolated => Some("str".into()),
+            NodeKind::Parameter => {
+                self.check_default(node);
+                None
+            }
+            _ => None,
+        };
+        if let Some(ty) = ty {
+            self.remember(node, ty);
+        } else {
+            self.inherit_undecided(node);
+        }
+        if let Some(expected) = expected {
+            self.select_literal(node, expected);
+            if expected.constrains_list() {
+                self.apply_list_context(node, &expected.ty, expected.origin.clone());
+            }
+        }
+        if value_expression(node) {
+            self.states.expect(node);
+            self.evaluate(node, None);
+        } else if matches!(self.states.at(node), TypeState::Missing) {
+            self.states.set(node, TypeState::NoValue);
+        }
+    }
+
+    fn recover_binding(&mut self, declaration: NodeKind, name: Token<'a>) {
+        // A failed replacement does not change the existing binding's type.
+        if declaration == NodeKind::Assignment
+            && (self.local(name.text()).is_some()
+                || self
+                    .headers
+                    .get(name.text())
+                    .is_some_and(|header| header.constant))
+        {
+            return;
+        }
+        if let Some(kind) = self.binding_kind(name) {
+            self.declare(name, kind, None);
+            if let Some(binding) = self
+                .scopes
+                .last_mut()
+                .and_then(|scope| scope.get_mut(name.text()))
+                && binding
+                    .origin
+                    .is_some_and(|origin| origin.range() == name.range())
+            {
+                binding.state = TypeState::Failed;
+                self.save_binding_use(name, TypeState::Failed);
+            }
+        }
+    }
+
+    fn finish_value(
+        &mut self,
+        node: Node<'a>,
+        expected: Option<&context::Expected>,
+    ) -> Option<ValueType> {
+        let values: Vec<_> = match node.kind() {
+            NodeKind::Match => conditions::match_values(node).collect(),
+            NodeKind::Dict => collections::dictionary_operands(node).collect(),
+            _ => nodes(node).collect(),
+        };
+        if matches!(
+            node.kind(),
+            NodeKind::Conditional | NodeKind::Match | NodeKind::List | NodeKind::Set
+        ) && let TypeState::Later(module) = self.first_later(values.iter().copied())
+        {
+            self.hold_peer_literals(values.iter().copied(), module);
+        }
+        self.constrain_value_items(node, expected, &values);
+        if self.list_shape_conflict(node, expected, &values) {
+            self.mark_failed(node);
+            return None;
+        }
+        if self.open_list_literal(node, expected, &values) {
+            return None;
+        }
+        let late_expected = expected.cloned();
+        if self.defer_value(node, values.iter().copied(), move |body| {
+            body.value_type(node, late_expected.as_ref())
+        }) {
+            for value in values {
+                self.literals.hold(value);
+            }
+            None
+        } else {
+            self.value_type(node, expected)
+        }
+    }
+
+    fn constrain_value_items(
+        &mut self,
+        node: Node<'a>,
+        expected: Option<&context::Expected>,
+        values: &[Node<'a>],
+    ) {
+        let expected = expected
+            .filter(|expected| !matches!(expected.direct, context::Direct::Compound { .. }));
+        let mut peers = values.iter().copied().filter(|value| {
+            node.kind() != NodeKind::Conditional
+                || values.get(1).is_none_or(|test| test.id() != value.id())
+        });
+        let inherited = match node.kind() {
+            NodeKind::Conditional | NodeKind::Match => {
+                expected.map(|expected| expected.ty.as_ref())
+            }
+            NodeKind::List | NodeKind::Set => expected
+                .and_then(|expected| collections::bracket_element(node.kind(), &expected.ty)),
+            _ => return,
+        };
+        let context = match inherited {
+            Some(ty) => Some((
+                ValueType::from(ty),
+                expected.and_then(|expected| expected.origin.clone()),
+            )),
+            None => peers.clone().find_map(|peer| match self.type_state(peer) {
+                TypeState::Known(ty) => Some((ty, Some(peer.range()))),
+                _ => None,
+            }),
+        };
+        if let Some((ty, origin)) = context.filter(|(ty, _)| list_element(ty).is_some()) {
+            for value in &mut peers {
+                self.apply_list_context(value, &ty, origin.clone());
+            }
+        }
+    }
+
+    fn value_type(
+        &mut self,
+        node: Node<'a>,
+        expected: Option<&context::Expected>,
+    ) -> Option<ValueType> {
+        match node.kind() {
+            NodeKind::Conditional => self.conditional_type(node, expected),
+            NodeKind::Match => self.match_value_type(node, expected),
+            NodeKind::List | NodeKind::Set | NodeKind::Tuple => {
+                self.collection_literal(node, expected)
+            }
+            NodeKind::Dict => self.dictionary_literal(node, expected),
+            _ => None,
+        }
+    }
+
+    fn binding_kind(&mut self, name: Token<'a>) -> Option<BindingKind> {
+        match value_name(name.text()) {
+            ValueName::Constant => Some(BindingKind::Constant),
+            ValueName::Variable => Some(BindingKind::Variable),
+            ValueName::Discard => None,
+            ValueName::Invalid => {
+                self.checked.diagnostics.push(
+                    Diagnostic::error("M2005", format!("Invalid binding name {}", name.text()))
+                        .at(Span::new(self.source, name.range())),
+                );
+                None
+            }
+        }
+    }
+
+    fn assign(&mut self, name: Token<'a>, kind: BindingKind, rhs: Node<'a>) {
+        let expected = self.local(name.text()).and_then(|binding| {
+            match binding.state.resolve(&self.inference) {
+                TypeState::Known(ty) => Some(ty),
+                _ => None,
+            }
+        });
+        let value = multiple::Part::Direct(rhs).value(self, expected.as_deref());
+        self.assign_value(name, kind, value);
+    }
+
+    fn assign_value(&mut self, name: Token<'a>, kind: BindingKind, value: multiple::Value) {
+        let spelling = name.text();
+        if spelling == "_" {
+            return;
+        }
+        let scope = self
+            .scopes
+            .iter()
+            .rposition(|scope| scope.contains_key(spelling));
+        let current = scope.and_then(|scope| {
+            match self.scopes[scope][spelling].state.resolve(&self.inference) {
+                TypeState::Known(ty) => Some(ty),
+                _ => None,
+            }
+        });
+        let multiple::Value {
+            ty,
+            known,
+            pending,
+            failed,
+            converted,
+            empty_list,
+            site,
+            later,
+        } = value;
+        if let Some(scope) = scope {
+            let binding = &self.scopes[scope][spelling];
+            let captured = scope < self.first_scope;
+            let can_retype = !captured && binding.kind == BindingKind::Variable;
+            let prior = match binding.state {
+                TypeState::Open(input) => Some(input),
+                _ => None,
+            };
+            let may_fill = matches!(binding.state, TypeState::Missing);
+            let origin = if captured {
+                binding.origin
+            } else {
+                binding.type_origin.or(binding.origin)
+            };
+            let retyping = can_retype && converted;
+            if !failed && !retyping {
+                let prior_open = prior.filter(|&pending| self.inference.known(pending).is_none());
+                let value_open = pending
+                    .filter(|&pending| ty.is_none() && self.inference.known(pending).is_none());
+                if let Some(list) =
+                    prior_open.filter(|&pending| self.inference.is_open_list(pending))
+                {
+                    if let Some(actual) = ty.as_deref().filter(|_| !empty_list) {
+                        if let Some(shape) = self.inference.incompatible_list(list, actual) {
+                            self.inference.report_type_error(list);
+                            self.assignment_error(spelling, name.range(), &shape, actual, origin);
+                            return;
+                        }
+                        if let Some(element) = list_element(actual) {
+                            self.inference.give_element(
+                                list,
+                                element.into(),
+                                site.unwrap_or_else(|| name.range()),
+                            );
+                        }
+                    } else if let Some(other) = value_open
+                        && !self.inference.unify_lists(list, other)
+                    {
+                        self.defer_binding_write(
+                            name,
+                            origin,
+                            current.clone(),
+                            prior_open,
+                            ty.clone(),
+                            value_open,
+                        );
+                    }
+                } else if prior_open.is_some() || value_open.is_some() {
+                    self.defer_binding_write(
+                        name,
+                        origin,
+                        current.clone(),
+                        prior_open,
+                        ty.clone(),
+                        value_open,
+                    );
+                }
+            }
+            if let Some(expected) = &current
+                && let Some(actual) = &ty
+                && actual != expected
+                && !failed
+                && !retyping
+            {
+                self.assignment_error(spelling, name.range(), expected, actual, origin);
+                return;
+            }
+            // Keep checking with the target type of a failed direct conversion.
+            if can_retype
+                && let Some(ty) = ty
+                && (retyping || (!failed && may_fill))
+            {
+                self.before_change(scope, spelling);
+                let binding = self.scopes[scope]
+                    .get_mut(spelling)
+                    .expect("existing binding");
+                if current.as_ref() != Some(&ty) && retyping {
+                    binding.type_origin = Some(name);
+                }
+                binding.state = TypeState::Known(ty);
+            }
+            let binding = &self.scopes[scope][spelling];
+            let ty = match binding.state.resolve(&self.inference) {
+                TypeState::Known(ty) => Some(ty),
+                _ => None,
+            };
+            let origin = binding.origin.map(|origin| origin.range().start);
+            let site = self.save_binding_use(name, binding.state.clone());
+            let operation = if !failed && retyping && ty != current {
+                OperationKind::Retype
+            } else {
+                OperationKind::Assign
+            };
+            self.operation(operation, name.range(), origin, OperationType::At(site));
+        } else if !self
+            .headers
+            .get(spelling)
+            .is_some_and(|header| header.constant)
+        {
+            self.declare(
+                name,
+                kind,
+                if failed || pending.is_some() {
+                    None
+                } else {
+                    ty
+                },
+            );
+            if let Some(binding) = self
+                .scopes
+                .last_mut()
+                .and_then(|scope| scope.get_mut(spelling))
+            {
+                if failed {
+                    binding.state = TypeState::Failed;
+                } else if let Some(pending) = pending {
+                    binding.state = TypeState::Open(pending);
+                }
+                binding.known = (kind == BindingKind::Constant).then_some(known).flatten();
+            }
+            if let Some(state) = self
+                .declared_here(name)
+                .map(|binding| binding.state.clone())
+            {
+                self.save_binding_use(name, state);
+            }
+            if let Some(pending) = pending {
+                self.inference.name_list(pending, name);
+            } else if !failed && let Some(module) = later {
+                self.defer_binding(name, module);
+            }
+        }
+    }
+
+    fn defer_binding_write(
+        &mut self,
+        name: Token<'a>,
+        origin: Option<Token<'a>>,
+        expected: Option<ValueType>,
+        prior: Option<Pending>,
+        supplied: Option<ValueType>,
+        rhs: Option<Pending>,
+    ) {
+        if (expected.is_none() && prior.is_none())
+            || (supplied.is_none() && rhs.is_none())
+            || prior
+                .zip(rhs)
+                .is_some_and(|(a, b)| self.inference.same_type(a, b))
+        {
+            return;
+        }
+        self.defer(prior.into_iter().chain(rhs), move |body| {
+            let expected = expected.or_else(|| body.inference.known(prior?))?;
+            let actual = supplied.or_else(|| body.inference.known(rhs?))?;
+            if actual != expected {
+                body.assignment_error(name.text(), name.range(), &expected, &actual, origin);
+            }
+            None
+        });
+    }
+
+    fn collect_list_evidence(&mut self, node: Node<'a>) {
+        let mut parts = nodes(node);
+        let Some(receiver) = parts.next() else { return };
+        let Some(operation) = parts.next() else {
+            return;
+        };
+        let TypeState::Open(pending) = self.states.at(receiver) else {
+            return;
+        };
+        let Some(member) = words(operation)
+            .next()
+            .filter(|word| operation.kind() == NodeKind::Member && word.text() == "append")
+        else {
+            return;
+        };
+        let Some(arguments) = parts
+            .next()
+            .filter(|args| args.kind() == NodeKind::Arguments)
+        else {
+            return;
+        };
+        if !self.has_failure(arguments)
+            && !self.check_builtin_arguments(member, arguments, builtins::APPEND)
+        {
+            return;
+        }
+        let Some(evidence) = builtins::append_argument(arguments) else {
+            return;
+        };
+        self.element_evidence(pending, evidence);
+    }
+
+    fn element_evidence(&mut self, receiver: Pending, value: Node<'a>) {
+        if let TypeState::Later(module) = self.type_state(value) {
+            self.inference.list_may_need(receiver, module);
+            return;
+        }
+        let failed = self.has_failure(value);
+        let input = match self.type_state(value) {
+            TypeState::Open(pending) => Some(pending),
+            _ => None,
+        };
+        let empty = value.kind() == NodeKind::List
+            && nodes(value).next().is_none()
+            && !matches!(self.type_state(value), TypeState::Known(_));
+        if !failed && (empty || input.is_some()) && self.inference.nest(receiver, input, value) {
+            if empty && let Some(element) = self.inference.element(receiver) {
+                self.remember_pending(value, element);
+            }
+            return;
+        }
+        if let Some(input) = input {
+            self.inference.depend(receiver, input, value);
+        } else {
+            let ty = match self.type_state(value) {
+                TypeState::Known(ty) => Some(ty),
+                _ => None,
+            };
+            self.inference
+                .constrain(receiver, value, ty, failed, self.source, self.checked);
+        }
+    }
+
+    fn hint_list_input(&mut self, value: Node<'_>, module: &'static str) {
+        if let TypeState::Open(input) = self.states.at(value) {
+            self.inference.list_may_need(input, module);
+        }
+    }
+}
+
+fn argument_value(argument: Node<'_>) -> Option<Node<'_>> {
+    if argument.kind() == NodeKind::Argument {
+        nodes(argument).next()
+    } else {
+        Some(argument)
+    }
+}
+
+pub(super) fn list_element(ty: &str) -> Option<&str> {
+    ty.strip_prefix("list[")?.strip_suffix(']')
+}
+
+fn annotated_value(node: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+    if node.kind() == NodeKind::Constant && !tokens(node).any(|token| token.text() == ":") {
+        return None;
+    }
+    let mut parts = nodes(node).filter(|part| part.kind() != NodeKind::Attribute);
+    Some((parts.next()?, parts.next()?))
+}
+
+fn annotation_child(parent: Node<'_>, node: Node<'_>) -> bool {
+    use NodeKind::*;
+    let first = || nodes(parent).find(|part| !matches!(part.kind(), Attribute | Generics | Suite));
+    let is_node = |part: Node<'_>| part.id() == node.id();
+    match parent.kind() {
+        Function => context::function_values(parent).0.is_some_and(is_node),
+        Field | Parameter | Type | Alias => first().is_some_and(is_node),
+        Constant => tokens(parent).any(|token| token.text() == ":") && first().is_some_and(is_node),
+        Record | Component | Trait | Impl => !matches!(node.kind(), Attribute | Generics | Suite),
+        _ => false,
+    }
+}
+
+fn value_expression(node: Node<'_>) -> bool {
+    use NodeKind::*;
+    matches!(
+        node.kind(),
+        Literal
+            | Interpolated
+            | Paren
+            | Tuple
+            | List
+            | Set
+            | Dict
+            | Generator
+            | Chain
+            | Prefix
+            | Binary
+            | Comparison
+            | Conditional
+            | Closure
+            | Launch
+    ) || (node.kind() == Function && declaration_name(node).is_none())
+        || (node.kind() == Match && conditions::match_values(node).next().is_some())
+}
+
+fn chain_base(chain: Node<'_>, name: Node<'_>) -> bool {
+    chain.kind() == NodeKind::Chain
+        && nodes(chain)
+            .next()
+            .is_some_and(|base| base.id() == name.id())
+}
+
+fn call_base(chain: Node<'_>, name: Node<'_>) -> bool {
+    chain_base(chain, name)
+        && nodes(chain)
+            .nth(1)
+            .is_some_and(|link| link.kind() == NodeKind::Arguments)
+}
+
+fn builtin_type_name(name: &str) -> bool {
+    crate::types::scalar_type(name)
+        || matches!(
+            name,
+            "bool"
+                | "unit"
+                | "option"
+                | "result"
+                | "shared"
+                | "weak"
+                | "ptr"
+                | "cell"
+                | "atomic"
+                | "mutex"
+                | "rwlock"
+                | "array"
+                | "tuple"
+                | "list"
+                | "buffer"
+                | "slice"
+                | "dict"
+                | "set"
+                | "vec"
+                | "matrix"
+                | "tensor"
+        )
+}
+
+fn damaged_initializer(node: Node<'_>, syntax_errors: &[u32]) -> Option<u32> {
+    let start = tokens(node).find(|token| token.text() == "=")?.range().end;
+    syntax_error_in(start..node.range().end, syntax_errors).then_some(start)
+}
+
+fn evaluation_children<'a>(
+    node: Node<'a>,
+    values_start: Option<u32>,
+    comprehension_key: Option<Node<'a>>,
+) -> impl Iterator<Item = Node<'a>> {
+    let test = (node.kind() == NodeKind::Conditional)
+        .then(|| nodes(node).nth(1))
+        .flatten();
+    let mut children = nodes(node).filter(move |child| {
+        test.is_none_or(|test| test.id() != child.id())
+            && values_start.is_none_or(|start| child.range().start >= start)
+    });
+    // Comprehension clauses introduce names before the leading result runs.
+    if collections::dictionary_generator(node).is_some() {
+        children.next();
+    }
+    let result = (node.kind() == NodeKind::Generator)
+        .then(|| children.next())
+        .flatten();
+    test.into_iter()
+        .chain(children)
+        .chain(comprehension_key)
+        .chain(result)
+}
+
+fn local_binding(node: Node<'_>) -> (Option<usize>, Option<Token<'_>>) {
+    if node.kind() == NodeKind::Field {
+        return (None, words(node).next());
+    }
+    if node.kind() == NodeKind::Assignment {
+        let mut parts = node.children();
+        if let (Some(Element::Node(target)), Some(Element::Token(equal))) =
+            (parts.next(), parts.next())
+            && target.kind() == NodeKind::Name
+            && equal.text() == "="
+        {
+            return (Some(target.id()), words(target).next());
+        }
+    }
+    (None, None)
+}
+
+fn receiver_module(kind: NodeKind) -> Option<&'static str> {
+    match kind {
+        NodeKind::Component | NodeKind::Record => Some("M6"),
+        NodeKind::Trait => Some("M10"),
+        _ => None,
+    }
+}
+
+fn with_binder(node: Node<'_>) -> Option<Token<'_>> {
+    if node.kind() != NodeKind::Scope {
+        return None;
+    }
+    let mut words = words(node).skip_while(|word| word.text() == "async");
+    (words.next()?.text() == "with" && words.next()?.text() == "as")
+        .then(|| words.next())
+        .flatten()
+}
+
+fn builtin_use(name: Node<'_>, parent: Option<Node<'_>>) -> bool {
+    if name.text() != "std" {
+        return builtin(name.text());
+    }
+    // The statistical call is a prelude form, not the package name `std`.
+    parent.is_some_and(|chain| {
+        let mut parts = nodes(chain);
+        chain.kind() == NodeKind::Chain
+            && parts.next().is_some_and(|base| base.id() == name.id())
+            && parts
+                .next()
+                .is_some_and(|part| part.kind() == NodeKind::Arguments)
+    })
+}
+
+fn child(node: Node<'_>, kind: NodeKind) -> Option<Node<'_>> {
+    nodes(node).find(|node| node.kind() == kind)
+}
+
+pub(super) fn nodes(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    node.children().filter_map(|element| match element {
+        Element::Node(node) => Some(node),
+        Element::Token(_) => None,
+    })
+}
+
+pub(super) fn tokens(node: Node<'_>) -> impl Iterator<Item = Token<'_>> {
+    node.children().filter_map(|element| match element {
+        Element::Token(token) => Some(token),
+        Element::Node(_) => None,
+    })
+}
+
+pub(super) fn words(node: Node<'_>) -> impl Iterator<Item = Token<'_>> {
+    tokens(node).filter(|token| token.kind() == TokenKind::Word)
+}
+
+pub(super) fn builtin(name: &str) -> bool {
+    matches!(
+        scalar_name(name),
+        "i8" | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "f8e4m3fn"
+            | "f8e5m2"
+            | "f16"
+            | "bf16"
+            | "f32"
+            | "f64"
+            | "str"
+            | "char"
+            | "bytes"
+            | "bool"
+            | "unit"
+            | "option"
+            | "result"
+            | "shared"
+            | "weak"
+            | "ptr"
+            | "cell"
+            | "atomic"
+            | "mutex"
+            | "rwlock"
+            | "array"
+            | "tuple"
+            | "list"
+            | "buffer"
+            | "slice"
+            | "dict"
+            | "set"
+            | "vec"
+            | "matrix"
+            | "tensor"
+            | "Some"
+            | "None"
+            | "Ok"
+            | "Err"
+            | "print"
+            | "assert"
+            | "debug_assert"
+            | "panic"
+            | "sum"
+            | "mean"
+            | "median"
+            | "min"
+            | "max"
+            | "variance"
+            | "std"
+            | "try_sum"
+            | "try_mean"
+            | "try_median"
+            | "try_min"
+            | "try_max"
+            | "try_variance"
+            | "try_std"
+            | "StatsError"
+            | "len"
+            | "byte_len"
+            | "numel"
+            | "map"
+            | "get"
+            | "parse"
+            | "chars"
+            | "bytes_of"
+            | "graphemes"
+            | "linspace"
+            | "broadcast_to"
+            | "fma"
+            | "ceil_div"
+            | "trunc_div"
+            | "rem"
+            | "is_close"
+            | "eq_elements"
+            | "drop"
+            | "box"
+            | "pin"
+            | "split_at_mut"
+            | "try_borrow_regions"
+            | "replace_fields"
+            | "project"
+            | "typeof"
+            | "sizeof"
+            | "alignof"
+            | "bitcast"
+            | "Numeric"
+            | "Ordered"
+            | "Device"
+            | "Send"
+            | "Sync"
+            | "Pure"
+            | "Deterministic"
+            | "ArithmeticError"
+            | "BorrowError"
+            | "ConstraintError"
+            | "ConversionError"
+            | "DeviceError"
+            | "checked"
+            | "wrapping"
+            | "saturating"
+            | "memory"
+            | "global_id"
+            | "barrier"
+            | "workgroup_array"
+    )
+}

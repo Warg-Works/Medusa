@@ -1,0 +1,125 @@
+//! Store the type state at each source expression, without guessing a missing type.
+
+use crate::{
+    inference::{Inference, Pending},
+    types::ValueType,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
+use syntax::Node;
+
+/// A value's state before the graph and occurrence table are published.
+#[derive(Clone)]
+pub(super) enum TypeState {
+    Known(ValueType),
+    Open(Pending),
+    Failed,
+    Never,
+    Later(&'static str),
+    NoValue,
+    Missing,
+}
+
+impl TypeState {
+    pub(super) fn resolve(&self, inference: &Inference<'_>) -> Self {
+        match self {
+            Self::Open(pending) if inference.failed(*pending) => Self::Failed,
+            Self::Open(pending) => inference
+                .known(*pending)
+                .map_or_else(|| self.clone(), Self::Known),
+            _ => self.clone(),
+        }
+    }
+
+    pub(super) fn final_state(&self, inference: &Inference<'_>) -> Self {
+        match self.resolve(inference) {
+            Self::Open(pending) => inference
+                .final_module(pending)
+                .map_or(Self::Open(pending), Self::Later),
+            state => state,
+        }
+    }
+}
+
+/// A stable reference independent of changes to a local binding.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Site {
+    Expression(usize),
+    Binding(u32),
+    Literal(u32),
+}
+
+/// Values and the source occurrences that read them at the end of the walk.
+#[derive(Default)]
+pub(super) struct States {
+    values: HashMap<Site, (Range<u32>, TypeState)>,
+    occurrences: HashMap<u32, (Range<u32>, Site)>,
+    expected_values: HashSet<Site>,
+}
+
+impl States {
+    pub(super) fn expect(&mut self, node: Node<'_>) {
+        let site = Site::Expression(node.id());
+        self.values
+            .entry(site)
+            .or_insert_with(|| (node.range(), TypeState::Missing));
+        self.expected_values.insert(site);
+    }
+
+    pub(super) fn missing(&self, inference: &Inference<'_>) -> Vec<Range<u32>> {
+        let mut missing: Vec<_> = self
+            .expected_values
+            .iter()
+            .filter_map(|site| {
+                let (range, state) = &self.values[site];
+                matches!(state.final_state(inference), TypeState::Missing).then(|| range.clone())
+            })
+            .collect();
+        missing.sort_unstable_by_key(|range| (range.start, range.end));
+        missing
+    }
+
+    pub(super) fn at(&self, node: Node<'_>) -> TypeState {
+        self.value(Site::Expression(node.id()))
+    }
+
+    pub(super) fn value(&self, site: Site) -> TypeState {
+        self.values
+            .get(&site)
+            .map_or(TypeState::Missing, |(_, state)| state.clone())
+    }
+
+    pub(super) fn set(&mut self, node: Node<'_>, state: TypeState) {
+        self.set_site(Site::Expression(node.id()), node.range(), state);
+    }
+
+    pub(super) fn set_site(&mut self, site: Site, range: Range<u32>, state: TypeState) {
+        self.values.insert(site, (range, state));
+    }
+
+    pub(super) fn observe(&mut self, range: Range<u32>, site: Site) {
+        self.occurrences.insert(range.start, (range, site));
+    }
+
+    pub(super) fn publish(&self, inference: &Inference<'_>, checked: &mut crate::Checked) {
+        for (range, site) in self.occurrences.values() {
+            if let TypeState::Known(ty) = self.value(*site).final_state(inference) {
+                checked.occurrences.record(range.clone(), ty);
+            }
+        }
+    }
+
+    pub(super) fn later<'a>(
+        &'a self,
+        inference: &'a Inference<'_>,
+    ) -> impl Iterator<Item = (Range<u32>, &'static str)> + 'a {
+        self.values
+            .values()
+            .filter_map(move |(range, state)| match state.final_state(inference) {
+                TypeState::Later(module) => Some((range.clone(), module)),
+                _ => None,
+            })
+    }
+}

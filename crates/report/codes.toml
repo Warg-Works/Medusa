@@ -80,6 +80,126 @@ example = "Source is not formatted"
 meaning = "An interpolated string contains an unpaired closing brace."
 example = "Unpaired brace '}'"
 
+[M2001]
+meaning = "An assignment or mutating operation writes through a constant binding."
+example = "Cannot reassign NUM"
+
+[M2002]
+meaning = "No visible declaration defines the name."
+example = "Unknown name total"
+
+[M2003]
+meaning = "A later declaration conflicts with an earlier declaration of the same name."
+example = "Duplicate declaration of f"
+
+[M2004]
+meaning = "A transparent alias cannot be expanded."
+example = "Alias A expands to itself"
+
+[M2005]
+meaning = "A value declaration uses a name that is not allowed for its binding."
+example = "Module value local needs a constant name"
+
+[M2006]
+meaning = "A constant does not have a valid initializer."
+example = "Initializer for VALUES must be a compile-time value without mutable storage"
+
+[M2007]
+meaning = "The available constraints do not determine a type."
+example = "Cannot infer the element type of values"
+
+[M2008]
+meaning = "Two constraints require incompatible types."
+example = "Element of items has type bool, expected i64"
+
+[M2009]
+meaning = "A value does not have the named member."
+example = "Type Walk has no member speed"
+
+[M2010]
+meaning = "A literal cannot be represented in the required scalar type."
+example = "Literal does not fit u8"
+
+[M2011]
+meaning = "The operands have no permitted lossless arithmetic type."
+example = "Adding i64 and f32 could lose precision"
+
+[M2012]
+meaning = "A reachable integer operation exceeds its type's bounds."
+example = "255 + 1 exceeds the u8 maximum of 255"
+
+[M2013]
+meaning = "An explicit type conversion is invalid."
+example = "Value is not representable in u8 under this conversion from i64"
+
+[M2014]
+meaning = "The operand kinds do not match the operator."
+example = "/ requires a floating operand, found i64 and i64"
+
+[M2015]
+meaning = "An integer operation has a zero divisor."
+example = "// cannot use a divisor of 0"
+
+[M2016]
+meaning = "The shift count is outside the width of the left operand."
+example = "Shift count 8 is outside 0 through 7 for u8"
+
+[M2017]
+meaning = "An integer exponent is negative."
+example = "Integer exponent -1 must not be negative"
+
+[M2018]
+meaning = "A value cannot be indexed or iterated, or an index or slice bound is invalid."
+example = "Cannot iterate a value of type i64"
+
+[M2021]
+meaning = "The visible value is not callable."
+example = "Cannot call sum because its type is f64"
+
+[M2022]
+meaning = "A required positional parameter follows one with a default."
+example = "Required positional parameter b follows an optional parameter"
+
+[M2023]
+meaning = "A parameter default is not a pure compile-time expression of its declared type."
+example = "Default for n has type bool, expected int"
+
+[M2024]
+meaning = "An argument is missing or cannot bind to the declared parameters."
+example = "Missing required argument size"
+
+[M2025]
+meaning = "An argument has a type incompatible with its parameter."
+example = "Argument x has type bool, expected int"
+
+[M2026]
+meaning = "A reachable exit does not return the declared result type."
+example = "Function f returns bool, expected int"
+
+[M2027]
+meaning = "A break or continue has no enclosing loop in the same function or closure."
+example = "break requires a loop in this body"
+
+[M2030]
+meaning = "The assignment does not fit its destination type and cannot change it."
+example = "Cannot assign bool to n of type i64"
+
+[M2031]
+meaning = "Control-flow paths do not agree about the type of a binding or result."
+example = "num has different types after this if"
+
+[M2032]
+meaning = "A condition is not Boolean."
+example = "Condition requires bool, found i64"
+
+[M2033]
+meaning = "The arms of a conditional or match expression do not have compatible types."
+example = "Conditional expression has arms of type i64 and bool"
+
+[M2034]
+meaning = "Assignment targets do not match the number or shape of the supplied values."
+example = "Different numbers of assignment targets and values"
+
 [M6001]
 meaning = "The native library and compiler disagree on a required version."
 example = "The native library has LLVM 22.1, but Medusa needs LLVM 23.1."
@@ -115,6 +235,14 @@ example = "Cannot create target/dev/x86_64-linux."
 [M8004]
 meaning = "Medusa could not read the specified source file."
 example = 'Cannot read source file "main.dusa"'
+
+[M8005]
+meaning = "The source uses a recognized construct reserved for a later milestone."
+example = "@proc_macro is unsupported in this release"
+
+[M8006]
+meaning = "The attribute name is not recognized in this context."
+example = "Unknown attribute @vertx"
 
 [M9001]
 meaning = "The native compiler child process ended without a complete response."

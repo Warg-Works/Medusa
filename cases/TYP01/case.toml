@@ -1,0 +1,18 @@
+id = "TYP01"
+requirement = "FR-3"
+gate = 2
+level = ""
+
+[[run]]
+command = ["check", "main.dusa"]
+exit = 1
+stdout = ""
+stderr = ["error[M2031]: num has different types after this if", "--> main.dusa:3:5", "main.dusa:2:5", "main.dusa:4:9"]
+
+[[run]]
+command = ["check", "main.dusa"]
+exit = 1
+stdout = ""
+codes = ["M2031"]
+at = ["main.dusa:3:5"]
+related = [["main.dusa:2:5","main.dusa:4:9"]]

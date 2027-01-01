@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 backend = { path = "../backend" }
+check = { path = "../check" }
 plan = { path = "../plan" }
 report = { path = "../report" }
 syntax = { path = "../syntax" }

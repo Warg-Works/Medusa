@@ -1,0 +1,386 @@
+//! Collect function contracts and check parameter defaults at their declaration.
+
+use super::{
+    BindingKind, Body, annotated_value, child, context::function_values, file_function, nodes,
+    tokens, words,
+};
+use crate::states::TypeState;
+use crate::{
+    declarations::compile_time,
+    has_syntax_error, intact_parameters,
+    types::{TypeNames, ValueType},
+};
+use report::{Diagnostic, Span};
+use std::{collections::HashSet, ops::Range};
+use syntax::{Node, NodeKind, Token};
+
+/// How a named declaration can receive a supplied argument.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Passing {
+    PositionalOnly,
+    Either,
+    Variadic,
+    NamedOnly,
+}
+
+/// A parameter and the source of its annotation and optional default.
+pub(super) struct Parameter<'a> {
+    pub(super) name: Token<'a>,
+    pub(super) annotation: Node<'a>,
+    access: Option<Token<'a>>,
+    pub(super) ty: Option<ValueType>,
+    pub(super) generic: bool,
+    failed_type: bool,
+    pub(super) passing: Passing,
+    pub(super) default: Option<Node<'a>>,
+}
+
+/// A callable contract independent of the outcome of checking its body.
+pub(super) struct Signature<'a> {
+    pub(super) parameters: Vec<Parameter<'a>>,
+    pub(super) result: Option<ValueType>,
+    pub(super) callable_type: Option<ValueType>,
+    pub(super) generic: bool,
+    pub(super) failed_type: bool,
+}
+
+impl<'a> Signature<'a> {
+    pub(super) fn read(
+        function: Node<'a>,
+        types: &TypeNames<'_>,
+        errors: &[u32],
+        in_scope: impl Fn(&str) -> bool,
+    ) -> Option<Self> {
+        let parameters = child(function, NodeKind::Parameters)?;
+        if !intact_parameters(parameters, errors) {
+            return None;
+        }
+        let slash = nodes(parameters)
+            .find(|&node| tokens(node).any(|token| token.text() == "/"))
+            .map(|node| node.range().start);
+        let mut named_only = false;
+        let mut entries = Vec::new();
+        let generics: HashSet<_> = child(function, NodeKind::Generics)
+            .into_iter()
+            .flat_map(nodes)
+            .filter_map(|item| words(item).next().map(Token::text))
+            .collect();
+        let local = |name: &str| generics.contains(name) || in_scope(name);
+        for node in nodes(parameters) {
+            let star = tokens(node).any(|token| token.text() == "*");
+            let passing = if star {
+                Passing::Variadic
+            } else if named_only {
+                Passing::NamedOnly
+            } else if slash.is_some_and(|slash| node.range().start < slash) {
+                Passing::PositionalOnly
+            } else {
+                Passing::Either
+            };
+            named_only |= star;
+            if let Some(mut entry) = Parameter::read(node, types) {
+                entry.passing = passing;
+                entry.generic = types.mentions(entry.annotation, &generics);
+                entries.push(entry);
+            }
+        }
+        let parameter_names: HashSet<_> = entries.iter().map(|entry| entry.name.text()).collect();
+        let known = |annotation| {
+            types.known_annotation(annotation, |name| {
+                local(name) || parameter_names.contains(name)
+            })
+        };
+        for entry in &mut entries {
+            if !known(entry.annotation) {
+                entry.ty = None;
+                entry.failed_type = true;
+            }
+        }
+        let (result, _) = function_values(function);
+        let bad_result = result.is_some_and(|node| !known(node));
+        let result = result.map_or_else(
+            || Some("unit".into()),
+            |node| (!bad_result).then(|| types.annotation(node)).flatten(),
+        );
+        let failed_type = bad_result || entries.iter().any(|entry| entry.failed_type);
+        let callable_type = if generics.is_empty() {
+            result
+                .as_deref()
+                .and_then(|result| callable_type(&entries, result))
+        } else {
+            None
+        };
+        Some(Self {
+            parameters: entries,
+            result,
+            callable_type,
+            generic: !generics.is_empty(),
+            failed_type,
+        })
+    }
+}
+
+impl<'a> Parameter<'a> {
+    fn read(node: Node<'a>, types: &TypeNames<'_>) -> Option<Self> {
+        let mut names = words(node);
+        let first = names.next()?;
+        let following = names.next();
+        let name = following.unwrap_or(first);
+        let mut values = nodes(node).filter(|node| node.kind() != NodeKind::Attribute);
+        let annotation = values.next()?;
+        Some(Self {
+            name,
+            annotation,
+            access: following.map(|_| first),
+            ty: types.annotation(annotation),
+            generic: false,
+            failed_type: false,
+            passing: Passing::Either,
+            default: values.next(),
+        })
+    }
+}
+
+// Callable type annotations have positional inputs, with no labels or defaults.
+fn callable_type(parameters: &[Parameter<'_>], result: &str) -> Option<ValueType> {
+    let mut text = String::from("fn(");
+    for (index, parameter) in parameters.iter().enumerate() {
+        if matches!(parameter.passing, Passing::Variadic | Passing::NamedOnly) {
+            return None;
+        }
+        if index != 0 {
+            text.push_str(", ");
+        }
+        if let Some(access) = parameter.access {
+            text.push_str(access.text());
+            text.push(' ');
+        }
+        text.push_str(parameter.ty.as_deref()?);
+    }
+    text.push_str(") -> ");
+    text.push_str(result);
+    Some(text.into())
+}
+
+impl<'a> Body<'a, '_> {
+    pub(super) fn declare_parameters(&mut self, signature: &Signature<'a>) {
+        let mut optional = None;
+        for parameter in &signature.parameters {
+            let name = parameter.name;
+            if matches!(parameter.passing, Passing::PositionalOnly | Passing::Either) {
+                if parameter.default.is_some() {
+                    optional.get_or_insert(name);
+                } else if let Some(earlier) = optional {
+                    self.checked.diagnostics.push(
+                        Diagnostic::error(
+                            "M2022",
+                            format!(
+                                "Required positional parameter {} follows an optional parameter",
+                                name.text()
+                            ),
+                        )
+                        .at(Span::new(self.source, name.range()))
+                        .with_related(
+                            "Optional parameter declared here",
+                            Span::new(self.source, earlier.range()),
+                        ),
+                    );
+                }
+            }
+            let ty = match parameter.passing {
+                Passing::Variadic => parameter
+                    .ty
+                    .as_ref()
+                    .map(|ty| format!("slice[{ty}]").into()),
+                _ => parameter.ty.clone(),
+            };
+            self.declare(name, BindingKind::Fixed, ty);
+            if parameter.failed_type
+                && let Some(binding) = self.declared_here(name)
+            {
+                binding.state = crate::states::TypeState::Failed;
+            }
+        }
+    }
+
+    pub(super) fn impure_default(&mut self, node: Node<'a>) -> Option<usize> {
+        let (annotation, value) = annotated_value(node)?;
+        let name = words(node).last()?;
+        if has_syntax_error(node, self.syntax_errors) {
+            return Some(value.id());
+        }
+        let pure = compile_time(
+            value,
+            |name| {
+                self.local(name).is_none()
+                    && !file_function(self.headers, name)
+                    && self.types.cast_target(name).is_some()
+            },
+            true,
+            |node| {
+                self.local(node.text()).is_none()
+                    && self
+                        .headers
+                        .get(node.text())
+                        .is_some_and(|header| header.constant)
+            },
+        );
+        if pure {
+            return None;
+        }
+        self.mark_failed(value);
+        self.default_error(
+            name,
+            annotation,
+            value,
+            format!(
+                "Default for {} must be a pure compile-time expression",
+                name.text()
+            ),
+        );
+        Some(value.id())
+    }
+
+    pub(super) fn check_default(&mut self, node: Node<'a>) {
+        let Some((annotation, value)) = annotated_value(node) else {
+            return;
+        };
+        if self.has_failure(value) {
+            return;
+        }
+        if let (Some(name), Some(expected)) =
+            (words(node).last(), self.types.annotation(annotation))
+            && let Some(actual) = self.type_for_contract(value, &expected)
+            && actual != expected
+        {
+            self.default_error(
+                name,
+                annotation,
+                value,
+                format!(
+                    "Default for {} has type {actual}, expected {}",
+                    name.text(),
+                    annotation.text()
+                ),
+            );
+        }
+    }
+
+    pub(super) fn apply_list_context(
+        &mut self,
+        node: Node<'_>,
+        expected: &str,
+        origin: Option<Range<u32>>,
+    ) {
+        if !self.has_failure(node)
+            && let Some(element) = super::list_element(expected)
+            && let TypeState::Open(pending) = self.type_state(node)
+        {
+            self.inference.give_element(
+                pending,
+                element.into(),
+                origin.unwrap_or_else(|| node.range()),
+            );
+        }
+    }
+
+    /// A contract can decide a whole open list, but never the result of indexing it.
+    pub(super) fn contract_input(
+        &mut self,
+        node: Node<'_>,
+        expected: &str,
+        origin: Option<Range<u32>>,
+    ) -> Option<crate::inference::Pending> {
+        self.apply_list_context(node, expected, origin);
+        let TypeState::Open(pending) = self.type_state(node) else {
+            return None;
+        };
+        Some(pending).filter(|&pending| {
+            self.inference
+                .incompatible_list(pending, expected)
+                .is_none()
+        })
+    }
+
+    pub(super) fn type_for_contract(
+        &mut self,
+        node: Node<'a>,
+        expected: &str,
+    ) -> Option<ValueType> {
+        if self.has_failure(node) {
+            return None;
+        }
+        if super::rules::literal_base(self.types, expected) == "char"
+            && let Some(ty) = self.character_literal(node)
+        {
+            self.remember(node, ty);
+        }
+        self.apply_list_context(node, expected, None);
+        if let TypeState::Known(ty) = self.type_state(node) {
+            return Some(self.fit_type(
+                node,
+                ty,
+                expected,
+                self.literals.number(node).is_some() || node.kind() == NodeKind::Literal,
+            ));
+        }
+        if !expected.is_empty() && self.bare_none(node) {
+            return Some(self.fit_type(node, "None".into(), expected, true));
+        }
+        if let TypeState::Open(pending) = self.type_state(node)
+            && let Some(shape) = self.inference.incompatible_list(pending, expected)
+        {
+            // The incompatible list shape is known, even though its element is not.
+            self.inference.report_type_error(pending);
+            return Some(shape);
+        }
+        None
+    }
+
+    fn bare_none(&self, mut node: Node<'_>) -> bool {
+        while node.kind() == NodeKind::Paren {
+            let Some(inner) = nodes(node).next() else {
+                return false;
+            };
+            node = inner;
+        }
+        matches!(node.kind(), NodeKind::Name | NodeKind::Literal)
+            && node.text() == "None"
+            && !self.origins.contains_key(&node.id())
+    }
+
+    pub(super) fn fit_type(
+        &mut self,
+        node: Node<'a>,
+        actual: ValueType,
+        expected: &str,
+        literal: bool,
+    ) -> ValueType {
+        if !expected.is_empty()
+            && actual.as_ref() != expected
+            && let super::rules::Rule::Later(module) = self.place_rule(&actual, expected, literal)
+        {
+            self.leave_to(node, module);
+            self.literals.hold(node);
+            return expected.into();
+        }
+        actual
+    }
+
+    fn default_error(
+        &mut self,
+        name: Token<'_>,
+        annotation: Node<'_>,
+        value: Node<'_>,
+        message: String,
+    ) {
+        self.checked.diagnostics.push(
+            Diagnostic::error("M2023", message)
+                .at(Span::new(self.source, value.range()))
+                .with_related(
+                    format!("Parameter {}: {}", name.text(), annotation.text()),
+                    Span::new(self.source, name.range()),
+                ),
+        );
+    }
+}

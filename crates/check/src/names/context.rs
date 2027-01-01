@@ -1,0 +1,252 @@
+//! Route expected types through value positions before visiting their operands.
+
+use super::{
+    Body, annotated_value,
+    collections::{bracket_element, dictionary_generator, tuple_items},
+    indexing::dictionary,
+    nodes, tokens, words,
+};
+use crate::states::TypeState;
+use crate::types::ValueType;
+use std::{collections::HashMap, ops::Range};
+use syntax::{Element, Node, NodeKind, Token};
+
+/// An expectation and the rule for a literal at the root of the expression.
+#[derive(Clone)]
+pub(super) struct Expected {
+    pub(super) ty: ValueType,
+    pub(super) direct: Direct,
+    pub(super) origin: Option<Range<u32>>,
+}
+
+/// Arithmetic selects its direct operands with knowledge of the other operand.
+#[derive(Clone)]
+pub(super) enum Direct {
+    Literal,
+    Operand,
+    Compound { count: bool },
+    Append,
+}
+
+/// Which immediate children take an expected type.
+pub(super) enum Route {
+    One(usize),
+    All,
+    Except(usize),
+    Items(HashMap<usize, ValueType>),
+}
+
+impl Route {
+    pub(super) fn expected(&self, node: Node<'_>, expected: &Expected) -> Option<Expected> {
+        match self {
+            Self::One(id) if *id == node.id() => Some(expected.clone()),
+            Self::All => Some(expected.clone()),
+            Self::Except(id) if *id != node.id() => Some(expected.clone()),
+            Self::Items(types) => Some(expected.for_type(types.get(&node.id())?.clone())),
+            _ => None,
+        }
+    }
+}
+
+impl Expected {
+    pub(super) fn literal(ty: ValueType) -> Self {
+        Self {
+            ty,
+            direct: Direct::Literal,
+            origin: None,
+        }
+    }
+
+    pub(super) fn at(mut self, origin: Range<u32>) -> Self {
+        self.origin = Some(origin);
+        self
+    }
+
+    pub(super) fn constrains_list(&self) -> bool {
+        matches!(self.direct, Direct::Literal | Direct::Append)
+    }
+
+    fn for_type(&self, ty: ValueType) -> Self {
+        Self {
+            ty,
+            direct: Direct::Literal,
+            origin: self.origin.clone(),
+        }
+    }
+}
+
+impl<'a> Body<'a, '_> {
+    pub(super) fn child_context(
+        &self,
+        parent: Node<'a>,
+        binding: Option<Token<'a>>,
+        inherited: Option<&Expected>,
+        result: Option<&Expected>,
+        expression_body: Option<Node<'a>>,
+        match_suite: bool,
+    ) -> Option<(Route, Expected)> {
+        use NodeKind::*;
+        Some(match parent.kind() {
+            Field | Constant | Parameter => {
+                let (annotation, value) = annotated_value(parent)?;
+                (
+                    Route::One(value.id()),
+                    Expected::literal(self.types.annotation(annotation)?)
+                        .at(words(parent).last()?.range()),
+                )
+            }
+            Function => (Route::One(expression_body?.id()), result?.clone()),
+            Return => (Route::One(nodes(parent).next()?.id()), result?.clone()),
+            Break => (
+                Route::One(nodes(parent).next()?.id()),
+                self.break_context()?,
+            ),
+            Assignment => {
+                let (target, operator, rhs) = assignment(parent)?;
+                if target.kind() != Name {
+                    return None;
+                }
+                let local = self.local(target.text())?;
+                let TypeState::Known(ty) = local.state.resolve(&self.inference) else {
+                    return None;
+                };
+                let direct = match operator.text() {
+                    "=" if binding.is_some() => Direct::Literal,
+                    op => compound(op)?,
+                };
+                (
+                    Route::One(rhs.id()),
+                    Expected {
+                        ty,
+                        direct,
+                        origin: local.type_origin.or(local.origin).map(Token::range),
+                    },
+                )
+            }
+            Paren if nodes(parent).all(|node| node.kind() != Generator) => {
+                (Route::All, operand(inherited)?)
+            }
+            Prefix
+                if tokens(parent)
+                    .next()
+                    .is_some_and(|token| token.text() == "~") =>
+            {
+                let ty = propagated(inherited)?;
+                crate::numbers::integer_type(ty)?;
+                (Route::All, Expected::literal(ty.clone()))
+            }
+            Prefix
+                if tokens(parent)
+                    .next()
+                    .is_some_and(|token| matches!(token.text(), "+" | "-")) =>
+            {
+                (Route::All, operand(inherited)?)
+            }
+            Binary if tokens(parent).all(|token| matches!(token.text(), "+" | "-" | "*")) => {
+                (Route::All, operand(inherited)?)
+            }
+            Conditional => (
+                Route::Except(nodes(parent).nth(1)?.id()),
+                inherited?.for_type(propagated(inherited)?.clone()),
+            ),
+            Match => (
+                Route::One(nodes(parent).find(|child| child.kind() == Suite)?.id()),
+                inherited?.for_type(propagated(inherited)?.clone()),
+            ),
+            Suite if match_suite => (Route::All, inherited?.clone()),
+            Arm if tokens(parent).any(|token| token.text() == "=>") => {
+                (Route::One(nodes(parent).last()?.id()), inherited?.clone())
+            }
+            List | Set => (
+                Route::All,
+                inherited?.for_type(bracket_element(parent.kind(), propagated(inherited)?)?.into()),
+            ),
+            Dict => (
+                Route::All,
+                inherited?.for_type(propagated(inherited)?.clone()),
+            ),
+            Pair => {
+                if let Some(generator) = dictionary_generator(parent) {
+                    (Route::One(generator.id()), inherited?.clone())
+                } else {
+                    let mut parts = nodes(parent);
+                    return dictionary_context(parts.next()?, parts.next(), inherited);
+                }
+            }
+            Tuple => {
+                let kinds = tuple_items(propagated(inherited)?)?;
+                let items = nodes(parent)
+                    .zip(kinds)
+                    .map(|(item, ty)| (item.id(), ty.into()))
+                    .collect();
+                (Route::Items(items), inherited?.clone())
+            }
+            Generator => (Route::One(nodes(parent).next()?.id()), inherited?.clone()),
+            Arguments | Argument => (Route::One(nodes(parent).next()?.id()), inherited?.clone()),
+            _ => return None,
+        })
+    }
+}
+
+pub(super) fn dictionary_context(
+    key: Node<'_>,
+    value: Option<Node<'_>>,
+    inherited: Option<&Expected>,
+) -> Option<(Route, Expected)> {
+    let (key_type, value_type) = dictionary(propagated(inherited)?)?;
+    let types = HashMap::from([
+        (key.id(), key_type.into()),
+        (value?.id(), value_type.into()),
+    ]);
+    Some((Route::Items(types), inherited?.clone()))
+}
+
+fn operand(inherited: Option<&Expected>) -> Option<Expected> {
+    Some(Expected {
+        ty: propagated(inherited)?.clone(),
+        direct: Direct::Operand,
+        origin: inherited?.origin.clone(),
+    })
+}
+
+fn propagated(inherited: Option<&Expected>) -> Option<&ValueType> {
+    let expected = inherited?;
+    (!matches!(expected.direct, Direct::Compound { .. })).then_some(&expected.ty)
+}
+
+pub(super) fn compound(operator: &str) -> Option<Direct> {
+    let op = operator.strip_suffix('=')?;
+    super::arithmetic::arithmetic_action(op)?;
+    Some(Direct::Compound {
+        count: matches!(op, "<<" | ">>" | "**"),
+    })
+}
+
+pub(super) fn assignment(node: Node<'_>) -> Option<(Node<'_>, Token<'_>, Node<'_>)> {
+    let mut parts = node.children();
+    match (parts.next()?, parts.next()?, parts.next()?) {
+        (Element::Node(target), Element::Token(op), Element::Node(rhs)) => Some((target, op, rhs)),
+        _ => None,
+    }
+}
+
+/// The two direct type/value children introduced by `->` and `=` respectively.
+pub(super) fn function_values(function: Node<'_>) -> (Option<Node<'_>>, Option<Node<'_>>) {
+    let mut result = None;
+    let mut body = None;
+    let mut last_token = "";
+    for part in function.children() {
+        match part {
+            Element::Token(token) => last_token = token.text(),
+            Element::Node(node) => {
+                match last_token {
+                    "->" => result = Some(node),
+                    "=" => body = Some(node),
+                    _ => {}
+                }
+                last_token = "";
+            }
+        }
+    }
+    (result, body)
+}

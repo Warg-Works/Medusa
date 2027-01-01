@@ -1,0 +1,421 @@
+//! Build source-located control flow during the type walk.
+
+use super::{Body, child, context::function_values, declaration_name, nodes, tokens};
+use crate::{
+    Recorded, has_syntax_error,
+    inference::{Inference, Pending},
+    states::{Site, States, TypeState},
+    types::ValueType,
+};
+use report::{Diagnostic, Span};
+use std::{collections::HashMap, ops::Range};
+use syntax::{Node, NodeKind};
+
+pub(super) type BlockId = usize;
+
+/// A block's successors or the reason control leaves it.
+#[allow(dead_code)]
+enum Exit {
+    Jump(BlockId),
+    Branch { yes: BlockId, no: BlockId },
+    Return(Range<u32>),
+    Stop(Range<u32>),
+    Fallthrough,
+}
+
+/// An operation recorded in evaluation order, with its source and binding identity.
+#[allow(dead_code)]
+pub(super) struct Operation {
+    block: BlockId,
+    source: Range<u32>,
+    binding: Option<u32>,
+    ty: OperationType,
+    kind: OperationKind,
+}
+
+/// A type drawn from the final state, or already selected by a guard's rule.
+pub(super) enum OperationType {
+    At(Site),
+    Resolved(Option<ValueType>),
+}
+
+/// A recorded operation or a slot reserved for work at this graph position.
+pub(super) enum GraphEntry {
+    Recorded(Operation),
+    Waiting(Pending),
+}
+
+/// Operations whose types, uses or run-time checks matter to later analyses.
+#[derive(Clone, Copy)]
+pub(super) enum OperationKind {
+    Evaluate,
+    Declare,
+    Assign,
+    Retype,
+    Write,
+    Guard,
+}
+
+/// A detached component is checked for types but does not feed live joins.
+struct Block {
+    component: BlockId,
+    reachable: bool,
+    entered: bool,
+    exit: Exit,
+}
+
+/// The retained graph of a checked body. It owns spans, not syntax borrows.
+pub(crate) struct Graph {
+    blocks: Vec<Block>,
+    operations: Vec<GraphEntry>,
+}
+
+impl Graph {
+    pub(super) fn has_operations(&self) -> bool {
+        !self.operations.is_empty()
+    }
+
+    pub(crate) fn recorded(&self) -> impl Iterator<Item = Recorded> + '_ {
+        self.operations.iter().filter_map(|entry| {
+            let GraphEntry::Recorded(operation) = entry else {
+                return None;
+            };
+            let OperationType::Resolved(ty) = &operation.ty else {
+                return None;
+            };
+            Some(Recorded {
+                range: operation.source.clone(),
+                kind: match operation.kind {
+                    OperationKind::Evaluate => "evaluate",
+                    OperationKind::Declare => "declare",
+                    OperationKind::Assign => "assign",
+                    OperationKind::Retype => "retype",
+                    OperationKind::Write => "write",
+                    OperationKind::Guard => "guard",
+                },
+                ty: ty.as_deref().map(str::to_owned),
+            })
+        })
+    }
+    pub(super) fn new() -> Self {
+        Self {
+            blocks: vec![Block {
+                component: 0,
+                reachable: true,
+                entered: true,
+                exit: Exit::Fallthrough,
+            }],
+            operations: Vec::new(),
+        }
+    }
+
+    fn block(&mut self, component: BlockId, entered: bool) -> BlockId {
+        let id = self.blocks.len();
+        self.blocks.push(Block {
+            component,
+            reachable: false,
+            entered,
+            exit: Exit::Fallthrough,
+        });
+        id
+    }
+
+    pub(super) fn detached(&mut self) -> BlockId {
+        self.block(self.blocks.len(), true)
+    }
+
+    pub(super) fn target(&mut self, origin: BlockId) -> BlockId {
+        self.block(self.blocks[origin].component, false)
+    }
+
+    pub(super) fn after(&self, target: BlockId) -> Option<BlockId> {
+        self.blocks[target].entered.then_some(target)
+    }
+
+    pub(super) fn reachable(&self, block: BlockId) -> bool {
+        self.blocks[block].reachable
+    }
+
+    fn incoming(&mut self, from: BlockId, to: BlockId) -> bool {
+        if self.blocks[from].component != self.blocks[to].component {
+            return false;
+        }
+        let reachable = self.reachable(from);
+        let block = &mut self.blocks[to];
+        block.reachable |= reachable;
+        block.entered = true;
+        true
+    }
+
+    pub(super) fn jump(&mut self, from: BlockId, to: BlockId) -> bool {
+        let accepted = self.incoming(from, to);
+        self.blocks[from].exit = Exit::Jump(to);
+        accepted
+    }
+
+    pub(super) fn branch(
+        &mut self,
+        from: Option<BlockId>,
+        truth: Option<bool>,
+    ) -> (Option<BlockId>, Option<BlockId>) {
+        let Some(from) = from else {
+            return (None, None);
+        };
+        if let Some(truth) = truth {
+            let target = self.target(from);
+            self.jump(from, target);
+            return if truth {
+                (Some(target), None)
+            } else {
+                (None, Some(target))
+            };
+        }
+        let yes = self.target(from);
+        let no = self.target(from);
+        self.incoming(from, yes);
+        self.incoming(from, no);
+        self.blocks[from].exit = Exit::Branch { yes, no };
+        (Some(yes), Some(no))
+    }
+
+    pub(super) fn stop(&mut self, block: BlockId, node: Node<'_>) {
+        self.blocks[block].exit = Exit::Stop(node.range());
+    }
+
+    pub(super) fn returned(&mut self, block: BlockId, node: Node<'_>) {
+        self.blocks[block].exit = Exit::Return(node.range());
+    }
+
+    fn finish(
+        &mut self,
+        late: &mut HashMap<Pending, Vec<GraphEntry>>,
+        states: &States,
+        inference: &Inference<'_>,
+    ) {
+        let mut frames = vec![std::mem::take(&mut self.operations).into_iter()];
+        while let Some(entries) = frames.last_mut() {
+            match entries.next() {
+                Some(GraphEntry::Recorded(mut operation)) => {
+                    if let OperationType::At(site) = operation.ty {
+                        let ty = match states.value(site).final_state(inference) {
+                            TypeState::Known(ty) => Some(ty),
+                            TypeState::Never => Some("never".into()),
+                            TypeState::NoValue | TypeState::Missing
+                                if matches!(operation.kind, OperationKind::Evaluate) =>
+                            {
+                                continue;
+                            }
+                            _ => None,
+                        };
+                        operation.ty = OperationType::Resolved(ty);
+                    }
+                    self.operations.push(GraphEntry::Recorded(operation));
+                }
+                Some(GraphEntry::Waiting(slot)) => {
+                    if let Some(entries) = late.remove(&slot) {
+                        frames.push(entries.into_iter());
+                    }
+                }
+                None => {
+                    frames.pop();
+                }
+            }
+        }
+    }
+}
+
+impl<'a> Body<'a, '_> {
+    pub(super) fn check_loop_jump(&mut self, node: Node<'a>) {
+        if self.loop_index(self.first_join).is_some() || has_syntax_error(node, self.syntax_errors)
+        {
+            return;
+        }
+        if let Some(keyword) = tokens(node).next() {
+            self.checked.diagnostics.push(
+                Diagnostic::error(
+                    "M2027",
+                    format!("{} requires a loop in this body", keyword.text()),
+                )
+                .at(Span::new(self.source, keyword.range())),
+            );
+        }
+    }
+
+    pub(super) fn finish_edge(
+        &mut self,
+        node: Node<'a>,
+        function: Option<Node<'a>>,
+        block: BlockId,
+    ) -> Option<BlockId> {
+        use NodeKind::*;
+        match node.kind() {
+            Return => {
+                if self.graph.reachable(block)
+                    && let Some(function) = function
+                {
+                    self.check_return(function, node, nodes(node).next(), false);
+                }
+                self.graph.returned(block, node);
+                None
+            }
+            Break | Continue => {
+                if let Some(index) = self.loop_index(self.first_join) {
+                    self.save_loop_edge(index, node, block);
+                } else {
+                    self.graph.stop(block, node);
+                }
+                None
+            }
+            Chain if self.always_traps(node) => {
+                self.graph.stop(block, node);
+                None
+            }
+            Function if self.graph.reachable(block) => {
+                if let Some(expression) = function_values(node).1 {
+                    self.check_return(node, expression, Some(expression), false);
+                    self.graph.returned(block, expression);
+                } else if let Some(suite) = child(node, Suite) {
+                    self.check_return(node, suite, None, true);
+                }
+                Some(block)
+            }
+            _ => Some(block),
+        }
+    }
+
+    pub(super) fn operation(
+        &mut self,
+        kind: OperationKind,
+        source: Range<u32>,
+        binding: Option<u32>,
+        ty: OperationType,
+    ) {
+        let operation = Operation {
+            block: self.block,
+            source,
+            binding,
+            ty,
+            kind,
+        };
+        self.graph_entry(GraphEntry::Recorded(operation));
+    }
+
+    pub(super) fn graph_entry(&mut self, entry: GraphEntry) {
+        match self.late_slot {
+            Some(slot) => self.late_operations.entry(slot).or_default().push(entry),
+            None => self.graph.operations.push(entry),
+        }
+    }
+
+    pub(super) fn evaluate(&mut self, node: Node<'_>, binding: Option<u32>) {
+        let site = self
+            .literals
+            .site(node)
+            .unwrap_or(Site::Expression(node.id()));
+        self.operation(
+            OperationKind::Evaluate,
+            node.range(),
+            binding,
+            OperationType::At(site),
+        );
+    }
+
+    pub(super) fn publish_late_operations(&mut self, first: usize) {
+        for (_, graph) in &mut self.checked.bodies[first..] {
+            graph.finish(&mut self.late_operations, &self.states, &self.inference);
+        }
+    }
+
+    pub(super) fn guard_operation(&mut self, source: Range<u32>, ty: ValueType) {
+        self.operation(
+            OperationKind::Guard,
+            source,
+            None,
+            OperationType::Resolved(Some(ty)),
+        );
+    }
+
+    pub(super) fn check_return(
+        &mut self,
+        function: Node<'a>,
+        node: Node<'a>,
+        value: Option<Node<'a>>,
+        fell_through: bool,
+    ) {
+        if has_syntax_error(node, self.syntax_errors)
+            || value.is_some_and(|value| self.has_failure(value))
+        {
+            return;
+        }
+        let name = declaration_name(function);
+        let (annotation, _) = function_values(function);
+        let expected = match annotation {
+            Some(node) => {
+                if self.has_failure(node)
+                    || has_syntax_error(node, self.syntax_errors)
+                    || !self
+                        .types
+                        .known_annotation(node, |name| self.local(name).is_some())
+                {
+                    return;
+                }
+                let Some(ty) = self.types.annotation(node) else {
+                    return;
+                };
+                ty
+            }
+            None if name.is_some() => "unit".into(),
+            None => return,
+        };
+        if let Some(input) = value
+            .and_then(|value| self.contract_input(value, &expected, annotation.map(Node::range)))
+        {
+            self.defer([input], move |body| {
+                body.check_return(function, node, value, fell_through);
+                None
+            });
+            return;
+        }
+        let header = name.or_else(|| tokens(function).find(|token| token.text() == "fn"));
+        let header = header.map_or_else(|| function.range(), |token| token.range());
+        let description = name.map_or_else(
+            || "Closure".to_owned(),
+            |name| format!("Function {}", name.text()),
+        );
+        let declared = annotation.map_or("unit", Node::text);
+        let signature = Span::new(
+            self.source,
+            annotation.map_or_else(|| header.clone(), |node| node.range()),
+        );
+        let actual = match value {
+            Some(value) => self.type_for_contract(value, &expected),
+            None => Some("unit".into()),
+        };
+        let Some(actual) = actual.filter(|actual| *actual != expected) else {
+            return;
+        };
+        let (place, message) = if fell_through {
+            (
+                header,
+                format!("{description} can reach its end without returning {declared}"),
+            )
+        } else {
+            (
+                value.map_or_else(
+                    || {
+                        tokens(node)
+                            .next()
+                            .map_or_else(|| node.range(), |word| word.range())
+                    },
+                    |value| value.range(),
+                ),
+                format!("{description} returns {actual}, expected {declared}"),
+            )
+        };
+        self.checked.diagnostics.push(
+            Diagnostic::error("M2026", message)
+                .at(Span::new(self.source, place))
+                .with_related("Result declared here", signature),
+        );
+    }
+}

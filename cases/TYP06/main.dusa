@@ -1,0 +1,4 @@
+fn main():
+    values = [1, 2]
+    sum = 0.0
+    result_value = sum(values)

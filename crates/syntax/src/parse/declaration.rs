@@ -312,7 +312,7 @@ impl Parser<'_> {
         self.name();
         if !pack {
             if self.eat(":") {
-                self.type_expr();
+                self.type_bound();
             }
             if self.eat("=") {
                 self.type_or_value();

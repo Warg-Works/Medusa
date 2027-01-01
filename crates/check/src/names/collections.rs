@@ -1,0 +1,453 @@
+//! Type collection literals and compare their items to peer or declared types.
+
+use super::{
+    Body,
+    arithmetic::numeric,
+    calls::top_level,
+    context::{Direct, Expected},
+    indexing::dictionary,
+    list_element, nodes,
+};
+use crate::states::TypeState;
+use crate::{
+    numbers::{Number, integer_type},
+    types::{ValueType, scalar_type},
+};
+use report::{Diagnostic, Span};
+use std::ops::Range;
+use syntax::{Node, NodeKind};
+
+/// A bracket literal that has no evidence for an element type yet.
+pub(super) const EMPTY_LIST: &str = "list[?]";
+
+pub(super) fn tuple_items(ty: &str) -> Option<impl Iterator<Item = &str>> {
+    let items = ty.strip_prefix("tuple[")?.strip_suffix(']')?;
+    Some(top_level(items, ',').map(str::trim))
+}
+
+fn array_items(ty: &str) -> Option<(&str, &str)> {
+    let items = ty.strip_prefix("array[")?.strip_suffix(']')?;
+    let mut parts = top_level(items, ',');
+    Some((parts.next()?.trim(), parts.next()?.trim()))
+}
+
+pub(super) fn bracket_element(kind: NodeKind, ty: &str) -> Option<&str> {
+    match kind {
+        NodeKind::List => list_element(ty).or_else(|| array_items(ty).map(|(element, _)| element)),
+        NodeKind::Set => ty.strip_prefix("set[")?.strip_suffix(']'),
+        _ => None,
+    }
+}
+
+pub(super) fn generated_item(ty: &str) -> Option<&str> {
+    ty.strip_prefix("generator[")?.strip_suffix(']')
+}
+
+pub(super) fn dictionary_generator(pair: Node<'_>) -> Option<Node<'_>> {
+    (pair.kind() == NodeKind::Pair)
+        .then(|| nodes(pair).nth(1))
+        .flatten()
+        .filter(|value| value.kind() == NodeKind::Generator)
+}
+
+pub(super) fn dictionary_operands(literal: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    nodes(literal).flat_map(|pair| {
+        let mut items = nodes(pair);
+        if let Some(generator) = dictionary_generator(pair) {
+            [Some(generator), None]
+        } else {
+            [items.next(), items.next()]
+        }
+        .into_iter()
+        .flatten()
+    })
+}
+
+impl<'a> Body<'a, '_> {
+    /// An unknown element type does not hide a clash in the number of list layers.
+    pub(super) fn list_shape_conflict(
+        &mut self,
+        literal: Node<'a>,
+        expected: Option<&Expected>,
+        items: &[Node<'a>],
+    ) -> bool {
+        if literal.kind() != NodeKind::List
+            || expected.is_some_and(|expected| {
+                !matches!(expected.direct, Direct::Compound { .. })
+                    && bracket_element(literal.kind(), &expected.ty).is_some()
+            })
+        {
+            return false;
+        }
+        let Some((&first, rest)) = items.split_first() else {
+            return false;
+        };
+        let first_type = self.type_state(first);
+        let conflict = rest.iter().find_map(|&item| {
+            let (wanted, found) = match (&first_type, self.type_state(item)) {
+                (TypeState::Open(open), TypeState::Known(ty)) => {
+                    (self.inference.incompatible_list(*open, &ty)?, ty)
+                }
+                (TypeState::Known(ty), TypeState::Open(open)) => {
+                    (ty.clone(), self.inference.incompatible_list(open, ty)?)
+                }
+                _ => return None,
+            };
+            Some((item, wanted, found))
+        });
+        if let Some((item, wanted, found)) = conflict
+            && !items
+                .iter()
+                .any(|&item| self.has_failure(item) || self.never(item))
+        {
+            self.item_error(item, &wanted, &found, Some(first.range()));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn open_list_literal(
+        &mut self,
+        literal: Node<'a>,
+        expected: Option<&Expected>,
+        items: &[Node<'a>],
+    ) -> bool {
+        // No element type can make an empty list fit a scalar contract.
+        if literal.kind() != NodeKind::List
+            || expected.is_some_and(|expected| {
+                array_items(&expected.ty).is_some()
+                    || (items.is_empty()
+                        && expected.constrains_list()
+                        && scalar_type(&expected.ty))
+            })
+            || !items.iter().all(|&item| {
+                matches!(self.type_state(item), TypeState::Open(input) if self.inference.is_open_list(input))
+            })
+        {
+            return false;
+        }
+        let list = self.inference.list_literal(literal);
+        self.remember_pending(literal, list);
+        for &item in items {
+            self.element_evidence(list, item);
+        }
+        true
+    }
+
+    pub(super) fn finish_generator(
+        &mut self,
+        node: Node<'a>,
+        key: Option<Node<'a>>,
+        expected: Option<&Expected>,
+    ) -> Option<ValueType> {
+        let value = nodes(node).next()?;
+        let items = key.into_iter().chain([value]);
+        if items.clone().any(|item| self.has_failure(item)) {
+            self.mark_failed(node);
+            return None;
+        }
+        if let TypeState::Later(module) = self.first_later(items.clone()) {
+            self.leave_to(node, module);
+            return None;
+        }
+        let expected = expected.cloned();
+        let result = move |body: &mut Self| {
+            let item = if let Some(key) = key {
+                let contract = expected
+                    .as_ref()
+                    .and_then(|expected| dictionary(&expected.ty));
+                let origin = expected
+                    .as_ref()
+                    .and_then(|expected| expected.origin.clone());
+                let key_type =
+                    body.dictionary_item([key], contract.map(|(key, _)| key), origin.clone())?;
+                let value_type =
+                    body.dictionary_item([value], contract.map(|(_, value)| value), origin)?;
+                format!("tuple[{key_type}, {value_type}]").into()
+            } else {
+                let TypeState::Known(ty) = body.type_state(value) else {
+                    return None;
+                };
+                ty
+            };
+            Some(format!("generator[{item}]").into())
+        };
+        if self.defer_value(node, items, result.clone()) {
+            None
+        } else {
+            result(self)
+        }
+    }
+
+    pub(super) fn dictionary_literal(
+        &mut self,
+        literal: Node<'a>,
+        expected: Option<&Expected>,
+    ) -> Option<ValueType> {
+        let mut pairs = nodes(literal).peekable();
+        let Some(first) = pairs.peek().copied() else {
+            self.leave_to(literal, "M11");
+            return None;
+        };
+        if let Some(generator) = dictionary_generator(first) {
+            if let TypeState::Later(module) = self.type_state(generator) {
+                self.leave_to(literal, module);
+                return None;
+            }
+            let TypeState::Known(ty) = self.type_state(generator) else {
+                return None;
+            };
+            let pair = generated_item(&ty)?
+                .strip_prefix("tuple[")?
+                .strip_suffix(']')?;
+            return Some(format!("dict[{pair}]").into());
+        }
+        let parts: Vec<_> = pairs
+            .filter_map(|pair| {
+                let mut items = nodes(pair);
+                Some((items.next()?, items.next()?))
+            })
+            .collect();
+        let contract = expected.and_then(|expected| dictionary(&expected.ty));
+        let origin = expected.and_then(|expected| expected.origin.clone());
+        let key = self.dictionary_item(
+            parts.iter().map(|&(key, _)| key),
+            contract.map(|(key, _)| key),
+            origin.clone(),
+        )?;
+        let value = self.dictionary_item(
+            parts.iter().map(|&(_, value)| value),
+            contract.map(|(_, value)| value),
+            origin,
+        )?;
+        Some(format!("dict[{key}, {value}]").into())
+    }
+
+    fn dictionary_item(
+        &mut self,
+        items: impl IntoIterator<IntoIter: Clone, Item = Node<'a>>,
+        expected: Option<&str>,
+        origin: Option<Range<u32>>,
+    ) -> Option<ValueType> {
+        let items = items.into_iter();
+        let first = items.clone().next()?;
+        let (ty, origin) = if let Some(expected) = expected {
+            (expected.into(), origin.or_else(|| Some(first.range())))
+        } else {
+            let (anchor, ty) = self.collection_anchor(first, items.clone().skip(1))?;
+            (ty, Some(anchor.range()))
+        };
+        for item in items {
+            if self.has_failure(item) || self.never(item) || !self.literal_context(item, Some(&ty))
+            {
+                return None;
+            }
+            let actual = self.type_for_contract(item, &ty)?;
+            if actual != ty {
+                self.item_error(item, &ty, &actual, origin);
+                return None;
+            }
+        }
+        Some(ty)
+    }
+
+    pub(super) fn collection_literal(
+        &mut self,
+        literal: Node<'a>,
+        expected: Option<&Expected>,
+    ) -> Option<ValueType> {
+        let expected =
+            expected.filter(|expected| !matches!(expected.direct, Direct::Compound { .. }));
+        if nodes(literal).any(|item| self.has_failure(item) || self.never(item)) {
+            return None;
+        }
+        if literal.kind() == NodeKind::Tuple {
+            return self.tuple_literal(literal, expected);
+        }
+        let supplied = expected.and_then(|expected| bracket_element(literal.kind(), &expected.ty));
+        if let Some(generator) = nodes(literal)
+            .next()
+            .filter(|node| node.kind() == NodeKind::Generator)
+        {
+            let TypeState::Known(ty) = self.type_state(generator) else {
+                return None;
+            };
+            let item = generated_item(&ty)?;
+            if let Some(supplied) = supplied
+                && item != supplied
+            {
+                self.item_error(
+                    nodes(generator).next()?,
+                    supplied,
+                    item,
+                    expected.and_then(|expected| expected.origin.clone()),
+                );
+                return None;
+            }
+            let kind = if literal.kind() == NodeKind::Set {
+                "set"
+            } else {
+                "list"
+            };
+            return Some(format!("{kind}[{item}]").into());
+        }
+        let mut items = nodes(literal);
+        let anchor = items.next();
+        let mut origin = expected.and_then(|expected| expected.origin.clone());
+        let element = if let Some(ty) = supplied {
+            ValueType::from(ty)
+        } else if let Some(first) = anchor {
+            let (anchor, first_ty) = self.collection_anchor(first, items)?;
+            origin = Some(anchor.range());
+            first_ty
+        } else {
+            return expected.map(|_| EMPTY_LIST.into());
+        };
+        for item in nodes(literal) {
+            if !self.literal_context(item, Some(&element)) {
+                return None;
+            }
+            let actual = self.type_for_contract(item, &element)?;
+            if actual != element {
+                self.item_error(item, &element, &actual, origin);
+                return None;
+            }
+        }
+        if let Some(expected) = expected
+            && literal.kind() == NodeKind::List
+            && let Some((_, count)) = array_items(&expected.ty)
+        {
+            let have = nodes(literal).count();
+            if let Some(count) = (Number {
+                text: count,
+                negative: false,
+            })
+            .integer_magnitude()
+                && count != have as u128
+            {
+                self.length_error(literal, "Array", count, have);
+                return None;
+            }
+            Some(expected.ty.clone())
+        } else {
+            let kind = if literal.kind() == NodeKind::Set {
+                "set"
+            } else {
+                "list"
+            };
+            Some(format!("{kind}[{element}]").into())
+        }
+    }
+
+    fn collection_anchor(
+        &self,
+        first: Node<'a>,
+        rest: impl Iterator<Item = Node<'a>>,
+    ) -> Option<(Node<'a>, ValueType)> {
+        let TypeState::Known(first_type) = self.type_state(first) else {
+            return None;
+        };
+        if self.literals.untyped(first).is_none() {
+            return Some((first, first_type));
+        }
+        // A non-numeric item does not change where a heterogeneous collection starts.
+        let mut floating_literal = None;
+        for item in rest {
+            let TypeState::Known(ty) = self.type_state(item) else {
+                break;
+            };
+            if !numeric(&ty) {
+                break;
+            }
+            if self.literals.untyped(item).is_none() {
+                return Some((item, ty));
+            }
+            if integer_type(&ty).is_none() && floating_literal.is_none() {
+                floating_literal = Some((item, ty));
+            }
+        }
+        Some(floating_literal.unwrap_or((first, first_type)))
+    }
+
+    fn tuple_literal(
+        &mut self,
+        literal: Node<'a>,
+        expected: Option<&Expected>,
+    ) -> Option<ValueType> {
+        let expected_items = expected.and_then(|expected| tuple_items(&expected.ty));
+        let items: Vec<_> = nodes(literal).collect();
+        let origin = expected.and_then(|expected| expected.origin.clone());
+        if let Some(parts) = expected_items {
+            let parts: Vec<_> = parts.collect();
+            if parts.len() != items.len() {
+                self.length_error(literal, "Tuple", parts.len() as u128, items.len());
+                return None;
+            }
+            let mut wrong = false;
+            for (item, part) in items.into_iter().zip(parts) {
+                if let Some(actual) = self.type_for_contract(item, part)
+                    && actual.as_ref() != part
+                {
+                    self.item_error(item, part, &actual, origin.clone());
+                    wrong = true;
+                }
+            }
+            return (!wrong).then(|| expected.expect("tuple annotation").ty.clone());
+        }
+        if items.is_empty() {
+            return Some("unit".into());
+        }
+        let mut ty = String::from("tuple[");
+        for (index, item) in items.into_iter().enumerate() {
+            if !self.literal_context(item, None) {
+                return None;
+            }
+            if index != 0 {
+                ty.push_str(", ");
+            }
+            let TypeState::Known(item_type) = self.type_state(item) else {
+                return None;
+            };
+            ty.push_str(&item_type);
+        }
+        ty.push(']');
+        Some(ty.into())
+    }
+
+    fn item_error(
+        &mut self,
+        item: Node<'_>,
+        expected: &str,
+        actual: &str,
+        origin: Option<Range<u32>>,
+    ) {
+        let diagnostic = Diagnostic::error(
+            "M2008",
+            format!("Element has type {actual}, expected {expected}"),
+        );
+        self.literal_item_error(item, diagnostic, origin);
+    }
+
+    fn length_error(&mut self, item: Node<'_>, kind: &str, expected: u128, actual: usize) {
+        let diagnostic = Diagnostic::error(
+            "M2008",
+            format!("{kind} needs {expected} items, found {actual}"),
+        );
+        self.literal_item_error(item, diagnostic, None);
+    }
+
+    fn literal_item_error(
+        &mut self,
+        item: Node<'_>,
+        diagnostic: Diagnostic,
+        origin: Option<Range<u32>>,
+    ) {
+        let mut diagnostic = diagnostic.at(Span::new(self.source, item.range()));
+        if let Some(origin) = origin {
+            diagnostic =
+                diagnostic.with_related("Element type set here", Span::new(self.source, origin));
+        }
+        self.checked.diagnostics.push(diagnostic);
+    }
+}
