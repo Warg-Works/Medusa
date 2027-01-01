@@ -284,7 +284,7 @@ More fields of a `[[run]]`, all optional:
 | `write` | Files to write before this run, with their text: how a source changes between two runs |
 | `files`, `absent` | Files that must exist afterwards, with their exact text or `"*"`, and files that must not |
 | `stderr` | Texts that must occur, in this order |
-| `fault` | One planted fault: `drop-guard:<ID>`, `detach-access:<ID>`, `abort-in:<function>`, `abi-version:<number>` |
+| `fault` | One planted fault: `drop-guard:<ID>`, `detach-access:<ID>`, `abort-in:<function>`, `abi-version:<number>`, `no-answer:<variable>`, `no-message:<variable>`. The last two make `check` lose the type of the value that this variable gets, or its message ([D-43](decisions/D-43.md)) |
 | `trace` | File with the steps of the simulated driver |
 
 The runner copies the folder without `case.toml` and starts Medusa there. When `codes`, `at` or `related` is named, it adds `--json` as the last argument and compares all of that kind, so `codes = []` means no message at all. What is not named is not compared, except `exit`, which is 0. An unknown field, a path that leaves the folder and a case without a run are mistakes in the case. A run that has not ended after 60 s failed.
