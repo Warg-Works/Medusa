@@ -11,7 +11,7 @@ use super::{
 use crate::states::TypeState;
 use crate::{
     numbers::{Number, integer_type},
-    types::ValueType,
+    types::{ValueType, scalar_type},
 };
 use report::{Diagnostic, Span};
 use std::ops::Range;
@@ -113,8 +113,14 @@ impl<'a> Body<'a, '_> {
         expected: Option<&Expected>,
         items: &[Node<'a>],
     ) -> bool {
+        // No element type can make an empty list fit a scalar contract.
         if literal.kind() != NodeKind::List
-            || expected.is_some_and(|expected| array_items(&expected.ty).is_some())
+            || expected.is_some_and(|expected| {
+                array_items(&expected.ty).is_some()
+                    || (items.is_empty()
+                        && expected.constrains_list()
+                        && scalar_type(&expected.ty))
+            })
             || !items.iter().all(|&item| {
                 matches!(self.type_state(item), TypeState::Open(input) if self.inference.is_open_list(input))
             })
