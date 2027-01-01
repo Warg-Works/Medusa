@@ -2,7 +2,7 @@
 
 use super::{Body, child, context::Expected, nodes, tokens};
 use crate::states::TypeState;
-use crate::{scalar::Known, types::ValueType};
+use crate::types::ValueType;
 use report::{Diagnostic, Span};
 use syntax::{Element, Node, NodeKind};
 
@@ -239,7 +239,7 @@ impl<'a> Body<'a, '_> {
             );
             return None;
         }
-        if let Some(choice) = self.known_value(test).and_then(Known::boolean) {
+        if let Some(choice) = self.condition_value(test) {
             self.remember_value(node, self.known_value(if choice { first } else { last }));
         }
         Some(a)

@@ -69,7 +69,7 @@ impl<'a> Path<'a> {
         child: Node<'a>,
     ) -> BlockId {
         use NodeKind::*;
-        let truth = |node| body.known_value(node).and_then(Known::boolean);
+        let truth = |node| body.condition_value(node);
         let from = match (parent.kind(), child.kind(), self.previous.replace(child)) {
             (Suite, Arm, _) if self.remaining_arms.is_some() => {
                 let left = self.remaining_arms.as_mut().expect("match suite");
@@ -204,6 +204,9 @@ impl<'a> Path<'a> {
             }
             comparison.postpone_result(body, node);
         }
+        if let Some(stop) = self.logical_stop {
+            body.remember_logic_truth(node, stop);
+        }
     }
 }
 
@@ -219,6 +222,44 @@ pub(super) fn logical(node: Node<'_>) -> Option<bool> {
 }
 
 impl<'a> Body<'a, '_> {
+    fn remember_logic_truth(&mut self, node: Node<'_>, stop: bool) {
+        let mut undecided = false;
+        for operand in nodes(node) {
+            match self.condition_value(operand) {
+                Some(value) if value == stop => {
+                    self.remember_value(node, Some(Known::Bool(stop)));
+                    return;
+                }
+                None => undecided = true,
+                _ => {}
+            }
+        }
+        if !undecided {
+            self.remember_value(node, Some(Known::Bool(!stop)));
+        }
+    }
+
+    /// Reachability can be known while the types of some operands are still open.
+    pub(super) fn condition_value(&self, mut node: Node<'_>) -> Option<bool> {
+        let mut invert = false;
+        loop {
+            if matches!(self.type_state(node), TypeState::Failed | TypeState::Never) {
+                return None;
+            }
+            if let Some(value) = self.known.get(&node.id()).and_then(|value| value.boolean()) {
+                return Some(value ^ invert);
+            }
+            match node.kind() {
+                NodeKind::Paren => node = nodes(node).next()?,
+                NodeKind::Prefix if tokens(node).next()?.text() == "not" => {
+                    invert = !invert;
+                    node = nodes(node).next()?;
+                }
+                _ => return Some(self.known_value(node)?.boolean()? ^ invert),
+            }
+        }
+    }
+
     pub(super) fn always_traps(&self, node: Node<'_>) -> bool {
         let mut parts = nodes(node);
         let Some(callee) = parts.next().filter(|part| part.kind() == NodeKind::Name) else {
@@ -424,10 +465,8 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn check_logic(&mut self, node: Node<'a>) -> Option<ValueType> {
-        let stop = logical(node)?;
         let first = tokens(node).next()?;
         let mut operators = std::iter::once(first).chain(tokens(node));
-        let mut value = Some(!stop);
         let mut last = first;
         let mut later = None;
         for child in nodes(node) {
@@ -449,15 +488,14 @@ impl<'a> Body<'a, '_> {
             } else if let TypeState::Later(module) = state {
                 later.get_or_insert(module);
             }
-            if value == Some(!stop) {
-                value = self.known_value(child).and_then(Known::boolean);
-            }
         }
         if let Some(module) = later {
             self.leave_to(node, module);
             return None;
         }
-        self.remember_value(node, value.map(Known::Bool));
+        if !self.known.contains_key(&node.id()) {
+            self.remember_logic_truth(node, logical(node)?);
+        }
         Some("bool".into())
     }
 
