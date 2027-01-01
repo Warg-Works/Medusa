@@ -88,7 +88,7 @@ impl Parser<'_> {
                 self.header_end(Lines::Body, indent);
                 Scope
             }
-            ("on", _) if self.word_follows() => {
+            ("on", _) if self.word_follows() && !self.expression_operator_follows() => {
                 self.bump();
                 self.path_index();
                 self.header_end(Lines::Body, indent);

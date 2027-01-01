@@ -327,6 +327,10 @@ impl Parser<'_> {
         self.postfix(mark, Mode::Type, false, true, false);
     }
 
+    pub(super) fn expression_operator_follows(&self) -> bool {
+        self.peek(1) == "if" || self.operator(Mode::Value, 1).is_some()
+    }
+
     fn operator(&self, mode: Mode, offset: usize) -> Option<(u8, NodeKind)> {
         let word = self.peek(offset);
         if mode.is_type() && !matches!(word, "+" | "|") {
