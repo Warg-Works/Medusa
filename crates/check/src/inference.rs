@@ -144,6 +144,12 @@ impl<'a, 'b> Inference<'a, 'b> {
         self.variables[self.list(pending)?.index].element_shape
     }
 
+    /// The element whose structure is already tracked independently of this list.
+    pub(super) fn stored_element(&self, pending: Pending) -> Option<Pending> {
+        let list = self.list(pending)?;
+        self.element_shape(list).or_else(|| self.nested(list))
+    }
+
     fn variable(&mut self, kind: VariableKind<'a>) -> Pending {
         let index = self.variables.len();
         self.variables.push(Variable {
@@ -183,6 +189,7 @@ impl<'a, 'b> Inference<'a, 'b> {
                 {
                     *label = Some(name);
                 }
+                work.extend(self.stored_element(list));
             } else if let Some(shape) = self.shape(pending) {
                 work.extend(shape.parts().iter().filter_map(|state| match state {
                     TypeState::Open(input) => Some(*input),

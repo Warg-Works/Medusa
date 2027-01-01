@@ -514,26 +514,36 @@ impl<'a> Postfix<'a> {
 
     fn complete_link(&mut self, body: &mut Body<'a, '_>, link: Link<'a>, values: Vec<Node<'a>>) {
         let receiver = self.pending.take();
-        self.projected = None;
+        let projected = self.projected.take();
         if link.part.kind() == NodeKind::Brackets
-            && let Some(input) = receiver.or_else(|| match body.states.at(self.base) {
-                TypeState::Open(input) if link.direct => Some(input),
-                _ => None,
-            })
+            && let Some(input) =
+                receiver
+                    .or(projected)
+                    .or_else(|| match body.states.at(self.base) {
+                        TypeState::Open(input) if link.direct => Some(input),
+                        _ => None,
+                    })
             && let Some((item, guard)) = body.project_open_index(input, link.part)
         {
             let place = link.part.range();
             self.ty = None;
             match item {
                 TypeState::Open(part) => {
-                    self.pending = Some(part);
                     self.projected = Some(part);
-                    if guard && link.reachable {
-                        body.defer_effect([part], move |body| {
-                            if let Some(ty) = body.inference.known(part) {
-                                body.guard_operation(place, ty);
-                            }
-                        });
+                    if let Some(ty) = body.inference.known(part) {
+                        self.ty = Some(ty);
+                        if guard && link.reachable {
+                            body.guard_operation(place, ty);
+                        }
+                    } else {
+                        self.pending = Some(part);
+                        if guard && link.reachable {
+                            body.defer_effect([part], move |body| {
+                                if let Some(ty) = body.inference.known(part) {
+                                    body.guard_operation(place, ty);
+                                }
+                            });
+                        }
                     }
                 }
                 TypeState::Known(ty) => {

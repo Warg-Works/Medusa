@@ -333,8 +333,13 @@ impl<'a> Body<'a, '_> {
             }
             let wrapped = self.wrapped_list_contract(input, &ty);
             if let Some(element) = self.types.list_element(wrapped.as_ref().unwrap_or(&ty)) {
-                self.inference.give_element(input, element, place.clone());
-            } else if let Some(shape) = self.inference.shape(input) {
+                if let Some(item) = self.inference.stored_element(input) {
+                    work.push((item, element));
+                } else if self.inference.shape(input).is_none() {
+                    self.inference.give_element(input, element, place.clone());
+                }
+            }
+            if let Some(shape) = self.inference.shape(input) {
                 match shape {
                     Shape::Tuple(parts) => {
                         let types = self.types.tuple_parts(&ty);
@@ -352,6 +357,7 @@ impl<'a> Body<'a, '_> {
                             work.push((*value, ty));
                         }
                     }
+                    Shape::Value(TypeState::Open(value)) => work.push((*value, ty)),
                     _ => {}
                 }
             }

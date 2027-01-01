@@ -132,6 +132,11 @@ impl<'a> Body<'a, '_> {
         if indices.next().is_some() || self.has_failure(index) {
             return None;
         }
+        if let Some(item) = self.inference.stored_element(receiver)
+            && matches!(self.type_state(index), TypeState::Known(ty) if integer_type(&ty).is_some())
+        {
+            return Some((TypeState::Open(item), true));
+        }
         match self.inference.shape(receiver)? {
             Shape::Tuple(parts) => {
                 let TypeState::Known(ty) = self.type_state(index) else {

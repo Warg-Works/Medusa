@@ -119,6 +119,7 @@ impl<'a> Body<'a, '_> {
 
     /// Join the item types of independently evaluated list values.
     pub(super) fn join_open_lists(&mut self, values: &[Node<'a>]) -> Option<Pending> {
+        let (&first, rest) = values.split_first()?;
         let pending = values
             .iter()
             .map(|&value| match self.type_state(value) {
@@ -126,10 +127,16 @@ impl<'a> Body<'a, '_> {
                 _ => None,
             })
             .collect::<Option<Vec<_>>>()?;
-        let (&first, rest) = pending.split_first()?;
+        let input = *pending.first()?;
         rest.iter()
-            .all(|&other| self.inference.unify_lists(first, other))
-            .then_some(first)
+            .all(|&other| {
+                self.agree_value_parts(
+                    self.type_state(first),
+                    self.type_state(other),
+                    other.range(),
+                )
+            })
+            .then_some(input)
     }
 
     /// Choices share the element types of corresponding parts, not their bindings.
@@ -169,6 +176,12 @@ impl<'a> Body<'a, '_> {
                         continue;
                     }
                     if self.inference.is_open_list(a) && self.inference.is_open_list(b) {
+                        if let (Some(a), Some(b)) = (
+                            self.inference.element_shape(a),
+                            self.inference.element_shape(b),
+                        ) {
+                            work.push((TypeState::Open(a), TypeState::Open(b)));
+                        }
                         links.push((a, b));
                         continue;
                     }
@@ -257,7 +270,7 @@ impl<'a> Body<'a, '_> {
                 self.apply_list_context(item, &ty, origin.clone());
             }
         } else {
-            self.join_open_lists(&items().collect::<Vec<_>>());
+            self.join_value_parts(&items().collect::<Vec<_>>());
         }
     }
 
@@ -284,11 +297,17 @@ impl<'a> Body<'a, '_> {
                 },
                 values.iter().map(|&node| self.type_state(node)).collect(),
             )),
-            NodeKind::Dict if values.len() >= 2 => {
-                let TypeState::Known(key) = self.type_state(values[0]) else {
+            NodeKind::Dict => {
+                let first = nodes(literal).next()?;
+                let (key, value) = if let Some(generator) = dictionary_generator(first) {
+                    (nodes(first).next()?, nodes(generator).next()?)
+                } else {
+                    (*values.first()?, *values.get(1)?)
+                };
+                let TypeState::Known(key) = self.type_state(key) else {
                     return None;
                 };
-                Some(Shape::Dict(key, self.type_state(values[1])))
+                Some(Shape::Dict(key, self.type_state(value)))
             }
             _ => None,
         }
@@ -314,12 +333,16 @@ impl<'a> Body<'a, '_> {
             return false;
         };
         let item = *item;
-        if !self.inference.is_open_list(item) {
+        if !self.inference.is_open_list(item) && self.inference.shape(item).is_none() {
             return false;
         }
         let list = self.inference.list_literal(literal);
         if !self.inference.nest(list, Some(item), generator) {
-            return false;
+            self.inference.depend(
+                list,
+                item,
+                nodes(generator).next().expect("generator value"),
+            );
         }
         self.remember_pending(literal, list);
         true
@@ -587,11 +610,14 @@ impl<'a> Body<'a, '_> {
                         && scalar_type(builtin_name(&expected.ty)))
             })
             || !items.iter().all(|&item| {
-                matches!(self.type_state(item), TypeState::Open(input) if self.inference.is_open_list(input))
+                matches!(self.type_state(item), TypeState::Open(input)
+                    if self.inference.is_open_list(input) || self.inference.shape(input).is_some())
             })
         {
             return false;
         }
+        // The items have one type but are still separate values.
+        self.join_value_parts(items);
         let list = self.inference.list_literal(literal);
         self.remember_pending(literal, list);
         for &item in items {

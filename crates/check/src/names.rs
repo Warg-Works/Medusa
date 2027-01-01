@@ -2297,10 +2297,16 @@ impl<'a, 'b> Body<'a, 'b> {
                         } else {
                             self.defer_binding_write(name, origin, None, Some(list), ty, None);
                         }
-                    } else if let Some(other) = value_open
-                        && !self.inference.unify_lists(list, other)
-                    {
-                        self.defer_binding_write(name, origin, current, prior_open, ty, value_open);
+                    } else if let Some(other) = value_open {
+                        if !self.agree_value_parts(
+                            TypeState::Open(list),
+                            TypeState::Open(other),
+                            name.range(),
+                        ) {
+                            self.defer_binding_write(
+                                name, origin, current, prior_open, ty, value_open,
+                            );
+                        }
                     }
                 } else if prior_open.is_some() || value_open.is_some() {
                     let left = current
@@ -2583,7 +2589,7 @@ impl<'a, 'b> Body<'a, 'b> {
         failed: bool,
     ) {
         if !failed && let Some(ty) = &ty {
-            if let Some(shape) = self.inference.element_shape(receiver) {
+            if let Some(shape) = self.inference.stored_element(receiver) {
                 self.apply_open_context(shape, ty, value.range());
             }
             if (self.types.is_option(ty) || self.types.is_union(ty))
