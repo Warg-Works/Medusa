@@ -3,7 +3,7 @@
 mod every;
 mod semantics;
 mod support;
-use every::{Answer, Cases, answer};
+use every::{Answer, Cases, answer, left_to};
 use semantics::Example;
 
 const HEAD: &str = "record R:
@@ -42,6 +42,11 @@ const PACKS: [(&str, &str); 12] = [
     ("(fn(*int) -> int)?", ""),
     ("fn(int, *int) -> tuple[*int]", ""),
 ];
+
+/// A type that a value of `ty` can never be: `str` is a member of the union that ends in it.
+fn no_member(ty: &str) -> &'static str {
+    if ty.ends_with("| str") { "bool" } else { "str" }
+}
 
 /// `int` and `i64` are one type, and a message may print either.
 fn plain(text: &str) -> String {
@@ -91,15 +96,19 @@ fn answered(source: &str) {
 fn a_parameter_and_a_local_with_a_pack() {
     let mut cases = Cases::default();
     for (ty, generics) in PACKS {
+        let other = no_member(ty);
         let right = format!("fn f{generics}(a: {ty}):\n    b: {ty} = a\n    _ = b\n");
         cases.case(&right, || passes(&right));
         for wrong in [
-            format!("fn f{generics}(a: {ty}):\n    c: str = «a»\n"),
-            format!("fn f{generics}(a: {ty}):\n    x: {ty} = a\n    c: str = «x»\n"),
+            format!("fn f{generics}(a: {ty}):\n    «c»: {other} = a\n"),
+            format!("fn f{generics}(a: {ty}):\n    x: {ty} = a\n    «c»: {other} = x\n"),
         ] {
             cases.case(&wrong, || refused(&wrong, "M2030", &[ty]));
         }
     }
+    // A member of a union into its own union is looked at when the union is narrowed.
+    let member = "fn f(a: tuple[*int] | str):\n    c: str = a\n";
+    cases.case(member, || left_to(member, "M6"));
     cases.finish();
 }
 
@@ -116,7 +125,7 @@ fn a_result_with_a_pack() {
             let source = format!("fn r() -> {ty}:\n    return panic(\"x\")\n");
             let right = format!("{source}fn f():\n    b: {ty} = r()\n    _ = b\n");
             cases.case(&right, || passes(&right));
-            let wrong = format!("{source}fn f():\n    c: str = «r()»\n");
+            let wrong = format!("{source}fn f():\n    «c»: {} = r()\n", no_member(ty));
             cases.case(&wrong, || refused(&wrong, "M2030", &[ty]));
         }
     }
@@ -132,7 +141,7 @@ fn a_field_with_a_pack() {
         if generics.is_empty() {
             let right = format!("{record}fn f(b: B):\n    y: {ty} = b.v\n    _ = y\n");
             cases.case(&right, || passes(&right));
-            let wrong = format!("{record}fn f(b: B):\n    c: str = «b.v»\n");
+            let wrong = format!("{record}fn f(b: B):\n    «c»: {} = b.v\n", no_member(ty));
             cases.case(&wrong, || refused(&wrong, "M2030", &[ty]));
         } else {
             // A part of a generic record is left to a later module.
@@ -153,7 +162,7 @@ fn the_right_side_of_an_alias_with_a_pack() {
             let alias = format!("alias A = {ty}\n");
             let right = format!("{alias}fn f(a: A, z: {ty}):\n    b: A = z\n    y: {ty} = a\n");
             cases.case(&right, || passes(&right));
-            let wrong = format!("{alias}fn f(a: A):\n    c: str = «a»\n");
+            let wrong = format!("{alias}fn f(a: A):\n    «c»: {} = a\n", no_member(ty));
             let name = "assign A ";
             cases.case(&wrong, || refused(&wrong, "M2030", &[ty, name]));
         } else {
@@ -174,9 +183,9 @@ fn a_variadic_parameter_of_a_pack() {
     let head = "fn f[*Ts](*args: *Ts):\n";
     let right = format!("{head}    _ = args\n");
     cases.case(&right, || passes(&right));
-    let wrong = format!("{head}    c: str = «args»\n");
+    let wrong = format!("{head}    «c»: str = args\n");
     cases.case(&wrong, || refused(&wrong, "M2030", &["*Ts"]));
-    let local = format!("{head}    x = args\n    c: str = «x»\n");
+    let local = format!("{head}    x = args\n    «c»: str = x\n");
     cases.case(&local, || refused(&local, "M2030", &["*Ts"]));
     for use_of in ["_ = args[0]", "return args"] {
         let source = format!("fn f[*Ts](*args: *Ts) -> str:\n    {use_of}\n    return \"\"\n");

@@ -418,6 +418,28 @@ impl<'a> TypeNames<'a> {
         self.table.borrow().tuple_parts(*ty).is_some()
     }
 
+    /// A call with an open input pack needs generic expansion first.
+    pub(super) fn has_packed_inputs(&self, ty: ValueType) -> bool {
+        let table = self.table.borrow();
+        matches!(table.form(ty), Form::Callable(_, inputs, _) if inputs
+            .iter()
+            .any(|&slot| matches!(table.form(slot), Form::Pack(_))))
+    }
+
+    /// Tuple positions and a variadic slice's type may depend on pack expansion.
+    pub(super) fn has_packed_items(&self, ty: ValueType) -> bool {
+        let table = self.table.borrow();
+        matches!(table.form(ty), Form::Pack(_))
+            || table
+                .tuple_parts(ty)
+                .or_else(|| table.applied_parts(ty, "slice"))
+                .is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|&item| matches!(table.form(item), Form::Pack(_)))
+                })
+    }
+
     /// Reuse the element entry instead of spelling out a growing list chain.
     pub(super) fn list(&self, element: ValueType) -> ValueType {
         self.apply("list", [element])

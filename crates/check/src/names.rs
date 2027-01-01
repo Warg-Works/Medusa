@@ -680,6 +680,13 @@ impl<'a, 'b> Body<'a, 'b> {
                             parent.path.completed(self, parent.node, node, Some(entry));
                         }
                     }
+                    Pack => {
+                        // A pack in an expression's brackets needs generic expansion.
+                        self.leave_to(node, "M7");
+                        if let Some(parent) = levels.last_mut() {
+                            parent.path.completed(self, parent.node, node, Some(entry));
+                        }
+                    }
                     Binary if self.reject_non_value_use(node, None) => {
                         if let Some(parent) = levels.last_mut() {
                             parent.path.completed(self, parent.node, node, Some(entry));

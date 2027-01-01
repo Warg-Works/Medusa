@@ -1031,6 +1031,10 @@ impl<'a> Postfix<'a> {
 
 impl<'a> Body<'a, '_> {
     fn defer_callable(&mut self, chain: Node<'a>, receiver: &ValueType) -> bool {
+        if self.types.has_packed_inputs(*receiver) {
+            self.leave_to(chain, "M7");
+            return true;
+        }
         if let Rule::Later(module) = self.type_rule(receiver, true, |base| {
             callable_result(self.types, base).is_some()
         }) {

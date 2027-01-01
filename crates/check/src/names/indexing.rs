@@ -108,6 +108,10 @@ impl<'a> Body<'a, '_> {
         brackets: Node<'a>,
         guard: bool,
     ) -> Option<ValueType> {
+        if self.types.has_packed_items(*receiver) {
+            self.leave_to(chain, "M7");
+            return None;
+        }
         if let Rule::Later(module) = self.operator_rule("[]", receiver, None, |base, _| {
             indexed_sequence_element(self.types, base).is_some()
                 || self.is_tuple(base)

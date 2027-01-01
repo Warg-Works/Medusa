@@ -730,7 +730,12 @@ impl Parser<'_> {
     pub(super) fn pack(&mut self) {
         let mark = self.mark();
         self.bump();
+        let name = self.mark();
+        let start = self.cursor;
         self.name();
+        if self.cursor != start {
+            self.finish(name, NodeKind::Name);
+        }
         self.finish(mark, NodeKind::Pack);
     }
 
