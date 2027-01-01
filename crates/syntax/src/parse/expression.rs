@@ -720,8 +720,9 @@ impl Parser<'_> {
         }
         self.require("fn");
         self.group("(", ")", NodeKind::Parameters, Mode::CallableParameter);
-        if self.require("->") {
+        if self.require("->") && self.enter_nesting() {
             self.type_expr();
+            self.depth -= 1;
         }
         self.finish(mark, NodeKind::FunctionType);
     }
