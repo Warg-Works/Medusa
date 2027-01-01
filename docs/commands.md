@@ -18,8 +18,9 @@ One file for each call, at most 16 MiB. The extension is `.dusa` in lower case.
   apply the same source checks. A file that passes can still have errors: the
   checker is incomplete, and loans and initialization are not checked.
 - `fmt` rewrites the file in the [standard layout](specification/syntax.md#1n3-layout-of-medusa-fmt),
-  which has no settings. A file with syntax errors stays as it was. A symbolic link
-  stays a link, and the file keeps its permissions.
+  which has no settings. It does not check names or types. A file with syntax
+  errors stays as it was. A symbolic link stays a link, and the file keeps its
+  permissions.
 - `fmt` replaces the file, so it also rewrites a read-only file in a folder you
   can write to, and other hard links to the file keep the old text.
 - `fmt --check` changes nothing. It reports `M1019` when the layout differs.
@@ -59,7 +60,11 @@ that explains it. All errors of a file are reported together.
 | `M2002` | A name that nothing declares | Correct the spelling or declare it |
 | `M2007` | A type cannot be inferred, as for `values = []` | Annotate it: `values: list[i32] = []` |
 | `M2011` | Combining two number types could lose precision | Convert one explicitly, such as `f64(a)` |
+| `M2018` | A value cannot be indexed or iterated, or an index or slice bound is invalid | Check the collection type and the required index type or bounds |
+| `M2027` | `break` or `continue` has no enclosing loop in the same function or closure | Move it inside that loop body, or return from the function or closure |
+| `M2030` | An assignment or initializer does not fit the destination type | Supply a value of the declared type, or explicitly convert it where allowed |
 | `M2031` | Branches or loop paths leave a variable with different types | Keep one type, or use two variables |
+| `M2034` | The number or shape of assignment values does not match the targets | Supply one value per target, or unpack a value of the right shape |
 | `M8005` | A construct of a later release | The cause names the milestone |
 
 ### Known faults

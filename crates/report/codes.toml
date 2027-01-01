@@ -148,6 +148,10 @@ example = "Shift count 8 is outside 0 through 7 for u8"
 meaning = "An integer exponent is negative."
 example = "Integer exponent -1 must not be negative"
 
+[M2018]
+meaning = "A value cannot be indexed or iterated, or an index or slice bound is invalid."
+example = "Cannot iterate a value of type i64"
+
 [M2021]
 meaning = "The visible value is not callable."
 example = "Cannot call sum because its type is f64"
