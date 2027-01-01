@@ -147,6 +147,7 @@ pub(super) fn check(
                 block: 0,
                 joins: Vec::new(),
                 first_join: 0,
+                first_scope: 0,
             };
             body.check_uses(declaration);
             body.checked
@@ -308,10 +309,18 @@ struct Frame<'a, 'b, I> {
     child_context: Option<(context::Route, context::Expected)>,
     call: Option<calls::BoundCall<'a, 'b>>,
     saw_arguments: bool,
-    outer_graph: Option<(Graph, BlockId, usize)>,
+    outer_graph: Option<OuterBody>,
     function: Option<Node<'a>>,
     match_subject: Option<Node<'a>>,
     path: values::Path<'a>,
+}
+
+/// Checker state suspended while visiting a nested function or closure.
+struct OuterBody {
+    graph: Graph,
+    block: BlockId,
+    first_join: usize,
+    first_scope: usize,
 }
 
 /// A loop or comprehension pattern waits until the iterable has been evaluated.
@@ -371,6 +380,7 @@ struct Body<'a, 'b> {
     block: BlockId,
     joins: Vec<joins::Join<'a>>,
     first_join: usize,
+    first_scope: usize,
 }
 
 impl<'a, 'b> Body<'a, 'b> {
@@ -440,12 +450,14 @@ impl<'a, 'b> Body<'a, 'b> {
                         }
                     }
                     kind => {
-                        let outer_graph = matches!(kind, Function | Closure).then(|| {
-                            (
-                                std::mem::replace(&mut self.graph, Graph::new()),
-                                std::mem::replace(&mut self.block, 0),
-                                std::mem::replace(&mut self.first_join, self.joins.len()),
-                            )
+                        let outer_graph = matches!(kind, Function | Closure).then(|| OuterBody {
+                            graph: std::mem::replace(&mut self.graph, Graph::new()),
+                            block: std::mem::replace(&mut self.block, 0),
+                            first_join: std::mem::replace(&mut self.first_join, self.joins.len()),
+                            first_scope: std::mem::replace(
+                                &mut self.first_scope,
+                                self.scopes.len(),
+                            ),
                         });
                         let entry = self.block;
                         let in_body = matches!(kind, Function | Closure)
@@ -524,6 +536,8 @@ impl<'a, 'b> Body<'a, 'b> {
                                 let (result, body) = context::function_values(node);
                                 let ty = if let Some(signature) = self.signatures.get(&node.id()) {
                                     signature.result.clone()
+                                } else if declaration_name(node).is_none() {
+                                    result.and_then(|ty| self.types.annotation(ty))
                                 } else {
                                     result.map_or_else(
                                         || Some("unit".into()),
@@ -654,12 +668,13 @@ impl<'a, 'b> Body<'a, 'b> {
                         self.scopes.pop();
                     }
                     self.settle_open_types();
-                    if let Some((outer, block, first_join)) = frame.outer_graph {
-                        let graph = std::mem::replace(&mut self.graph, outer);
+                    if let Some(outer) = frame.outer_graph {
+                        let graph = std::mem::replace(&mut self.graph, outer.graph);
                         self.checked.bodies.push((frame.node.range(), graph));
-                        self.block = block;
-                        self.first_join = first_join;
-                        end = Some(block);
+                        self.block = outer.block;
+                        self.first_join = outer.first_join;
+                        self.first_scope = outer.first_scope;
+                        end = Some(outer.block);
                     }
                     if let Some(parent) = levels.last_mut() {
                         parent.path.completed(self, parent.node, frame.node, end);
@@ -1042,7 +1057,12 @@ impl<'a, 'b> Body<'a, 'b> {
             return;
         }
         self.literal_context(rhs, None);
-        let current = self.local(spelling).and_then(|binding| {
+        let scope = self
+            .scopes
+            .iter()
+            .rposition(|scope| scope.contains_key(spelling));
+        let current = scope.and_then(|scope| {
+            let binding = &self.scopes[scope][spelling];
             binding
                 .ty
                 .clone()
@@ -1055,30 +1075,26 @@ impl<'a, 'b> Body<'a, 'b> {
         let mut pending = self.pending.get(&rhs.id()).copied();
         let failed = self.failed.contains(&rhs.id());
         let converted = self.conversions.contains(&rhs.id());
-        if let Some(binding) = self.local(spelling)
-            && let Some(expected) = &current
-            && let Some(actual) = &ty
-            && actual != expected
-            && !failed
-            && !(binding.kind == BindingKind::Variable && converted)
-        {
-            self.assignment_error(
-                spelling,
-                name.range(),
-                expected,
-                actual,
-                binding.type_origin.or(binding.origin),
-            );
-            return;
-        }
-        if let Some(scope) = self
-            .scopes
-            .iter()
-            .rposition(|scope| scope.contains_key(spelling))
-        {
+        if let Some(scope) = scope {
             let binding = &self.scopes[scope][spelling];
+            let captured = scope < self.first_scope;
+            let can_retype = !captured && binding.kind == BindingKind::Variable;
+            if let Some(expected) = &current
+                && let Some(actual) = &ty
+                && actual != expected
+                && !failed
+                && !(can_retype && converted)
+            {
+                let origin = if captured {
+                    binding.origin
+                } else {
+                    binding.type_origin.or(binding.origin)
+                };
+                self.assignment_error(spelling, name.range(), expected, actual, origin);
+                return;
+            }
             if (!failed || converted)
-                && binding.kind == BindingKind::Variable
+                && can_retype
                 && ty.is_some()
                 && (binding.ty.is_none() || converted)
             {
@@ -1101,12 +1117,11 @@ impl<'a, 'b> Body<'a, 'b> {
             } else if let Some(ty) = &binding.ty {
                 self.checked.occurrences.record(name.range(), ty.clone());
             }
-            let operation =
-                if converted && binding.ty != current && binding.kind == BindingKind::Variable {
-                    OperationKind::Retype
-                } else {
-                    OperationKind::Assign
-                };
+            let operation = if converted && can_retype && binding.ty != current {
+                OperationKind::Retype
+            } else {
+                OperationKind::Assign
+            };
             self.operation(
                 operation,
                 name.range(),

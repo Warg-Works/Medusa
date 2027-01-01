@@ -230,14 +230,12 @@ impl<'a> Body<'a, '_> {
         value: Option<Node<'a>>,
         fell_through: bool,
     ) {
-        let Some(name) = declaration_name(function) else {
-            return;
-        };
         if has_syntax_error(node, self.syntax_errors)
             || value.is_some_and(|value| self.failed.contains(&value.id()))
         {
             return;
         }
+        let name = declaration_name(function);
         let (annotation, _) = function_values(function);
         let expected = match annotation {
             Some(node) => {
@@ -246,12 +244,19 @@ impl<'a> Body<'a, '_> {
                 };
                 ty
             }
-            None => "unit".into(),
+            None if name.is_some() => "unit".into(),
+            None => return,
         };
+        let header = name.or_else(|| tokens(function).find(|token| token.text() == "fn"));
+        let header = header.map_or_else(|| function.range(), |token| token.range());
+        let description = name.map_or_else(
+            || "Closure".to_owned(),
+            |name| format!("Function {}", name.text()),
+        );
         let declared = annotation.map_or("unit", Node::text);
         let signature = Span::new(
             self.source,
-            annotation.map_or_else(|| name.range(), |node| node.range()),
+            annotation.map_or_else(|| header.clone(), |node| node.range()),
         );
         let actual = match value {
             Some(value) => self.type_for_contract(value, &expected),
@@ -262,11 +267,8 @@ impl<'a> Body<'a, '_> {
         };
         let (place, message) = if fell_through {
             (
-                name.range(),
-                format!(
-                    "Function {} can reach its end without returning {declared}",
-                    name.text()
-                ),
+                header,
+                format!("{description} can reach its end without returning {declared}"),
             )
         } else {
             (
@@ -278,10 +280,7 @@ impl<'a> Body<'a, '_> {
                     },
                     |value| value.range(),
                 ),
-                format!(
-                    "Function {} returns {actual}, expected {declared}",
-                    name.text()
-                ),
+                format!("{description} returns {actual}, expected {declared}"),
             )
         };
         self.checked.diagnostics.push(
