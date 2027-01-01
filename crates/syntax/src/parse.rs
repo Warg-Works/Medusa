@@ -38,6 +38,7 @@ struct Parser<'a> {
     cursor: usize,
     consumed: usize,
     join_until: usize,
+    dedent_at: Option<usize>,
     depth: usize,
     failed: bool,
     diagnostics: Vec<Diagnostic>,
@@ -58,6 +59,7 @@ pub(crate) fn parse(
         cursor: 0,
         consumed: 0,
         join_until: 0,
+        dedent_at: None,
         depth: 0,
         failed: false,
         diagnostics: Vec::new(),
@@ -78,10 +80,16 @@ impl Parser<'_> {
         while self.kind().is_some() {
             let actual = self.indent(indent);
             if actual < indent {
+                self.dedent_at = Some(self.cursor);
                 break;
             }
             if actual > indent && !unexpected {
-                self.indent_error("Unexpected indentation without a block header");
+                let message = if self.dedent_at == Some(self.cursor) {
+                    "No open block has this indentation"
+                } else {
+                    "Unexpected indentation without a block header"
+                };
+                self.indent_error(message);
             }
             unexpected = actual > indent;
             has_statement |= self.line(context, indent);
