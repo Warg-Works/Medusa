@@ -152,7 +152,7 @@ impl<'a> Body<'a, '_> {
         };
         let mut error = Diagnostic::error("M2001", message)
             .at(Span::new(self.source, base.range()))
-            .with_related("declared here", Span::new(self.source, origin.range()))
+            .with_related("declared", Span::new(self.source, origin.range()))
             .with_cause(format!("{name} is a constant."));
         if reassign && let Some(value) = rhs {
             error = error.with_help(format!("Use a new variable for {}.", value.text()));
