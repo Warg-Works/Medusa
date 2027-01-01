@@ -201,7 +201,7 @@ impl Graph {
         &mut self,
         late: &mut HashMap<Pending, Vec<GraphEntry>>,
         states: &States,
-        inference: &Inference<'_>,
+        inference: &Inference<'_, '_>,
     ) {
         let mut frames = vec![std::mem::take(&mut self.operations).into_iter()];
         while let Some(entries) = frames.last_mut() {

@@ -242,11 +242,14 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(&ty).is_so
                 self.leave_to(chain, "M8");
                 return None;
             }
-            let element = sequence_element(&ty)
-                .or_else(|| generated_item(&ty))
-                .or((ty.as_ref() == "bytes").then_some("u8"));
-            match element.map(|item| self.ordering_rule("<", item, item)) {
-                Some(Rule::Local) => return element.map(ValueType::from),
+            let element = sequence_element(self.types, &ty)
+                .or_else(|| generated_item(&ty).map(ValueType::from))
+                .or_else(|| (ty.as_ref() == "bytes").then(|| "u8".into()));
+            match element
+                .as_deref()
+                .map(|item| self.ordering_rule("<", item, item))
+            {
+                Some(Rule::Local) => return element,
                 Some(Rule::Later(module)) => self.leave_to(chain, module),
                 _ => self.argument_type_error(
                     a,

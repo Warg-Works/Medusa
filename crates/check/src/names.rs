@@ -179,7 +179,7 @@ pub(super) fn check(
                 scopes: Vec::new(),
                 states: States::default(),
                 conversions: HashMap::new(),
-                inference: Inference::new(),
+                inference: Inference::new(&types),
                 literals: literals::Literals::default(),
                 known: HashMap::new(),
                 deferred: HashMap::new(),
@@ -458,7 +458,7 @@ struct Body<'a, 'b> {
     scopes: Vec<Scope<'a>>,
     states: States,
     conversions: HashMap<usize, ValueType>,
-    inference: Inference<'a>,
+    inference: Inference<'a, 'b>,
     literals: literals::Literals<'a>,
     known: HashMap<usize, Known>,
     deferred: HashMap<Pending, deferred::Deferred<'a, 'b>>,
@@ -1871,18 +1871,14 @@ impl<'a, 'b> Body<'a, 'b> {
                 || values.get(1).is_none_or(|test| test.id() != value.id())
         });
         let inherited = match node.kind() {
-            NodeKind::Conditional | NodeKind::Match => {
-                expected.map(|expected| expected.ty.as_ref())
-            }
-            NodeKind::List | NodeKind::Set => expected
-                .and_then(|expected| collections::bracket_element(node.kind(), &expected.ty)),
+            NodeKind::Conditional | NodeKind::Match => expected.map(|expected| expected.ty.clone()),
+            NodeKind::List | NodeKind::Set => expected.and_then(|expected| {
+                collections::bracket_element(self.types, node.kind(), &expected.ty)
+            }),
             _ => return,
         };
         let context = match inherited {
-            Some(ty) => Some((
-                ValueType::from(ty),
-                expected.and_then(|expected| expected.origin.clone()),
-            )),
+            Some(ty) => Some((ty, expected.and_then(|expected| expected.origin.clone()))),
             None => peers.clone().find_map(|peer| match self.type_state(peer) {
                 TypeState::Known(ty) => Some((ty, Some(peer.range()))),
                 _ => None,
@@ -2327,10 +2323,6 @@ fn argument_value(argument: Node<'_>) -> Option<Node<'_>> {
     } else {
         Some(argument)
     }
-}
-
-pub(super) fn list_element(ty: &str) -> Option<&str> {
-    ty.strip_prefix("list[")?.strip_suffix(']')
 }
 
 fn annotated_value(node: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {

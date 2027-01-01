@@ -4,7 +4,12 @@ use super::{
     Body, context::Expected, flow::BlockId, indexing::index_context, members::sequence_element,
     nodes, rules::Rule, words,
 };
-use crate::{inference::Pending, scalar::Known, states::TypeState, types::ValueType};
+use crate::{
+    inference::Pending,
+    scalar::Known,
+    states::TypeState,
+    types::{TypeNames, ValueType},
+};
 use report::{Diagnostic, Span};
 use std::{collections::HashSet, ops::Range};
 use syntax::{Element, Node, NodeKind};
@@ -369,7 +374,7 @@ fn place_type(body: &Body<'_, '_>, target: Node<'_>) -> Option<ValueType> {
             let mut ty = place_type(body, parts.next()?)?;
             for part in parts {
                 ty = match part.kind() {
-                    NodeKind::Brackets => index_context(&ty, part)?,
+                    NodeKind::Brackets => index_context(body.types, &ty, part)?,
                     NodeKind::Member => body.place_field_type(&ty, words(part).next()?.text())?,
                     _ => return None,
                 };
@@ -391,7 +396,7 @@ impl<'a> Body<'a, '_> {
         self.type_rule(ty, true, |base| {
             self.types.is_interned_tuple(base)
                 || super::collections::tuple_items(base).is_some()
-                || destructurable_sequence(base).is_some()
+                || destructurable_sequence(self.types, base).is_some()
         })
     }
 
@@ -450,8 +455,8 @@ impl<'a> Body<'a, '_> {
                 return None;
             }
             Some(types)
-        } else if let Some(element) = destructurable_sequence(ty) {
-            Some(vec![element.into(); count])
+        } else if let Some(element) = destructurable_sequence(self.types, ty) {
+            Some(vec![element; count])
         } else {
             self.unpack_error(place, &format!("Cannot take apart a value of type {ty}"));
             None
@@ -459,8 +464,8 @@ impl<'a> Body<'a, '_> {
     }
 }
 
-fn destructurable_sequence(ty: &str) -> Option<&str> {
+fn destructurable_sequence(types: &TypeNames<'_>, ty: &str) -> Option<ValueType> {
     (!ty.starts_with("buffer["))
-        .then(|| sequence_element(ty))
+        .then(|| sequence_element(types, ty))
         .flatten()
 }

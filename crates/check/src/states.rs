@@ -44,7 +44,7 @@ impl TypeState {
         }
     }
 
-    pub(super) fn resolve(&self, inference: &Inference<'_>) -> Self {
+    pub(super) fn resolve(&self, inference: &Inference<'_, '_>) -> Self {
         match self {
             Self::Open(pending) if inference.failed(*pending) => Self::Failed,
             Self::Open(pending) => {
@@ -60,7 +60,7 @@ impl TypeState {
         }
     }
 
-    pub(super) fn final_state(&self, inference: &Inference<'_>) -> Self {
+    pub(super) fn final_state(&self, inference: &Inference<'_, '_>) -> Self {
         match self.resolve(inference) {
             Self::Open(pending) => inference
                 .final_module(pending)
@@ -95,7 +95,7 @@ impl States {
         self.expected_values.insert(site);
     }
 
-    pub(super) fn missing(&self, inference: &Inference<'_>) -> Vec<Range<u32>> {
+    pub(super) fn missing(&self, inference: &Inference<'_, '_>) -> Vec<Range<u32>> {
         let mut missing: Vec<_> = self
             .expected_values
             .iter()
@@ -130,7 +130,7 @@ impl States {
         self.occurrences.insert(range.start, (range, site));
     }
 
-    pub(super) fn publish(&self, inference: &Inference<'_>, checked: &mut crate::Checked) {
+    pub(super) fn publish(&self, inference: &Inference<'_, '_>, checked: &mut crate::Checked) {
         for (range, site) in self.occurrences.values() {
             if let TypeState::Known(ty) = self.value(*site).final_state(inference) {
                 checked.occurrences.record(range.clone(), ty);
@@ -140,7 +140,7 @@ impl States {
 
     pub(super) fn later<'a>(
         &'a self,
-        inference: &'a Inference<'_>,
+        inference: &'a Inference<'_, '_>,
     ) -> impl Iterator<Item = (Range<u32>, &'static str)> + 'a {
         self.values
             .values()

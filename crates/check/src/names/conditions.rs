@@ -214,7 +214,7 @@ impl<'a> Body<'a, '_> {
             // The return, assignment or argument owns the written contract.
             return Some(shape);
         }
-        if expected.is_some_and(|expected| super::list_element(&expected.ty).is_none())
+        if expected.is_some_and(|expected| self.types.list_element(&expected.ty).is_none())
             && (a.as_ref() == super::collections::EMPTY_LIST
                 || b.as_ref() == super::collections::EMPTY_LIST)
         {

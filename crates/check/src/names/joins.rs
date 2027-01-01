@@ -503,7 +503,7 @@ impl<'a> Body<'a, '_> {
 }
 
 fn compare_path<'a>(
-    inference: &Inference<'a>,
+    inference: &Inference<'a, '_>,
     agreement: &mut Agreement<'a>,
     incoming: Binding<'a>,
 ) {
@@ -521,14 +521,14 @@ fn compare_path<'a>(
     }
 }
 
-fn types_disagree(inference: &Inference<'_>, a: &Binding<'_>, b: &Binding<'_>) -> bool {
+fn types_disagree(inference: &Inference<'_, '_>, a: &Binding<'_>, b: &Binding<'_>) -> bool {
     matches!(
         (a.state.resolve(inference), b.state.resolve(inference)),
         (TypeState::Known(a), TypeState::Known(b)) if a != b
     )
 }
 
-fn waits_for_path_types(inference: &Inference<'_>, a: &Binding<'_>, b: &Binding<'_>) -> bool {
+fn waits_for_path_types(inference: &Inference<'_, '_>, a: &Binding<'_>, b: &Binding<'_>) -> bool {
     use TypeState::{Known, Open};
     match (a.state.resolve(inference), b.state.resolve(inference)) {
         (Open(first), Open(last)) => first != last,

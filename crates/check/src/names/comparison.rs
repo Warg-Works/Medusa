@@ -8,7 +8,12 @@ use super::{
     rules::Rule,
 };
 use crate::states::TypeState;
-use crate::{inference::Pending, numbers::integer_type, scalar::Known};
+use crate::{
+    inference::Pending,
+    numbers::integer_type,
+    scalar::Known,
+    types::{TypeNames, ValueType},
+};
 use report::{Diagnostic, Span};
 use syntax::{Element, Node, NodeKind, Token};
 
@@ -178,7 +183,7 @@ impl<'a> Body<'a, '_> {
             return None;
         };
         let actual = match self.type_rule(&container, true, |base| {
-            base == "str" || membership_item(base).is_some()
+            base == "str" || membership_item(self.types, base).is_some()
         }) {
             Rule::Later(module) => {
                 self.leave_to(expression, module);
@@ -189,13 +194,14 @@ impl<'a> Body<'a, '_> {
                 return None;
             }
             Rule::Local => {
-                let item = membership_item(&container).expect("known membership type");
-                let actual = self.type_with_peer(left, item, true)?;
-                if actual.as_ref() == item
-                    || (integer_type(&actual).is_some() && integer_type(item).is_some())
+                let item = membership_item(self.types, &container).expect("known membership type");
+                let actual = self.type_with_peer(left, &item, true)?;
+                if actual == item
+                    || (integer_type(&actual).is_some() && integer_type(&item).is_some())
                     || (numeric(&actual)
-                        && numeric(item)
-                        && common_type(arithmetic_input(&actual), arithmetic_input(item)).is_some())
+                        && numeric(&item)
+                        && common_type(arithmetic_input(&actual), arithmetic_input(&item))
+                            .is_some())
                 {
                     return Some(());
                 }
@@ -288,8 +294,8 @@ impl<'a> Body<'a, '_> {
         }
         if equality
             && a != b
-            && super::list_element(&a).is_some()
-            && super::list_element(&b).is_some()
+            && self.types.list_element(&a).is_some()
+            && self.types.list_element(&b).is_some()
         {
             self.operator_type_error(operator, "lists of the same type", &a, &b);
             return false;
@@ -338,9 +344,13 @@ impl<'a> Body<'a, '_> {
     }
 }
 
-fn membership_item(ty: &str) -> Option<&str> {
-    sequence_element(ty)
-        .or_else(|| dictionary(ty).map(|(key, _)| key))
-        .or_else(|| ty.strip_prefix("set[")?.strip_suffix(']'))
-        .or((ty == "bytes").then_some("u8"))
+fn membership_item(types: &TypeNames<'_>, ty: &str) -> Option<ValueType> {
+    sequence_element(types, ty)
+        .or_else(|| dictionary(ty).map(|(key, _)| key.into()))
+        .or_else(|| {
+            ty.strip_prefix("set[")?
+                .strip_suffix(']')
+                .map(ValueType::from)
+        })
+        .or_else(|| (ty == "bytes").then(|| "u8".into()))
 }

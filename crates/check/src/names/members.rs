@@ -7,7 +7,6 @@ use super::{
 use super::{
     builtins::{APPEND, append_argument, policy},
     context::{Direct, Expected},
-    list_element,
     rules::Rule,
 };
 use crate::states::TypeState;
@@ -423,7 +422,7 @@ impl<'a> Postfix<'a> {
             return None;
         }
         if let Some(ty) = &self.ty {
-            return list_element(ty).is_some().then_some(place);
+            return body.types.list_element(ty).is_some().then_some(place);
         }
         self.pending?;
         body.inference.is_open_list(place.pending?).then_some(place)
@@ -540,7 +539,8 @@ impl<'a> Postfix<'a> {
             && member.text() != "append"
             && list_write(member.text())
         {
-            body.inference.list_may_need(input, library_module("list"));
+            body.inference
+                .list_may_need(input, library_module(body.types, "list"));
         }
         let inputs: Vec<_> = receiver
             .into_iter()
@@ -557,9 +557,13 @@ impl<'a> Postfix<'a> {
                         TypeState::Open(pending) => {
                             let incompatible_append =
                                 self.member.is_some_and(|member| member.text() == "append")
-                                    && self.ty.as_deref().and_then(list_element).is_some_and(
-                                        |item| body.open_list_clash(pending, item).is_some(),
-                                    );
+                                    && self
+                                        .ty
+                                        .as_deref()
+                                        .and_then(|ty| body.types.list_element(ty))
+                                        .is_some_and(|item| {
+                                            body.open_list_clash(pending, &item).is_some()
+                                        });
                             (!incompatible_append).then_some(pending)
                         }
                         _ => None,
@@ -856,7 +860,7 @@ impl<'a> Postfix<'a> {
         };
         let origin = evidence.or_else(|| self.origin.map(Token::range));
         Some(Expected {
-            ty: list_element(self.ty.as_deref()?)?.into(),
+            ty: body.types.list_element(self.ty.as_deref()?)?,
             direct: Direct::Append,
             origin,
         })
@@ -920,7 +924,7 @@ impl<'a> Body<'a, '_> {
         let module = self.types.qualified_module(&ty).unwrap_or_else(|| {
             match self.type_rule(&ty, true, |_| true) {
                 Rule::Later(module) => module,
-                _ => library_module(&ty),
+                _ => library_module(self.types, &ty),
             }
         });
         self.leave_to(chain, module);
@@ -1079,7 +1083,8 @@ impl<'a> Body<'a, '_> {
             _ => None,
         });
         let single = supplied.next().is_none();
-        let result = builtin_result(name, input.as_deref(), single).map(ValueType::from);
+        let result =
+            builtin_result(self.types, name, input.as_deref(), single).map(ValueType::from);
         if name == "sum"
             && single
             && result.is_none()
@@ -1166,7 +1171,7 @@ impl<'a> Body<'a, '_> {
             self.member_error("Type", receiver, member);
             return None;
         }
-        if self.types.is_option(receiver) && library_has_member(receiver, name) {
+        if self.types.is_option(receiver) && library_has_member(self.types, receiver, name) {
             self.leave_to(chain, "M6");
             return None;
         }
@@ -1175,7 +1180,7 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         match self.type_rule(receiver, true, |base| {
-            library_has_member(base, name)
+            library_has_member(self.types, base, name)
                 || !matches!(self.records.lookup(base, name), MemberLookup::Missing)
         }) {
             Rule::Later(module) => {
@@ -1223,8 +1228,9 @@ impl<'a> Body<'a, '_> {
             self.member_error("Type", receiver, member);
             return None;
         }
-        if library_members(receiver).is_some() {
-            if !library_has_member(receiver, name) {
+        let family = library_family(self.types, receiver);
+        if library_members(family).is_some() {
+            if !library_has_member(self.types, receiver, name) {
                 self.member_error("Type", receiver, member);
                 return None;
             }
@@ -1234,22 +1240,22 @@ impl<'a> Body<'a, '_> {
                 }
                 return match name {
                     "copy" => self.check_builtin_arguments(member, args, &[]).then(|| {
-                        sequence_element(receiver).map_or_else(
-                            || receiver.into(),
-                            |element| format!("list[{element}]").into(),
-                        )
+                        sequence_element(self.types, receiver)
+                            .map_or_else(|| receiver.into(), |element| self.types.list(element))
                     }),
                     "is_empty" => self
                         .check_builtin_arguments(member, args, &[])
                         .then(|| "bool".into()),
-                    "append" => self.list_append(chain, member, args, list_element(receiver)?),
+                    "append" => {
+                        self.list_append(chain, member, args, &self.types.list_element(receiver)?)
+                    }
                     _ => {
-                        self.leave_to(chain, library_module(receiver));
+                        self.leave_to(chain, library_module(self.types, receiver));
                         None
                     }
                 };
             }
-            self.leave_to(chain, library_module(receiver));
+            self.leave_to(chain, library_module(self.types, receiver));
         }
         None
     }
@@ -1303,10 +1309,10 @@ impl<'a> Body<'a, '_> {
     }
 }
 
-fn library_has_member(receiver: &str, name: &str) -> bool {
-    library_members(receiver)
+fn library_has_member(types: &TypeNames<'_>, receiver: &str, name: &str) -> bool {
+    library_members(library_family(types, receiver))
         .is_some_and(|names| names.split_ascii_whitespace().any(|known| known == name))
-        || (list_element(receiver).is_some() && list_write(name))
+        || (list_write(name) && types.list_element(receiver).is_some())
 }
 
 fn constructor_help(name: &str) -> Option<&'static str> {
@@ -1325,14 +1331,19 @@ fn constructor_help(name: &str) -> Option<&'static str> {
 }
 
 /// Member names in the standard library; later modules type the rest of their signatures.
-fn library_members(receiver: &str) -> Option<&'static str> {
-    let family = if receiver.ends_with('?') {
+fn library_family<'t>(types: &TypeNames<'_>, receiver: &'t str) -> &'t str {
+    if receiver.ends_with('?') {
         "option"
+    } else if receiver.starts_with('\0') && types.list_element(receiver).is_some() {
+        "list"
     } else {
         receiver
             .split_once('[')
             .map_or(receiver, |(family, _)| family)
-    };
+    }
+}
+
+fn library_members(family: &str) -> Option<&'static str> {
     Some(match family {
         "str" => {
             "copy is_empty starts_with ends_with contains find byte_slice split lines strip lower upper replace join"
@@ -1376,11 +1387,11 @@ fn list_write(name: &str) -> bool {
     )
 }
 
-fn library_module(ty: &str) -> &'static str {
+fn library_module(types: &TypeNames<'_>, ty: &str) -> &'static str {
     if ty.ends_with('?') || ty.starts_with("option[") || ty.starts_with("result[") {
         "M6"
     } else {
-        match ty.split('[').next().unwrap_or(ty) {
+        match library_family(types, ty) {
             "list" | "str" | "bytes" => "M8",
             "tensor" => "M12",
             _ => "M11",
@@ -1450,18 +1461,21 @@ fn callable_result(ty: &str) -> Option<&str> {
     callable_parts(ty).map(|(_, result)| result)
 }
 
-pub(super) fn sequence_element(ty: &str) -> Option<&str> {
+pub(super) fn sequence_element(types: &TypeNames<'_>, ty: &str) -> Option<ValueType> {
+    if let Some(element) = types.list_element(ty) {
+        return Some(element);
+    }
     let (kind, args) = ty.split_once('[')?;
     let args = args.strip_suffix(']')?;
     match kind {
-        "list" | "buffer" | "slice" => Some(args),
+        "buffer" | "slice" => Some(args.into()),
         "array" => {
             let mut depth = 0;
             for (index, character) in args.char_indices() {
                 match character {
                     '[' | '(' => depth += 1,
                     ']' | ')' => depth -= 1,
-                    ',' if depth == 0 => return Some(args[..index].trim_end()),
+                    ',' if depth == 0 => return Some(args[..index].trim_end().into()),
                     _ => {}
                 }
             }
@@ -1471,7 +1485,12 @@ pub(super) fn sequence_element(ty: &str) -> Option<&str> {
     }
 }
 
-fn builtin_result<'a>(name: &str, input: Option<&'a str>, one_argument: bool) -> Option<&'a str> {
+fn builtin_result(
+    types: &TypeNames<'_>,
+    name: &str,
+    input: Option<&str>,
+    one_argument: bool,
+) -> Option<&'static str> {
     match name {
         "len" | "byte_len" | "numel" | "sizeof" | "alignof" => Some("i64"),
         "print" | "assert" | "debug_assert" | "panic" | "drop" => Some("unit"),
@@ -1481,11 +1500,15 @@ fn builtin_result<'a>(name: &str, input: Option<&'a str>, one_argument: bool) ->
         "bytes_of" => Some("slice[u8]"),
         "sum" if one_argument => {
             let ty = input?;
-            match sequence_element(ty).or_else(|| super::collections::generated_item(ty))? {
+            let element = sequence_element(types, ty)
+                .or_else(|| super::collections::generated_item(ty).map(ValueType::from))?;
+            match element.as_ref() {
                 "i8" | "i16" | "i32" | "i64" => Some("i64"),
                 "u8" | "u16" | "u32" | "u64" => Some("u64"),
                 "f8e4m3fn" | "f8e5m2" | "f16" | "bf16" | "f32" => Some("f32"),
-                ty @ ("i128" | "u128" | "f64") => Some(ty),
+                "i128" => Some("i128"),
+                "u128" => Some("u128"),
+                "f64" => Some("f64"),
                 _ => None,
             }
         }

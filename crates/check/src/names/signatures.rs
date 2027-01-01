@@ -325,9 +325,8 @@ impl<'a> Body<'a, '_> {
                 continue;
             }
             let wrapped = self.wrapped_list_contract(input, &ty);
-            if let Some(element) = super::list_element(wrapped.as_deref().unwrap_or(&ty)) {
-                self.inference
-                    .give_element(input, element.into(), place.clone());
+            if let Some(element) = self.types.list_element(wrapped.as_deref().unwrap_or(&ty)) {
+                self.inference.give_element(input, element, place.clone());
             } else if let Some(shape) = self.inference.shape(input) {
                 match shape {
                     Shape::Tuple(parts) => {
@@ -368,7 +367,7 @@ impl<'a> Body<'a, '_> {
             Vec::new()
         };
         targets.into_iter().filter(move |target| {
-            super::list_element(target).is_some()
+            self.types.list_element(target).is_some()
                 && self.inference.incompatible_list(input, target).is_none()
         })
     }

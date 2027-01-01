@@ -1,6 +1,6 @@
 //! Resolve empty-list types and the operations waiting for their elements.
 
-use crate::types::ValueType;
+use crate::types::{TypeNames, ValueType};
 use crate::{
     Checked,
     numbers::{Number, integer_type},
@@ -62,7 +62,7 @@ enum VariableKind<'a> {
     Operation(Option<CheckResult>),
 }
 
-/// An element's type, its shared list spelling and the first evidence for it.
+/// An element's type, its interned list type and the first evidence for it.
 struct Evidence {
     element: ValueType,
     list: ValueType,
@@ -94,15 +94,17 @@ pub(super) enum Ready<'a> {
 }
 
 /// Open element types with independent identity for each inferred list.
-pub(super) struct Inference<'a> {
+pub(super) struct Inference<'a, 'b> {
+    types: &'b TypeNames<'a>,
     variables: Vec<Variable<'a>>,
     ready: VecDeque<Ready<'a>>,
     final_modules: Vec<Option<&'static str>>,
 }
 
-impl<'a> Inference<'a> {
-    pub(super) fn new() -> Self {
+impl<'a, 'b> Inference<'a, 'b> {
+    pub(super) fn new(types: &'b TypeNames<'a>) -> Self {
         Self {
+            types,
             variables: Vec::new(),
             ready: VecDeque::new(),
             final_modules: Vec::new(),
@@ -398,30 +400,24 @@ impl<'a> Inference<'a> {
     }
 
     /// The unresolved shape suffices to reject a contract with too few list layers.
-    pub(super) fn incompatible_list(
-        &self,
-        pending: Pending,
-        mut expected: &str,
-    ) -> Option<ValueType> {
+    pub(super) fn incompatible_list(&self, pending: Pending, expected: &str) -> Option<ValueType> {
         if expected.is_empty() || !self.is_open_list(pending) {
             return None;
         }
         let mut list = self.list(pending)?;
+        let mut expected = Some(ValueType::from(expected));
         let mut depth = 1;
-        let mut incompatible = false;
         loop {
-            if let Some(element) = crate::names::list_element(expected) {
-                expected = element;
-            } else {
-                incompatible = true;
-            }
+            expected = expected.and_then(|ty| self.types.list_element(&ty));
             let Some(child) = self.nested(list) else {
                 break;
             };
             depth += 1;
             list = child;
         }
-        incompatible.then(|| format!("{}?{}", "list[".repeat(depth), "]".repeat(depth)).into())
+        expected
+            .is_none()
+            .then(|| format!("{}?{}", "list[".repeat(depth), "]".repeat(depth)).into())
     }
 
     pub(super) fn give_element(&mut self, pending: Pending, element: ValueType, place: Range<u32>) {
@@ -433,8 +429,8 @@ impl<'a> Inference<'a> {
         {
             let mut child = child;
             let mut element = element;
-            while let Some(inner) = crate::names::list_element(&element) {
-                element = inner.into();
+            while let Some(inner) = self.types.list_element(&element) {
+                element = inner;
                 if let Some(next) = self.nested(child) {
                     child = next;
                 } else {
@@ -456,7 +452,7 @@ impl<'a> Inference<'a> {
             return;
         }
         *evidence = Some(Evidence {
-            list: format!("list[{element}]").into(),
+            list: self.types.list(element.clone()),
             element,
             place,
         });

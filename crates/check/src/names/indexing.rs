@@ -16,7 +16,7 @@ use crate::{
     inference::{Pending, Shape},
     numbers::{float_max, integer_type},
     scalar::Known,
-    types::ValueType,
+    types::{TypeNames, ValueType},
 };
 use report::{Diagnostic, Span};
 use std::ops::Range;
@@ -103,7 +103,7 @@ impl<'a> Body<'a, '_> {
         guard: bool,
     ) -> Option<ValueType> {
         if let Rule::Later(module) = self.operator_rule("[]", receiver, Some(""), |base, _| {
-            indexed_sequence_element(base).is_some()
+            indexed_sequence_element(self.types, base).is_some()
                 || self.is_tuple(base)
                 || dictionary(base).is_some()
         }) {
@@ -146,7 +146,7 @@ impl<'a> Body<'a, '_> {
         }
         let dict = dictionary(receiver);
         let tuple = self.is_tuple(receiver);
-        let sequence = indexed_sequence_element(receiver);
+        let sequence = indexed_sequence_element(self.types, receiver);
         if dict.is_none() && !tuple && sequence.is_none() {
             return if self.not_iterable(receiver)
                 || generated_item(receiver).is_some()
@@ -257,7 +257,7 @@ impl<'a> Body<'a, '_> {
             return Ok(None);
         };
         let rule = self.type_rule(&ty, true, |base| {
-            iterable_item(base).is_some() || self.component_iterates(base)
+            iterable_item(self.types, base).is_some() || self.component_iterates(base)
         });
         match rule {
             Rule::Later(module) => {
@@ -275,7 +275,7 @@ impl<'a> Body<'a, '_> {
                 );
                 Err(())
             }
-            _ => Ok(iterable_item(&ty).map(ValueType::from)),
+            _ => Ok(iterable_item(self.types, &ty)),
         }
     }
 
@@ -395,19 +395,27 @@ impl<'a> Body<'a, '_> {
     }
 }
 
-fn iterable_item(ty: &str) -> Option<&str> {
+fn iterable_item(types: &TypeNames<'_>, ty: &str) -> Option<ValueType> {
     match ty {
-        "str" => Some("char"),
-        "bytes" => Some("u8"),
-        ty => sequence_element(ty)
-            .or_else(|| generated_item(ty))
-            .or_else(|| ty.strip_prefix("set[")?.strip_suffix(']'))
-            .or_else(|| dictionary(ty).map(|(key, _)| key)),
+        "str" => Some("char".into()),
+        "bytes" => Some("u8".into()),
+        ty => sequence_element(types, ty)
+            .or_else(|| generated_item(ty).map(ValueType::from))
+            .or_else(|| {
+                ty.strip_prefix("set[")?
+                    .strip_suffix(']')
+                    .map(ValueType::from)
+            })
+            .or_else(|| dictionary(ty).map(|(key, _)| key.into())),
     }
 }
 
 /// Context for a parallel right-hand side, before its target index is evaluated.
-pub(super) fn index_context(receiver: &str, brackets: Node<'_>) -> Option<ValueType> {
+pub(super) fn index_context(
+    types: &TypeNames<'_>,
+    receiver: &str,
+    brackets: Node<'_>,
+) -> Option<ValueType> {
     let mut indices = nodes(brackets);
     let index = indices.next()?;
     if indices.next().is_some() {
@@ -417,20 +425,20 @@ pub(super) fn index_context(receiver: &str, brackets: Node<'_>) -> Option<ValueT
         return (index.kind() != NodeKind::Range).then(|| item.into());
     }
     Some(sequence_index_type(
-        indexed_sequence_element(receiver)?,
+        indexed_sequence_element(types, receiver)?,
         index,
     ))
 }
 
-fn indexed_sequence_element(ty: &str) -> Option<&str> {
-    sequence_element(ty).or((ty == "bytes").then_some("u8"))
+fn indexed_sequence_element(types: &TypeNames<'_>, ty: &str) -> Option<ValueType> {
+    sequence_element(types, ty).or_else(|| (ty == "bytes").then(|| "u8".into()))
 }
 
-fn sequence_index_type(element: &str, index: Node<'_>) -> ValueType {
+fn sequence_index_type(element: ValueType, index: Node<'_>) -> ValueType {
     if index.kind() == NodeKind::Range {
         format!("slice[{element}]").into()
     } else {
-        element.into()
+        element
     }
 }
 

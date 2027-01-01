@@ -6,13 +6,13 @@ use super::{
     calls::top_level,
     context::{Direct, Expected},
     indexing::dictionary,
-    list_element, nodes,
+    nodes,
 };
 use crate::states::TypeState;
 use crate::{
     inference::{Pending, Shape},
     numbers::{Number, integer_type},
-    types::{ValueType, scalar_type},
+    types::{TypeNames, ValueType, scalar_type},
 };
 use report::{Diagnostic, Span};
 use std::ops::Range;
@@ -42,10 +42,16 @@ fn array_items(ty: &str) -> Option<(&str, &str)> {
     Some((parts.next()?.trim(), parts.next()?.trim()))
 }
 
-pub(super) fn bracket_element(kind: NodeKind, ty: &str) -> Option<&str> {
+pub(super) fn bracket_element(
+    types: &TypeNames<'_>,
+    kind: NodeKind,
+    ty: &str,
+) -> Option<ValueType> {
     match kind {
-        NodeKind::List => list_element(ty).or_else(|| array_items(ty).map(|(element, _)| element)),
-        NodeKind::Set => ty.strip_prefix("set[")?.strip_suffix(']'),
+        NodeKind::List => types
+            .list_element(ty)
+            .or_else(|| array_items(ty).map(|(element, _)| element.into())),
+        NodeKind::Set => Some(ty.strip_prefix("set[")?.strip_suffix(']')?.into()),
         _ => None,
     }
 }
@@ -148,7 +154,7 @@ impl<'a> Body<'a, '_> {
         values: &[Node<'a>],
     ) -> bool {
         if literal.kind() != NodeKind::List
-            || expected.is_some_and(|expected| list_element(&expected.ty).is_none())
+            || expected.is_some_and(|expected| self.types.list_element(&expected.ty).is_none())
             || !matches!(values, [only] if only.kind() == NodeKind::Generator)
         {
             return false;
@@ -189,7 +195,7 @@ impl<'a> Body<'a, '_> {
         let candidates = self.types.literal_targets(&expected.ty);
         let mut candidates = candidates
             .into_iter()
-            .filter(|ty| ty != &expected.ty && has_collection_shape(node.kind(), ty));
+            .filter(|ty| ty != &expected.ty && has_collection_shape(self.types, node.kind(), ty));
         let first = candidates.next()?;
         let ty = match candidates.next() {
             None => first,
@@ -227,8 +233,8 @@ impl<'a> Body<'a, '_> {
                 }) {
                     return false;
                 }
-            } else if let Some(item) = bracket_element(node.kind(), &ty) {
-                stack.extend(nodes(node).map(|node| (node, ValueType::from(item))));
+            } else if let Some(item) = bracket_element(self.types, node.kind(), &ty) {
+                stack.extend(nodes(node).map(|node| (node, item.clone())));
             } else if node.kind() == NodeKind::Tuple
                 && let Some(items) = tuple_items(&ty)
             {
@@ -270,12 +276,14 @@ impl<'a> Body<'a, '_> {
             NodeKind::List | NodeKind::Set => (
                 0,
                 1,
-                expected.and_then(|expected| bracket_element(literal.kind(), &expected.ty)),
+                expected
+                    .and_then(|expected| bracket_element(self.types, literal.kind(), &expected.ty)),
             ),
             NodeKind::Dict => (
                 1,
                 2,
-                expected.and_then(|expected| dictionary(&expected.ty).map(|(_, value)| value)),
+                expected
+                    .and_then(|expected| dictionary(&expected.ty).map(|(_, value)| value.into())),
             ),
             _ => return false,
         };
@@ -298,8 +306,8 @@ impl<'a> Body<'a, '_> {
                 Some(ItemClash {
                     item,
                     origin: expected.and_then(|expected| expected.origin.clone()),
-                    wanted: ty.into(),
-                    found: self.open_list_clash(open, ty)?,
+                    wanted: ty.clone(),
+                    found: self.open_list_clash(open, &ty)?,
                     open,
                     open_is_item: true,
                 })
@@ -515,7 +523,8 @@ impl<'a> Body<'a, '_> {
         if literal.kind() == NodeKind::Tuple {
             return self.tuple_literal(literal, expected);
         }
-        let supplied = expected.and_then(|expected| bracket_element(literal.kind(), &expected.ty));
+        let supplied =
+            expected.and_then(|expected| bracket_element(self.types, literal.kind(), &expected.ty));
         if let Some(generator) = nodes(literal)
             .next()
             .filter(|node| node.kind() == NodeKind::Generator)
@@ -524,7 +533,7 @@ impl<'a> Body<'a, '_> {
                 return None;
             };
             let item = generated_item(&ty)?;
-            if let Some(supplied) = supplied
+            if let Some(supplied) = supplied.as_deref()
                 && item != supplied
             {
                 self.item_error(
@@ -535,18 +544,13 @@ impl<'a> Body<'a, '_> {
                 );
                 return None;
             }
-            let kind = if literal.kind() == NodeKind::Set {
-                "set"
-            } else {
-                "list"
-            };
-            return Some(format!("{kind}[{item}]").into());
+            return Some(self.bracket_type(literal.kind(), item.into()));
         }
         let mut items = nodes(literal);
         let anchor = items.next();
         let mut origin = expected.and_then(|expected| expected.origin.clone());
-        let element = if let Some(ty) = supplied {
-            ValueType::from(ty)
+        let element = if let Some(ty) = &supplied {
+            ty.clone()
         } else if let Some(first) = anchor {
             let (anchor, first_ty) = self.collection_anchor(first, items)?;
             origin = Some(anchor.range());
@@ -588,12 +592,15 @@ impl<'a> Body<'a, '_> {
             }
             Some(expected.ty.clone())
         } else {
-            let kind = if literal.kind() == NodeKind::Set {
-                "set"
-            } else {
-                "list"
-            };
-            Some(format!("{kind}[{element}]").into())
+            Some(self.bracket_type(literal.kind(), element))
+        }
+    }
+
+    fn bracket_type(&self, kind: NodeKind, element: ValueType) -> ValueType {
+        if kind == NodeKind::Set {
+            format!("set[{element}]").into()
+        } else {
+            self.types.list(element)
         }
     }
 
@@ -709,9 +716,9 @@ impl<'a> Body<'a, '_> {
     }
 }
 
-fn has_collection_shape(kind: NodeKind, ty: &str) -> bool {
+fn has_collection_shape(types: &TypeNames<'_>, kind: NodeKind, ty: &str) -> bool {
     match kind {
-        NodeKind::List | NodeKind::Set => bracket_element(kind, ty).is_some(),
+        NodeKind::List | NodeKind::Set => bracket_element(types, kind, ty).is_some(),
         NodeKind::Tuple => tuple_items(ty).is_some(),
         NodeKind::Dict => dictionary(ty).is_some(),
         _ => false,

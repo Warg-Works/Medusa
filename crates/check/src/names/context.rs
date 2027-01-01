@@ -165,7 +165,11 @@ impl<'a> Body<'a, '_> {
             }
             List | Set => (
                 Route::All,
-                inherited?.for_type(bracket_element(parent.kind(), propagated(inherited)?)?.into()),
+                inherited?.for_type(bracket_element(
+                    self.types,
+                    parent.kind(),
+                    propagated(inherited)?,
+                )?),
             ),
             Dict => (
                 Route::All,

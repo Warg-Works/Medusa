@@ -82,10 +82,20 @@ impl Table {
     }
 
     pub(super) fn tuple_parts(&self, ty: &str) -> Option<&[TypeId]> {
+        self.applied_parts(ty, "tuple")
+    }
+
+    pub(super) fn applied_parts(&self, ty: &str, head: &str) -> Option<&[TypeId]> {
         match self.form(self.id(ty)?) {
-            Form::Apply(base, args) if self.text(*base).as_ref() == "tuple" => Some(args),
+            Form::Apply(base, args) if self.text(*base).as_ref() == head => Some(args),
             _ => None,
         }
+    }
+
+    /// Keep the existing representation of a part that has no structural entry yet.
+    pub(super) fn intern_spelling(&mut self, text: ValueType) -> TypeId {
+        self.id(&text)
+            .unwrap_or_else(|| self.intern(Form::Name(text)))
     }
 
     pub(super) fn has_generic_alias(&self, id: TypeId) -> bool {

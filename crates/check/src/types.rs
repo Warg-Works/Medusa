@@ -354,6 +354,26 @@ impl<'a> TypeNames<'a> {
         self.table.borrow().tuple_parts(ty).is_some()
     }
 
+    /// Reuse the element entry instead of spelling out a growing list chain.
+    pub(super) fn list(&self, element: ValueType) -> ValueType {
+        let mut table = self.table.borrow_mut();
+        let list = table
+            .id("list")
+            .unwrap_or_else(|| table.intern_spelling("list".into()));
+        let element = table.intern_spelling(element);
+        let id = table.intern(Form::Apply(list, [element].into()));
+        table.text(id).clone()
+    }
+
+    pub(super) fn list_element(&self, ty: &str) -> Option<ValueType> {
+        let table = self.table.borrow();
+        if let Some(&[element]) = table.applied_parts(ty, "list") {
+            return Some(table.text(element).clone());
+        }
+        // Some builtins still supply list types directly by spelling.
+        Some(ty.strip_prefix("list[")?.strip_suffix(']')?.into())
+    }
+
     /// Read one interned tuple item without copying or expanding the other items.
     pub(super) fn tuple_item(&self, ty: &str, offset: usize, from_end: bool) -> Option<ValueType> {
         let table = self.table.borrow();
