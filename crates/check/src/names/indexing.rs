@@ -76,9 +76,7 @@ impl<'a> Body<'a, '_> {
                 let Known::Integer(value) = self.known_value(index)? else {
                     return None;
                 };
-                if integer_type(&ty).is_none() {
-                    return None;
-                }
+                integer_type(&ty)?;
                 let offset = usize::try_from(value.magnitude).ok()?;
                 let offset = if value.negative {
                     parts.len().checked_sub(offset)?
