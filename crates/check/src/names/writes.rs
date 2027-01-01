@@ -50,13 +50,13 @@ impl<'a> Body<'a, '_> {
         &mut self,
         name: Token<'a>,
         value: Node<'a>,
-        expected: &str,
+        expected: &ValueType,
     ) -> Option<Known> {
         if self.has_failure(value) {
             return None;
         }
         if let Some(input) = self.contract_input(value, expected, Some(name.range())) {
-            let expected = ValueType::from(expected);
+            let expected = *expected;
             self.defer([input], move |body| {
                 body.initializer_value(name, value, &expected);
                 None
@@ -64,7 +64,7 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         let actual = self.type_for_contract(value, expected)?;
-        if actual.as_ref() != expected {
+        if actual != *expected {
             self.assignment_error(name.text(), name.range(), expected, &actual, Some(name));
             return None;
         }
@@ -128,7 +128,7 @@ impl<'a> Body<'a, '_> {
             body.select_literal(
                 value,
                 &Expected {
-                    ty: expected.clone(),
+                    ty: expected,
                     direct,
                     origin: None,
                 },
@@ -142,12 +142,12 @@ impl<'a> Body<'a, '_> {
             body.binary_value(
                 body.known_value(target),
                 body.known_value(value),
-                result,
+                &result,
                 operator,
                 reachable,
             );
             if body.checked.diagnostics.len() == errors {
-                body.write_place(target, Some(result.into()));
+                body.write_place(target, Some(result));
             }
             None
         });
@@ -229,10 +229,11 @@ impl<'a> Body<'a, '_> {
         &mut self,
         name: &str,
         place: Range<u32>,
-        expected: &str,
-        actual: &str,
+        expected: &ValueType,
+        actual: &ValueType,
         origin: Option<Token<'_>>,
     ) {
+        let (expected, actual) = (self.types.display(expected), self.types.display(actual));
         let mut error = Diagnostic::error(
             "M2030",
             format!("Cannot assign {actual} to {name} of type {expected}"),

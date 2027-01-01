@@ -2,7 +2,7 @@
 
 use crate::{
     inference::{Inference, Pending},
-    types::ValueType,
+    types::{TypeNames, ValueType},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -130,9 +130,16 @@ impl States {
         self.occurrences.insert(range.start, (range, site));
     }
 
-    pub(super) fn publish(&self, inference: &Inference<'_, '_>, checked: &mut crate::Checked) {
+    pub(super) fn publish(
+        &self,
+        inference: &Inference<'_, '_>,
+        checked: &mut crate::Checked,
+        types: &TypeNames<'_>,
+    ) {
         for (range, site) in self.occurrences.values() {
-            if let TypeState::Known(ty) = self.value(*site).final_state(inference) {
+            if let TypeState::Known(ty) = self.value(*site).final_state(inference)
+                && !types.has_open_part(ty)
+            {
                 checked.occurrences.record(range.clone(), ty);
             }
         }

@@ -1,6 +1,6 @@
 //! Resolve empty-list types and the operations waiting for their elements.
 
-use crate::types::{TypeNames, ValueType};
+use crate::types::{TypeNames, ValueType, builtin_name};
 use crate::{
     Checked,
     numbers::{Number, integer_type},
@@ -400,12 +400,16 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 
     /// The unresolved shape suffices to reject a contract with too few list layers.
-    pub(super) fn incompatible_list(&self, pending: Pending, expected: &str) -> Option<ValueType> {
-        if expected.is_empty() || !self.is_open_list(pending) {
+    pub(super) fn incompatible_list(
+        &self,
+        pending: Pending,
+        expected: &ValueType,
+    ) -> Option<ValueType> {
+        if !self.is_open_list(pending) {
             return None;
         }
         let mut list = self.list(pending)?;
-        let mut expected = Some(ValueType::from(expected));
+        let mut expected = Some(*expected);
         let mut depth = 1;
         loop {
             expected = expected.and_then(|ty| self.types.list_element(&ty));
@@ -417,7 +421,7 @@ impl<'a, 'b> Inference<'a, 'b> {
         }
         expected
             .is_none()
-            .then(|| format!("{}?{}", "list[".repeat(depth), "]".repeat(depth)).into())
+            .then(|| (0..depth).fold(self.types.open_part(), |ty, _| self.types.list(ty)))
     }
 
     pub(super) fn give_element(&mut self, pending: Pending, element: ValueType, place: Range<u32>) {
@@ -452,7 +456,7 @@ impl<'a, 'b> Inference<'a, 'b> {
             return;
         }
         *evidence = Some(Evidence {
-            list: self.types.list(element.clone()),
+            list: self.types.list(element),
             element,
             place,
         });
@@ -530,7 +534,7 @@ impl<'a, 'b> Inference<'a, 'b> {
         };
         let nested = self.nested(pending);
         let wrong_shape = ty
-            .as_deref()
+            .as_ref()
             .and_then(|ty| self.incompatible_list(nested?, ty));
         let var = &mut self.variables[pending.index];
         if var.failed {
@@ -555,10 +559,10 @@ impl<'a, 'b> Inference<'a, 'b> {
         };
         let conflict = if let Some(first) = first {
             (first.element != ty && !fits_integer_literal(evidence, &first.element))
-                .then(|| (first.element.clone(), first.place.clone()))
+                .then(|| (self.types.display(&first.element), first.place.clone()))
         } else {
             wrong_shape
-                .map(|_| ValueType::from("a list with the inferred nesting"))
+                .map(|_| Arc::from("a list with the inferred nesting"))
                 .zip(nested.as_ref().map(|(_, place)| place.clone()))
         };
         if let Some((expected, place)) = conflict {
@@ -567,8 +571,9 @@ impl<'a, 'b> Inference<'a, 'b> {
                 Diagnostic::error(
                     "M2008",
                     format!(
-                        "Element{} has type {ty}, expected {expected}",
+                        "Element{} has type {}, expected {expected}",
                         name.map_or_else(String::new, |name| format!(" of {}", name.text())),
+                        self.types.display(&ty),
                     ),
                 )
                 .at(Span::new(source, evidence.range()))
@@ -678,7 +683,8 @@ impl Variable<'_> {
     }
 }
 
-pub(super) fn fits_integer_literal(node: Node<'_>, ty: &str) -> bool {
-    integer_type(ty).is_some()
-        && Number::from_literal(node).is_some_and(|number| number.fits(ty) == Some(true))
+pub(super) fn fits_integer_literal(node: Node<'_>, ty: &ValueType) -> bool {
+    integer_type(builtin_name(ty)).is_some()
+        && Number::from_literal(node)
+            .is_some_and(|number| number.fits(builtin_name(ty)) == Some(true))
 }

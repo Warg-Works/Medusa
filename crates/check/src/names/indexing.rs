@@ -3,8 +3,7 @@
 use super::{
     Body,
     arithmetic::{common_type, numeric},
-    calls::top_level,
-    collections::{generated_item, tuple_items},
+    collections::generated_item,
     members::sequence_element,
     nodes,
     rules::Rule,
@@ -14,9 +13,9 @@ use crate::states::TypeState;
 use crate::{
     has_syntax_error,
     inference::{Pending, Shape},
-    numbers::{float_max, integer_type},
+    numbers::float_max,
     scalar::Known,
-    types::{TypeNames, ValueType},
+    types::{TypeNames, ValueType, builtin_name, integer_layout as integer_type},
 };
 use report::{Diagnostic, Span};
 use std::ops::Range;
@@ -95,12 +94,12 @@ impl<'a> Body<'a, '_> {
     pub(super) fn check_index(
         &mut self,
         chain: Node<'a>,
-        receiver: &str,
+        receiver: &ValueType,
         place: Range<u32>,
         brackets: Node<'a>,
         guard: bool,
     ) -> Option<ValueType> {
-        if let Rule::Later(module) = self.operator_rule("[]", receiver, Some(""), |base, _| {
+        if let Rule::Later(module) = self.operator_rule("[]", receiver, None, |base, _| {
             indexed_sequence_element(self.types, base).is_some()
                 || self.is_tuple(base)
                 || dictionary(self.types, base).is_some()
@@ -109,7 +108,13 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         if self.type_view(receiver).wrapper.is_some() {
-            self.index_error(place, format!("Cannot index a value of type {receiver}"));
+            self.index_error(
+                place,
+                format!(
+                    "Cannot index a value of type {}",
+                    self.types.display(receiver)
+                ),
+            );
             return None;
         }
         match self.index_result(receiver, brackets) {
@@ -123,7 +128,7 @@ impl<'a> Body<'a, '_> {
                     && !self.is_tuple(receiver)
                     && let Some(ty) = &ty
                 {
-                    self.guard_operation(brackets.range(), ty.clone());
+                    self.guard_operation(brackets.range(), *ty);
                 }
                 ty
             }
@@ -136,7 +141,7 @@ impl<'a> Body<'a, '_> {
 
     pub(super) fn index_result(
         &mut self,
-        receiver: &str,
+        receiver: &ValueType,
         brackets: Node<'a>,
     ) -> Result<Option<ValueType>, IndexError> {
         if self.has_failure(brackets) || has_syntax_error(brackets, self.syntax_errors) {
@@ -147,13 +152,16 @@ impl<'a> Body<'a, '_> {
         let sequence = indexed_sequence_element(self.types, receiver);
         if dict.is_none() && !tuple && sequence.is_none() {
             return if self.not_iterable(receiver)
-                || generated_item(receiver).is_some()
-                || receiver == "str"
-                || receiver.starts_with("set[")
+                || generated_item(self.types, receiver).is_some()
+                || *receiver == ValueType::STR
+                || self.types.has_head(receiver, "set")
             {
                 Err(IndexError {
                     place: None,
-                    message: format!("Cannot index a value of type {receiver}"),
+                    message: format!(
+                        "Cannot index a value of type {}",
+                        self.types.display(receiver)
+                    ),
                 })
             } else {
                 // Other types (including tensors) are not checked here yet.
@@ -171,7 +179,10 @@ impl<'a> Body<'a, '_> {
             if index.kind() == NodeKind::Range {
                 return Err(IndexError::at(
                     index,
-                    format!("Expected a key of type {key}, not a slice"),
+                    format!(
+                        "Expected a key of type {}, not a slice",
+                        self.types.display(&key)
+                    ),
                 ));
             }
             let TypeState::Known(actual) = self.type_state(index) else {
@@ -180,7 +191,11 @@ impl<'a> Body<'a, '_> {
             if actual != key {
                 return Err(IndexError::at(
                     index,
-                    format!("Expected a key of type {key}, found {actual}"),
+                    format!(
+                        "Expected a key of type {}, found {}",
+                        self.types.display(&key),
+                        self.types.display(&actual)
+                    ),
                 ));
             }
             return Ok(Some(element));
@@ -198,32 +213,24 @@ impl<'a> Body<'a, '_> {
             let Some(Known::Integer(value)) = self.known_value(index) else {
                 return Err(IndexError::at(index, "A tuple needs a known integer index"));
             };
-            let element = usize::try_from(value.magnitude).ok().and_then(|offset| {
-                self.types
-                    .tuple_item(receiver, offset, value.negative)
-                    .or_else(|| {
-                        // Inferred tuples may still be stored by spelling.
-                        let mut items = tuple_items(receiver)?;
-                        let position = if value.negative {
-                            tuple_items(receiver)?.count().checked_sub(offset)?
-                        } else {
-                            offset
-                        };
-                        items.nth(position).map(ValueType::from)
-                    })
+            let element = usize::try_from(value.magnitude)
+                .ok()
+                .and_then(|offset| self.types.tuple_item(receiver, offset, value.negative));
+            return element.map(Some).ok_or_else(|| {
+                IndexError::at(
+                    index,
+                    format!("Index is outside {}", self.types.display(receiver)),
+                )
             });
-            return element
-                .map(Some)
-                .ok_or_else(|| IndexError::at(index, format!("Index is outside {receiver}")));
         }
         let element = sequence.expect("sequence, tuple or dictionary");
         if index.kind() == NodeKind::Range {
             Ok(self
                 .check_range_inputs(index)
-                .then(|| sequence_index_type(element, index)))
+                .then(|| sequence_index_type(self.types, element, index)))
         } else {
             self.integer_index(index)?;
-            Ok(Some(sequence_index_type(element, index)))
+            Ok(Some(sequence_index_type(self.types, element, index)))
         }
     }
 
@@ -236,7 +243,10 @@ impl<'a> Body<'a, '_> {
         } else {
             Err(IndexError::at(
                 node,
-                format!("Expected an integer index, found {ty}"),
+                format!(
+                    "Expected an integer index, found {}",
+                    self.types.display(&ty)
+                ),
             ))
         }
     }
@@ -269,7 +279,7 @@ impl<'a> Body<'a, '_> {
             Rule::Refused if self.not_iterable(&ty) || self.type_view(&ty).wrapper.is_some() => {
                 self.index_error(
                     iterable.range(),
-                    format!("Cannot iterate a value of type {ty}"),
+                    format!("Cannot iterate a value of type {}", self.types.display(&ty)),
                 );
                 Err(())
             }
@@ -277,22 +287,22 @@ impl<'a> Body<'a, '_> {
         }
     }
 
-    fn component_iterates(&self, ty: &str) -> bool {
+    fn component_iterates(&self, ty: &ValueType) -> bool {
         self.types.is_component(ty)
             && (self.records.has_method(ty, "iter") || self.records.has_method(ty, "next"))
     }
 
-    fn is_tuple(&self, ty: &str) -> bool {
-        self.types.is_interned_tuple(ty) || tuple_items(ty).is_some()
+    fn is_tuple(&self, ty: &ValueType) -> bool {
+        self.types.is_interned_tuple(ty)
     }
 
-    fn not_iterable(&self, ty: &str) -> bool {
+    fn not_iterable(&self, ty: &ValueType) -> bool {
         numeric(ty)
-            || matches!(ty, "bool" | "char" | "unit")
+            || matches!(*ty, ValueType::BOOL | ValueType::CHAR | ValueType::UNIT)
             || super::calls::callable_result(self.types, ty).is_some()
             || self.records.has_type(ty)
-            || self.types.is_nominal(ty)
-            || ty.starts_with("result[")
+            || self.types.with_name(ty, |name| self.types.is_nominal(name)) == Some(true)
+            || self.types.has_head(ty, "result")
             || self.is_tuple(ty)
     }
 
@@ -349,7 +359,7 @@ impl<'a> Body<'a, '_> {
             (true, true) => (self.literal_context(lower, None)
                 && self.literal_context(upper, None))
             .then_some(a),
-            (false, false) => common_type(&a, &b).map(ValueType::from).or_else(|| {
+            (false, false) => common_type(&a, &b).or_else(|| {
                 let operator = tokens(range).find(|token| matches!(token.text(), "to" | "to+"))?;
                 self.promotion_error("Adding", operator, Some(lower), upper, &a, &b);
                 None
@@ -376,9 +386,12 @@ impl<'a> Body<'a, '_> {
         } else {
             "an integer step"
         };
-        let mut error = Diagnostic::error("M2018", format!("A range needs {kind}, found {ty}"))
-            .at(Span::new(self.source, value.range()));
-        if float_max(&ty).is_some() {
+        let mut error = Diagnostic::error(
+            "M2018",
+            format!("A range needs {kind}, found {}", self.types.display(&ty)),
+        )
+        .at(Span::new(self.source, value.range()));
+        if float_max(builtin_name(&ty)).is_some() {
             error = error.with_help("Use linspace for floating values.");
         }
         self.checked.diagnostics.push(error);
@@ -393,17 +406,13 @@ impl<'a> Body<'a, '_> {
     }
 }
 
-fn iterable_item(types: &TypeNames<'_>, ty: &str) -> Option<ValueType> {
-    match ty {
-        "str" => Some("char".into()),
-        "bytes" => Some("u8".into()),
-        ty => sequence_element(types, ty)
-            .or_else(|| generated_item(ty).map(ValueType::from))
-            .or_else(|| {
-                ty.strip_prefix("set[")?
-                    .strip_suffix(']')
-                    .map(ValueType::from)
-            })
+fn iterable_item(types: &TypeNames<'_>, ty: &ValueType) -> Option<ValueType> {
+    match *ty {
+        ValueType::STR => Some(ValueType::CHAR),
+        ValueType::BYTES => Some(ValueType::U8),
+        _ => sequence_element(types, ty)
+            .or_else(|| generated_item(types, ty))
+            .or_else(|| types.applied_part(ty, "set", 0))
             .or_else(|| dictionary(types, ty).map(|(key, _)| key)),
     }
 }
@@ -411,7 +420,7 @@ fn iterable_item(types: &TypeNames<'_>, ty: &str) -> Option<ValueType> {
 /// Context for a parallel right-hand side, before its target index is evaluated.
 pub(super) fn index_context(
     types: &TypeNames<'_>,
-    receiver: &str,
+    receiver: &ValueType,
     brackets: Node<'_>,
 ) -> Option<ValueType> {
     let mut indices = nodes(brackets);
@@ -423,27 +432,24 @@ pub(super) fn index_context(
         return (index.kind() != NodeKind::Range).then_some(item);
     }
     Some(sequence_index_type(
+        types,
         indexed_sequence_element(types, receiver)?,
         index,
     ))
 }
 
-fn indexed_sequence_element(types: &TypeNames<'_>, ty: &str) -> Option<ValueType> {
-    sequence_element(types, ty).or_else(|| (ty == "bytes").then(|| "u8".into()))
+fn indexed_sequence_element(types: &TypeNames<'_>, ty: &ValueType) -> Option<ValueType> {
+    sequence_element(types, ty).or_else(|| (*ty == ValueType::BYTES).then_some(ValueType::U8))
 }
 
-fn sequence_index_type(element: ValueType, index: Node<'_>) -> ValueType {
+fn sequence_index_type(types: &TypeNames<'_>, element: ValueType, index: Node<'_>) -> ValueType {
     if index.kind() == NodeKind::Range {
-        format!("slice[{element}]").into()
+        types.apply("slice", [element])
     } else {
         element
     }
 }
 
-pub(super) fn dictionary(types: &TypeNames<'_>, ty: &str) -> Option<(ValueType, ValueType)> {
-    if let Some(parts) = types.dictionary_parts(ty) {
-        return Some(parts);
-    }
-    let mut args = top_level(ty.strip_prefix("dict[")?.strip_suffix(']')?, ',');
-    Some((args.next()?.trim().into(), args.next()?.trim().into()))
+pub(super) fn dictionary(types: &TypeNames<'_>, ty: &ValueType) -> Option<(ValueType, ValueType)> {
+    types.dictionary_parts(ty)
 }

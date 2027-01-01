@@ -5,7 +5,7 @@ use super::{Body, nodes, tokens, words};
 use crate::numbers::{Number, integer_type};
 use crate::scalar::Known;
 use crate::states::{Site as StateSite, TypeState};
-use crate::types::ValueType;
+use crate::types::{ValueType, builtin_name};
 use report::{Diagnostic, Span};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -141,41 +141,38 @@ impl<'a> Body<'a, '_> {
 
     pub(super) fn literal(&mut self, node: Node<'a>) -> Option<ValueType> {
         let token = tokens(node).next()?;
-        Some(
-            match token.kind() {
-                TokenKind::Number => {
-                    let start = token.range().start;
-                    let site = Site {
-                        token,
-                        whole: token.range(),
+        Some(match token.kind() {
+            TokenKind::Number => {
+                let start = token.range().start;
+                let site = Site {
+                    token,
+                    whole: token.range(),
+                    negative: false,
+                    last_minus: None,
+                    wrappers: Vec::new(),
+                    selected: false,
+                    defaulted: false,
+                    held: false,
+                };
+                let default = self.types.named(site.number().default_type());
+                self.literals.origins.insert(
+                    node.id(),
+                    SignedUse {
+                        start,
                         negative: false,
-                        last_minus: None,
-                        wrappers: Vec::new(),
-                        selected: false,
-                        defaulted: false,
-                        held: false,
-                    };
-                    let default = site.number().default_type();
-                    self.literals.origins.insert(
-                        node.id(),
-                        SignedUse {
-                            start,
-                            negative: false,
-                        },
-                    );
-                    self.literals.sites.insert(start, site);
-                    let site = StateSite::Literal(start);
-                    self.states
-                        .set_site(site, token.range(), TypeState::Known(default.into()));
-                    self.states.observe(token.range(), site);
-                    default
-                }
-                TokenKind::String => "str",
-                TokenKind::Word if matches!(token.text(), "True" | "False") => "bool",
-                _ => return None,
+                    },
+                );
+                self.literals.sites.insert(start, site);
+                let site = StateSite::Literal(start);
+                self.states
+                    .set_site(site, token.range(), TypeState::Known(default));
+                self.states.observe(token.range(), site);
+                default
             }
-            .into(),
-        )
+            TokenKind::String => ValueType::STR,
+            TokenKind::Word if matches!(token.text(), "True" | "False") => ValueType::BOOL,
+            _ => return None,
+        })
     }
 
     pub(super) fn wrapped_literal(&mut self, node: Node<'a>, inner: Node<'_>) {
@@ -211,16 +208,16 @@ impl<'a> Body<'a, '_> {
             .insert(node.id(), SignedUse { start, negative });
     }
 
-    pub(super) fn literal_context(&mut self, node: Node<'_>, expected: Option<&str>) -> bool {
+    pub(super) fn literal_context(&mut self, node: Node<'_>, expected: Option<&ValueType>) -> bool {
         self.select_number(node, expected, None)
     }
 
-    pub(super) fn remember_list_default(&mut self, list: Node<'a>, item: Node<'a>, ty: &str) {
+    pub(super) fn remember_list_default(&mut self, list: Node<'a>, item: Node<'a>, ty: &ValueType) {
         if list.kind() == NodeKind::List
             && self
                 .literals
                 .untyped(item)
-                .is_some_and(|number| number.default_type() == ty)
+                .is_some_and(|number| number.default_type() == builtin_name(ty))
             && self.literal_context(item, None)
         {
             self.literals.list_defaults.insert(list.id(), item);
@@ -267,8 +264,9 @@ impl<'a> Body<'a, '_> {
         &self,
         error: Diagnostic,
         value: Node<'_>,
-        actual: &str,
+        actual: &ValueType,
         expected: &str,
+        scalar: &str,
     ) -> Diagnostic {
         let (base, indexed) = if value.kind() == NodeKind::Chain {
             let mut parts = nodes(value);
@@ -295,8 +293,8 @@ impl<'a> Body<'a, '_> {
         let Some(number) = self.literals.number(literal) else {
             return error;
         };
-        if actual != number.default_type()
-            || number.fits(expected) != Some(true)
+        if builtin_name(actual) != number.default_type()
+            || number.fits(scalar) != Some(true)
             || literal.text().len() > 60
         {
             return error;
@@ -337,15 +335,15 @@ impl<'a> Body<'a, '_> {
                 continue;
             };
             if self.literals.untyped(peer).is_none()
-                && (super::members::string_literal(peer).is_none() || ty.as_ref() == "char")
+                && (super::members::string_literal(peer).is_none() || ty == ValueType::CHAR)
             {
                 return Some(ty);
             }
             if fallback.is_none()
-                || (ty.as_ref() == "f64"
+                || (ty == ValueType::F64
                     && fallback
-                        .as_deref()
-                        .is_some_and(|ty| integer_type(ty).is_some()))
+                        .as_ref()
+                        .is_some_and(|ty| integer_type(builtin_name(ty)).is_some()))
             {
                 fallback = Some(ty);
             }
@@ -356,15 +354,27 @@ impl<'a> Body<'a, '_> {
     pub(super) fn type_with_peer(
         &mut self,
         node: Node<'a>,
-        peer: &str,
+        peer: &ValueType,
         allow_wider_integer: bool,
     ) -> Option<ValueType> {
+        self.type_with_optional_peer(node, Some(peer), allow_wider_integer)
+    }
+
+    pub(super) fn type_with_optional_peer(
+        &mut self,
+        node: Node<'a>,
+        peer: Option<&ValueType>,
+        allow_wider_integer: bool,
+    ) -> Option<ValueType> {
+        let Some(peer) = peer else {
+            return self.type_with_contract(node, None);
+        };
         if let Some(literal) = self.literals.untyped(node) {
-            let integers = integer_type(peer).is_some();
+            let integers = integer_type(builtin_name(peer)).is_some();
             // Integer comparisons use mathematical values, even at different widths.
             let context = if integers
                 && (literal.default_type() == "f64"
-                    || (allow_wider_integer && literal.fits(peer) == Some(false)))
+                    || (allow_wider_integer && literal.fits(builtin_name(peer)) == Some(false)))
             {
                 None
             } else {
@@ -384,7 +394,7 @@ impl<'a> Body<'a, '_> {
                 self.select_number(node, Some(&expected.ty), Some(expected.origin.as_ref()));
             }
             Direct::Compound { count }
-                if integer_type(&expected.ty).is_some()
+                if integer_type(builtin_name(&expected.ty)).is_some()
                     && self.literals.number(node).is_some_and(|number| {
                         number.default_type() == "f64" || (*count && number.negative)
                     }) => {}
@@ -397,7 +407,7 @@ impl<'a> Body<'a, '_> {
     fn select_number(
         &mut self,
         node: Node<'_>,
-        expected: Option<&str>,
+        expected: Option<&ValueType>,
         append: Option<Option<&Range<u32>>>,
     ) -> bool {
         let Some(&SignedUse { start, .. }) = self.literals.origins.get(&node.id()) else {
@@ -418,23 +428,25 @@ impl<'a> Body<'a, '_> {
         let number = site.number();
         let default = number.default_type();
         let defaulted = expected.is_none();
-        let ty = expected.as_deref().unwrap_or(default);
+        let ty = expected.unwrap_or_else(|| self.types.named(default));
         let member =
-            (self.types.is_union(ty) && !self.types.applied_generic_alias(ty)).then(|| {
+            (self.types.is_union(&ty) && !self.types.applied_generic_alias(&ty)).then(|| {
                 self.types
-                    .literal_targets(ty)
+                    .literal_targets(&ty)
                     .into_iter()
-                    .find(|member| number.fits(member) == Some(true))
+                    .find(|member| number.fits(builtin_name(member)) == Some(true))
             });
-        let (ty, mut fits) = match &member {
-            Some(Some(member)) => (member.as_ref(), true),
+        let (ty, mut fits) = match member {
+            Some(Some(member)) => (member, true),
             Some(None) => (ty, false),
-            None => match number.fits(ty) {
+            None => match number.fits(builtin_name(&ty)) {
                 Some(fits) => (ty, fits),
                 None => return true,
             },
         };
-        let overflow = (!fits).then(|| site.negation_overflow(ty)).flatten();
+        let overflow = (!fits)
+            .then(|| site.negation_overflow(builtin_name(&ty)))
+            .flatten();
         if matches!(overflow, Some((_, false, _))) {
             fits = true;
         }
@@ -442,16 +454,15 @@ impl<'a> Body<'a, '_> {
         site.defaulted = defaulted && fits;
         let token_range = site.token.range();
         if fits {
-            let ty = ValueType::from(ty);
             for &wrapper in &site.wrappers {
                 if !matches!(
                     self.states.at(wrapper),
                     TypeState::Failed | TypeState::Later(_) | TypeState::Never
                 ) {
-                    self.states.set(wrapper, TypeState::Known(ty.clone()));
+                    self.states.set(wrapper, TypeState::Known(ty));
                 }
             }
-            self.states.set(node, TypeState::Known(ty.clone()));
+            self.states.set(node, TypeState::Known(ty));
             self.states
                 .set_site(StateSite::Literal(start), token_range, TypeState::Known(ty));
         } else {
@@ -460,7 +471,10 @@ impl<'a> Body<'a, '_> {
             } else if let Some(origin) = append {
                 let mut error = Diagnostic::error(
                     "M2008",
-                    format!("Element has type {default}, expected {ty}"),
+                    format!(
+                        "Element has type {default}, expected {}",
+                        self.types.display(&ty)
+                    ),
                 )
                 .at(Span::new(self.source, site.whole.clone()));
                 if let Some(origin) = origin {
@@ -471,7 +485,7 @@ impl<'a> Body<'a, '_> {
                 }
                 error
             } else {
-                literal_error(self.source, site, ty)
+                literal_error(self.source, site, &self.types.display(&ty))
             };
             self.checked.diagnostics.push(diagnostic);
             self.mark_failed(node);

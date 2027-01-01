@@ -5,7 +5,7 @@ use crate::{
     Recorded, has_syntax_error,
     inference::{Inference, Pending},
     states::{Site, States, TypeState},
-    types::ValueType,
+    types::{Table, TypeNames, ValueType},
 };
 use report::{Diagnostic, Span};
 use std::{collections::HashMap, ops::Range};
@@ -71,23 +71,12 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
-    pub(crate) fn display_types(&mut self, types: &crate::types::TypeNames<'_>) {
-        for entry in &mut self.operations {
-            if let GraphEntry::Recorded(operation) = entry
-                && let OperationType::Resolved(Some(ty)) = &mut operation.ty
-                && let Some(text) = types.display(ty)
-            {
-                *ty = text;
-            }
-        }
-    }
-
     pub(super) fn has_operations(&self) -> bool {
         !self.operations.is_empty()
     }
 
-    pub(crate) fn recorded(&self) -> impl Iterator<Item = Recorded> + '_ {
-        self.operations.iter().filter_map(|entry| {
+    pub(crate) fn recorded<'g>(&'g self, types: &'g Table) -> impl Iterator<Item = Recorded> + 'g {
+        self.operations.iter().filter_map(move |entry| {
             let GraphEntry::Recorded(operation) = entry else {
                 return None;
             };
@@ -104,7 +93,7 @@ impl Graph {
                     OperationKind::Write => "write",
                     OperationKind::Guard => "guard",
                 },
-                ty: ty.as_deref().map(str::to_owned),
+                ty: ty.map(|ty| types.display(ty).to_string()),
             })
         })
     }
@@ -202,6 +191,7 @@ impl Graph {
         late: &mut HashMap<Pending, Vec<GraphEntry>>,
         states: &States,
         inference: &Inference<'_, '_>,
+        types: &TypeNames<'_>,
     ) {
         let mut frames = vec![std::mem::take(&mut self.operations).into_iter()];
         while let Some(entries) = frames.last_mut() {
@@ -209,8 +199,8 @@ impl Graph {
                 Some(GraphEntry::Recorded(mut operation)) => {
                     if let OperationType::At(site) = operation.ty {
                         let ty = match states.value(site).final_state(inference) {
-                            TypeState::Known(ty) => Some(ty),
-                            TypeState::Never => Some("never".into()),
+                            TypeState::Known(ty) if !types.has_open_part(ty) => Some(ty),
+                            TypeState::Never => Some(ValueType::NEVER),
                             TypeState::NoValue | TypeState::Missing
                                 if matches!(operation.kind, OperationKind::Evaluate) =>
                             {
@@ -333,11 +323,19 @@ impl<'a> Body<'a, '_> {
 
     pub(super) fn publish_late_operations(&mut self, first: usize) {
         for (_, graph) in &mut self.checked.bodies[first..] {
-            graph.finish(&mut self.late_operations, &self.states, &self.inference);
+            graph.finish(
+                &mut self.late_operations,
+                &self.states,
+                &self.inference,
+                self.types,
+            );
         }
     }
 
     pub(super) fn guard_operation(&mut self, source: Range<u32>, ty: ValueType) {
+        if self.types.has_open_part(ty) {
+            return;
+        }
         self.operation(
             OperationKind::Guard,
             source,
@@ -375,7 +373,7 @@ impl<'a> Body<'a, '_> {
                 };
                 ty
             }
-            None if name.is_some() => "unit".into(),
+            None if name.is_some() => ValueType::UNIT,
             None => return,
         };
         if let Some(input) = value
@@ -400,7 +398,7 @@ impl<'a> Body<'a, '_> {
         );
         let actual = match value {
             Some(value) => self.type_for_contract(value, &expected),
-            None => Some("unit".into()),
+            None => Some(ValueType::UNIT),
         };
         let Some(actual) = actual.filter(|actual| *actual != expected) else {
             return;
@@ -420,14 +418,17 @@ impl<'a> Body<'a, '_> {
                     },
                     |value| value.range(),
                 ),
-                format!("{description} returns {actual}, expected {declared}"),
+                format!(
+                    "{description} returns {}, expected {declared}",
+                    self.types.display(&actual)
+                ),
             )
         };
         let error = Diagnostic::error("M2026", message)
             .at(Span::new(self.source, place))
             .with_related("Result declared here", signature);
         let error = if let Some(value) = value {
-            self.explain_default(error, value, &actual, declared)
+            self.explain_default(error, value, &actual, declared, declared)
         } else {
             error
         };

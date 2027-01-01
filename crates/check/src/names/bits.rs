@@ -2,8 +2,8 @@
 
 use super::Body;
 use crate::{
-    numbers::integer_type,
     scalar::{Integer, Known},
+    types::{ValueType, builtin_name, integer_layout as integer_type},
 };
 use report::{Diagnostic, Span};
 use syntax::Token;
@@ -17,7 +17,7 @@ impl Body<'_, '_> {
         &mut self,
         left: Option<Known>,
         right: Option<Known>,
-        ty: &str,
+        ty: &ValueType,
         operator: Token<'_>,
         reachable: bool,
     ) -> Option<Known> {
@@ -33,8 +33,9 @@ impl Body<'_, '_> {
                     (
                         "M2016",
                         format!(
-                            "Shift count {count} is outside 0 through {} for {ty}",
-                            width - 1
+                            "Shift count {count} is outside 0 through {} for {}",
+                            width - 1,
+                            builtin_name(ty)
                         ),
                     )
                 } else {
@@ -51,7 +52,7 @@ impl Body<'_, '_> {
         }
         let (Some(Known::Integer(a)), Some(Known::Integer(b))) = (left, right) else {
             if reachable && (shift || op == "**") {
-                self.guard_operation(operator.range(), ty.into());
+                self.guard_operation(operator.range(), *ty);
             }
             return None;
         };
@@ -79,7 +80,7 @@ impl Body<'_, '_> {
             self.checked.diagnostics.push(
                 Diagnostic::error(
                     "M2012",
-                    format!("{a} {op} {b} is outside the range of {ty}"),
+                    format!("{a} {op} {b} is outside the range of {}", builtin_name(ty)),
                 )
                 .at(Span::new(self.source, operator.range())),
             );

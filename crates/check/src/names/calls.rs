@@ -11,7 +11,7 @@ use super::{
 use crate::states::TypeState;
 use crate::{
     has_syntax_error,
-    types::{TypeNames, ValueType},
+    types::{TypeNames, ValueType, builtin_name},
 };
 use report::{Diagnostic, Span};
 use std::{collections::HashMap, ops::Range};
@@ -90,6 +90,13 @@ impl Input<'_, '_> {
     }
 }
 
+/// An expected argument's spelling and the information available for default-type advice.
+pub(super) enum ArgumentExpected<'a> {
+    Source(&'a str),
+    Type(&'a ValueType),
+    Description(&'a str),
+}
+
 impl BoundCall<'_, '_> {
     pub(super) fn context(&mut self, argument: Node<'_>) -> Option<Expected> {
         let matched = self.matches.get(self.next)?;
@@ -97,7 +104,7 @@ impl BoundCall<'_, '_> {
             return None;
         }
         self.next += 1;
-        let mut expected = Expected::literal(matched.input.ty()?.clone());
+        let mut expected = Expected::literal(*matched.input.ty()?);
         expected.origin = matched.input.origin().map(Token::range);
         Some(expected)
     }
@@ -146,7 +153,7 @@ impl<'a, 'b> Body<'a, 'b> {
         self.signatures.get(&overloads.values().next()?.1)
     }
 
-    pub(super) fn flexible_signature(&self, ty: &str) -> Option<&'b Signature<'a>> {
+    pub(super) fn flexible_signature(&self, ty: &ValueType) -> Option<&'b Signature<'a>> {
         self.signatures.get(self.flexible_calls.get(ty)?)
     }
 
@@ -356,7 +363,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     return;
                 }
                 match self.type_rule(&ty, parameter.kind.takes_tensor(), |base| {
-                    parameter.kind.accepts(base)
+                    parameter.kind.accepts(self.types, base)
                 }) {
                     super::rules::Rule::Local => None,
                     super::rules::Rule::Refused => Some(ty),
@@ -375,18 +382,20 @@ impl<'a, 'b> Body<'a, 'b> {
             }
         };
         if let Some(actual) = actual {
-            let (name, spelling, related) = match &input {
-                Input::Named(Formal::Builtin(parameter)) => {
-                    (Some(parameter.name), parameter.kind.spelling(), None)
-                }
+            let (name, expected, related) = match &input {
+                Input::Named(Formal::Builtin(parameter)) => (
+                    Some(parameter.name),
+                    ArgumentExpected::Description(parameter.kind.spelling()),
+                    None,
+                ),
                 Input::Named(Formal::Source(parameter)) => (
                     Some(parameter.name.text()),
-                    parameter.annotation.text(),
+                    ArgumentExpected::Source(parameter.annotation.text()),
                     Some(parameter.name),
                 ),
-                Input::Positional(ty, origin) => (None, ty.as_ref(), *origin),
+                Input::Positional(ty, origin) => (None, ArgumentExpected::Type(ty), *origin),
             };
-            self.argument_type_error(value, name, spelling, &actual, related);
+            self.argument_type_error(value, name, expected, &actual, related);
         }
     }
 
@@ -394,15 +403,27 @@ impl<'a, 'b> Body<'a, 'b> {
         &mut self,
         value: Node<'_>,
         name: Option<&str>,
-        expected: &str,
-        actual: &str,
+        expected: ArgumentExpected<'_>,
+        actual: &ValueType,
         related: Option<Token<'_>>,
     ) {
+        let displayed;
+        let (expected, scalar) = match expected {
+            ArgumentExpected::Source(text) => (text, text),
+            ArgumentExpected::Type(ty) => {
+                displayed = self.types.display(ty);
+                (displayed.as_ref(), builtin_name(ty))
+            }
+            ArgumentExpected::Description(text) => (text, ""),
+        };
         let argument =
             name.map_or_else(|| "Argument".to_owned(), |name| format!("Argument {name}"));
         let mut error = Diagnostic::error(
             "M2025",
-            format!("{argument} has type {actual}, expected {expected}"),
+            format!(
+                "{argument} has type {}, expected {expected}",
+                self.types.display(actual)
+            ),
         )
         .at(Span::new(self.source, value.range()));
         if let Some(related) = related {
@@ -412,7 +433,7 @@ impl<'a, 'b> Body<'a, 'b> {
             );
             error = error.with_related(label, Span::new(self.source, related.range()));
         }
-        let error = self.explain_default(error, value, actual, expected);
+        let error = self.explain_default(error, value, actual, expected, scalar);
         self.checked.diagnostics.push(error);
         self.mark_failed(value);
     }
@@ -436,7 +457,7 @@ impl<'a, 'b> Body<'a, 'b> {
     pub(super) fn postfix_arguments(
         &mut self,
         arguments: Node<'a>,
-        receiver: &str,
+        receiver: &ValueType,
         origin: Option<Token<'a>>,
     ) -> Option<BoundCall<'a, 'b>> {
         if has_syntax_error(arguments, self.syntax_errors) {
@@ -456,23 +477,10 @@ impl<'a, 'b> Body<'a, 'b> {
         &mut self,
         place: Range<u32>,
         arguments: Node<'a>,
-        receiver: &str,
+        receiver: &ValueType,
         origin: Option<Token<'a>>,
     ) -> Option<Vec<Matched<'a, 'b>>> {
-        let inputs: Vec<_> = self
-            .types
-            .callable_inputs(receiver)
-            .or_else(|| {
-                // Flexible declarations still retain their calling convention in text.
-                let (inputs, _) = callable_parts(receiver)?;
-                Some(top_level(inputs, ',').map(|ty| ty.trim().into()).collect())
-            })?
-            .into_iter()
-            .map(positional_input)
-            .collect();
-        if inputs.iter().any(|input| input.starts_with('*')) {
-            return None;
-        }
+        let inputs = self.types.callable_inputs(receiver)?;
         let mut remaining = inputs.into_iter();
         let mut matches = Vec::new();
         let mut malformed = false;
@@ -534,72 +542,6 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 }
 
-fn positional_input(input: ValueType) -> ValueType {
-    if let Some((access, rest)) = input.split_once(' ')
-        && matches!(access, "copy" | "read" | "write" | "owned")
-        && !rest.starts_with("fn(")
-    {
-        return rest.into();
-    }
-    input
-}
-
-pub(super) fn callable_result(types: &TypeNames<'_>, ty: &str) -> Option<ValueType> {
-    types
-        .callable_result(ty)
-        .or_else(|| callable_parts(ty).map(|(_, result)| result.into()))
-}
-
-/// Separate the inputs and result without cutting through a nested type.
-pub(super) fn callable_parts(ty: &str) -> Option<(&str, &str)> {
-    let (prefix, signature) = ty.split_once("fn(")?;
-    if !matches!(
-        prefix,
-        "" | "read " | "write " | "owned " | "copy " | "ref "
-    ) && !prefix
-        .strip_prefix("extern \"")
-        .is_some_and(|abi| abi.ends_with("\" "))
-    {
-        return None;
-    }
-    let inputs = top_level(signature, ')').next().unwrap_or_default();
-    let result = signature
-        .get(inputs.len()..)?
-        .strip_prefix(')')?
-        .trim_start()
-        .strip_prefix("->")?
-        .trim_start();
-    Some((inputs, result))
-}
-
-// Retain the original spelling of each part, including any space before a delimiter.
-pub(super) fn top_level(mut text: &str, delimiter: char) -> impl Iterator<Item = &str> {
-    std::iter::from_fn(move || {
-        if text.is_empty() {
-            return None;
-        }
-        let mut depth = 0usize;
-        let mut quote = None;
-        let mut escaped = false;
-        for (offset, ch) in text.char_indices() {
-            if let Some(mark) = quote {
-                if !escaped && ch == mark {
-                    quote = None;
-                }
-                escaped = !escaped && ch == '\\';
-            } else if ch == delimiter && depth == 0 {
-                let part = &text[..offset];
-                text = &text[offset + ch.len_utf8()..];
-                return Some(part);
-            } else {
-                match ch {
-                    '"' | '\'' => quote = Some(ch),
-                    '[' | '(' | '{' => depth += 1,
-                    ']' | ')' | '}' => depth = depth.saturating_sub(1),
-                    _ => {}
-                }
-            }
-        }
-        Some(std::mem::take(&mut text))
-    })
+pub(super) fn callable_result(types: &TypeNames<'_>, ty: &ValueType) -> Option<ValueType> {
+    types.callable_result(ty)
 }

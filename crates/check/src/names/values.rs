@@ -3,9 +3,8 @@
 use super::{Body, comparison::Comparison, flow::BlockId, nodes, tokens};
 use crate::states::TypeState;
 use crate::{
-    numbers::integer_type,
     scalar::{Integer, Known},
-    types::ValueType,
+    types::{ValueType, builtin_name, integer_layout as integer_type},
 };
 use report::{Diagnostic, Span};
 use syntax::{Node, NodeKind, Token};
@@ -288,7 +287,7 @@ impl<'a> Body<'a, '_> {
             && if name == "panic" {
                 match self.type_state(value) {
                     crate::states::TypeState::Open(_) => true,
-                    crate::states::TypeState::Known(ty) => ty.as_ref() == "str",
+                    crate::states::TypeState::Known(ty) => ty == ValueType::STR,
                     _ => false,
                 }
             } else {
@@ -313,7 +312,7 @@ impl<'a> Body<'a, '_> {
                 _ => {}
             }
         }
-        if matches!(self.type_state(node), TypeState::Known(ty) if ty.as_ref() == "char")
+        if matches!(self.type_state(node), TypeState::Known(ValueType::CHAR))
             && let Some(value) =
                 super::members::string_literal(node).and_then(super::members::one_scalar)
         {
@@ -323,7 +322,7 @@ impl<'a> Body<'a, '_> {
         let TypeState::Known(ty) = self.type_state(node) else {
             return None;
         };
-        Known::number(number, &ty)
+        Known::number(number, builtin_name(&ty))
     }
 
     pub(super) fn remember_value(&mut self, node: Node<'_>, value: Option<Known>) {
@@ -336,7 +335,7 @@ impl<'a> Body<'a, '_> {
         &mut self,
         left: Option<Known>,
         right: Option<Known>,
-        ty: &str,
+        ty: &ValueType,
         operator: Token<'_>,
         reachable: bool,
     ) -> Option<Known> {
@@ -345,9 +344,9 @@ impl<'a> Body<'a, '_> {
             return self.integer_division(left, right, ty, operator, reachable);
         }
         if reachable && (left.is_none() || right.is_none()) && integer_type(ty).is_some() {
-            self.guard_operation(operator.range(), ty.into());
+            self.guard_operation(operator.range(), *ty);
         }
-        let value = left?.arithmetic(right?, op, ty);
+        let value = left?.arithmetic(right?, op, builtin_name(ty));
         self.operation_value(value, operator, reachable)
     }
 
@@ -385,81 +384,86 @@ impl<'a> Body<'a, '_> {
             return Some(ty);
         }
         let known = self.known_value(inner);
-        let value =
-            if node.kind() == NodeKind::Paren {
-                known
-            } else {
-                let operator = tokens(node).next()?;
-                let op = operator.text();
-                if matches!(op, "+" | "-" | "~" | "not")
-                    && let super::rules::Rule::Later(module) =
-                        self.operator_rule(op, &ty, None, |base, _| match op {
-                            "+" | "-" => super::arithmetic::numeric(base),
-                            "~" => integer_type(base).is_some(),
-                            "not" => base == "bool",
-                            _ => false,
-                        })
-                {
-                    self.leave_to(node, module);
-                    return None;
+        let value = if node.kind() == NodeKind::Paren {
+            known
+        } else {
+            let operator = tokens(node).next()?;
+            let op = operator.text();
+            if matches!(op, "+" | "-" | "~" | "not")
+                && let super::rules::Rule::Later(module) =
+                    self.operator_rule(op, &ty, None, |base, _| match op {
+                        "+" | "-" => super::arithmetic::numeric(base),
+                        "~" => integer_type(base).is_some(),
+                        "not" => *base == ValueType::BOOL,
+                        _ => false,
+                    })
+            {
+                self.leave_to(node, module);
+                return None;
+            }
+            match op {
+                "+" | "-" => {
+                    if !super::arithmetic::numeric(&ty) {
+                        self.checked.diagnostics.push(
+                            Diagnostic::error(
+                                "M2014",
+                                format!(
+                                    "{} requires a numeric operand, found {}",
+                                    operator.text(),
+                                    self.types.display(&ty)
+                                ),
+                            )
+                            .at(Span::new(self.source, operator.range())),
+                        );
+                        return None;
+                    }
+                    if operator.text() == "+" {
+                        self.remember_value(node, known);
+                        return Some(ty);
+                    }
+                    if reachable && known.is_none() && integer_type(&ty).is_some() {
+                        self.guard_operation(operator.range(), ty);
+                    }
+                    known.and_then(|value| {
+                        self.operation_value(value.negate(builtin_name(&ty)), operator, reachable)
+                    })
                 }
-                match op {
-                    "+" | "-" => {
-                        if !super::arithmetic::numeric(&ty) {
-                            self.checked.diagnostics.push(
-                                Diagnostic::error(
-                                    "M2014",
-                                    format!(
-                                        "{} requires a numeric operand, found {ty}",
-                                        operator.text()
-                                    ),
-                                )
-                                .at(Span::new(self.source, operator.range())),
-                            );
-                            return None;
-                        }
-                        if operator.text() == "+" {
-                            self.remember_value(node, known);
-                            return Some(ty);
-                        }
-                        if reachable && known.is_none() && integer_type(&ty).is_some() {
-                            self.guard_operation(operator.range(), ty.clone());
-                        }
-                        known.and_then(|value| {
-                            self.operation_value(value.negate(&ty), operator, reachable)
-                        })
+                "not" => {
+                    if ty != ValueType::BOOL && !self.has_failure(inner) {
+                        self.boolean_error(operator, &ty);
+                        return None;
                     }
-                    "not" => {
-                        if ty.as_ref() != "bool" && !self.has_failure(inner) {
-                            self.boolean_error(operator, &ty);
-                            return None;
-                        }
-                        known
-                            .and_then(Known::boolean)
-                            .map(|value| Known::Bool(!value))
-                    }
-                    "~" => {
-                        let Some((signed, width)) = integer_type(&ty) else {
-                            self.checked.diagnostics.push(
-                                Diagnostic::error(
-                                    "M2014",
-                                    format!("~ requires an integer operand, found {ty}"),
-                                )
-                                .at(Span::new(self.source, operator.range())),
-                            );
-                            return None;
-                        };
-                        match known {
-                            Some(Known::Integer(value)) => Some(Known::Integer(
-                                Integer::from_bits(!value.bits(), signed, width),
-                            )),
-                            _ => None,
-                        }
-                    }
-                    "move" => return Some(ty),
-                    _ => None,
+                    known
+                        .and_then(Known::boolean)
+                        .map(|value| Known::Bool(!value))
                 }
-            };
+                "~" => {
+                    let Some((signed, width)) = integer_type(&ty) else {
+                        self.checked.diagnostics.push(
+                            Diagnostic::error(
+                                "M2014",
+                                format!(
+                                    "~ requires an integer operand, found {}",
+                                    self.types.display(&ty)
+                                ),
+                            )
+                            .at(Span::new(self.source, operator.range())),
+                        );
+                        return None;
+                    };
+                    match known {
+                        Some(Known::Integer(value)) => Some(Known::Integer(Integer::from_bits(
+                            !value.bits(),
+                            signed,
+                            width,
+                        ))),
+                        _ => None,
+                    }
+                }
+                "move" => return Some(ty),
+                _ => None,
+            }
+        };
         self.remember_value(node, value);
         Some(ty)
     }
@@ -473,9 +477,9 @@ impl<'a> Body<'a, '_> {
             last = operators.next().unwrap_or(last);
             let state = self.type_state(child);
             if let TypeState::Known(ty) = &state
-                && ty.as_ref() != "bool"
+                && *ty != ValueType::BOOL
             {
-                match self.type_rule(ty, false, |base| base == "bool") {
+                match self.type_rule(ty, false, |base| *base == ValueType::BOOL) {
                     super::rules::Rule::Later(module) => {
                         later.get_or_insert(module);
                     }
@@ -496,14 +500,18 @@ impl<'a> Body<'a, '_> {
         if !self.known.contains_key(&node.id()) {
             self.remember_logic_truth(node, logical(node)?);
         }
-        Some("bool".into())
+        Some(ValueType::BOOL)
     }
 
-    fn boolean_error(&mut self, operator: Token<'_>, ty: &str) {
+    fn boolean_error(&mut self, operator: Token<'_>, ty: &ValueType) {
         self.checked.diagnostics.push(
             Diagnostic::error(
                 "M2014",
-                format!("{} requires bool, found {ty}", operator.text()),
+                format!(
+                    "{} requires bool, found {}",
+                    operator.text(),
+                    self.types.display(ty)
+                ),
             )
             .at(Span::new(self.source, operator.range())),
         );

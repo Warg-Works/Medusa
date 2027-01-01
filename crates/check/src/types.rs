@@ -9,9 +9,15 @@ use std::sync::Arc;
 use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
 mod table;
-use table::{Delimiter, Form, OptionSpelling, Piece, Table, TypeId};
+pub(super) use table::TypeId as ValueType;
+use table::{Delimiter, Form, OptionSpelling, Piece};
+pub(super) use table::{Table, builtin_name};
 
-pub(super) type ValueType = Arc<str>;
+type TypeId = ValueType;
+
+pub(super) fn integer_layout(ty: &ValueType) -> Option<(bool, u32)> {
+    crate::numbers::integer_type(builtin_name(ty))
+}
 
 /// The type forms a placement or operator rule needs to take apart.
 pub(super) enum RuleParts {
@@ -60,7 +66,7 @@ impl<'a> TypeNames<'a> {
         syntax_errors: &[u32],
     ) -> Self {
         let mut types = Self {
-            table: RefCell::new(Table::default()),
+            table: RefCell::new(Table::new()),
             aliases: HashMap::new(),
             generic_aliases: HashSet::new(),
             failed_names: HashSet::new(),
@@ -297,8 +303,7 @@ impl<'a> TypeNames<'a> {
         if self.invalid_type_names(node, false).next().is_some() {
             return None;
         }
-        let id = self.lower(node)?;
-        Some(self.table.borrow().text(id).clone())
+        self.lower(node)
     }
 
     pub(super) fn invalid_type_names<'n>(
@@ -329,29 +334,52 @@ impl<'a> TypeNames<'a> {
         self.enums.get(name).copied().flatten()
     }
 
-    pub(super) fn is_enum(&self, name: &str) -> bool {
-        self.enums.contains_key(name)
+    pub(super) fn is_enum(&self, ty: &ValueType) -> bool {
+        self.with_name(ty, |name| self.enums.contains_key(name))
+            .unwrap_or(false)
     }
 
-    pub(super) fn is_declared_application(&self, ty: &str) -> bool {
+    pub(super) fn is_declared_application(&self, ty: &ValueType) -> bool {
+        self.application_head(ty)
+            .is_some_and(|base| self.is_declared_type(&base))
+    }
+
+    /// The name of the constructor, not a spelling of the application.
+    pub(super) fn application_head(&self, ty: &ValueType) -> Option<Arc<str>> {
         let table = self.table.borrow();
-        match table.id(ty).map(|id| table.form(id)) {
-            Some(Form::Apply(base, _)) => self.is_declared_type(table.text(*base)),
-            _ => ty
-                .split_once('[')
-                .is_some_and(|(base, _)| self.is_declared_type(base)),
+        match table.form(*ty) {
+            Form::Apply(base, _) | Form::GenericAlias(base, _) => match table.form(*base) {
+                Form::Name(name) => Some(name.clone()),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
-    /// Read the immediate items even when the tuple's spelling is shortened.
-    pub(super) fn tuple_parts(&self, ty: &str) -> Option<Vec<ValueType>> {
-        let table = self.table.borrow();
-        let parts = table.tuple_parts(ty)?;
-        Some(parts.iter().map(|&id| table.text(id).clone()).collect())
+    pub(super) fn has_head(&self, ty: &ValueType, head: &str) -> bool {
+        self.application_head(ty).as_deref() == Some(head)
     }
 
-    pub(super) fn is_interned_tuple(&self, ty: &str) -> bool {
-        self.table.borrow().tuple_parts(ty).is_some()
+    pub(super) fn applied_part(
+        &self,
+        ty: &ValueType,
+        head: &str,
+        index: usize,
+    ) -> Option<ValueType> {
+        self.table
+            .borrow()
+            .applied_parts(*ty, head)?
+            .get(index)
+            .copied()
+    }
+
+    /// Read the immediate items even when the tuple's spelling is shortened.
+    pub(super) fn tuple_parts(&self, ty: &ValueType) -> Option<Vec<ValueType>> {
+        Some(self.table.borrow().tuple_parts(*ty)?.to_vec())
+    }
+
+    pub(super) fn is_interned_tuple(&self, ty: &ValueType) -> bool {
+        self.table.borrow().tuple_parts(*ty).is_some()
     }
 
     /// Reuse the element entry instead of spelling out a growing list chain.
@@ -359,29 +387,35 @@ impl<'a> TypeNames<'a> {
         self.apply("list", [element])
     }
 
+    pub(super) fn open_part(&self) -> ValueType {
+        self.table.borrow_mut().intern(Form::Open)
+    }
+
+    pub(super) fn has_open_part(&self, ty: ValueType) -> bool {
+        self.table.borrow().has_open(ty)
+    }
+
     pub(super) fn dictionary(&self, key: ValueType, value: ValueType) -> ValueType {
         self.apply("dict", [key, value])
     }
 
-    fn apply(&self, head: &str, parts: impl IntoIterator<Item = ValueType>) -> ValueType {
-        let mut table = self.table.borrow_mut();
-        let head = table
-            .id(head)
-            .unwrap_or_else(|| table.intern_spelling(head.into()));
-        let parts = parts
-            .into_iter()
-            .map(|part| table.intern_spelling(part))
-            .collect();
-        let id = table.intern(Form::Apply(head, parts));
-        table.text(id).clone()
+    pub(super) fn apply(
+        &self,
+        head: &str,
+        parts: impl IntoIterator<Item = ValueType>,
+    ) -> ValueType {
+        let head = self.named(head);
+        self.table
+            .borrow_mut()
+            .intern(Form::Apply(head, parts.into_iter().collect()))
     }
 
-    pub(super) fn dictionary_parts(&self, ty: &str) -> Option<(ValueType, ValueType)> {
+    pub(super) fn dictionary_parts(&self, ty: &ValueType) -> Option<(ValueType, ValueType)> {
         let table = self.table.borrow();
-        let &[key, value] = table.applied_parts(ty, "dict")? else {
+        let &[key, value] = table.applied_parts(*ty, "dict")? else {
             return None;
         };
-        Some((table.text(key).clone(), table.text(value).clone()))
+        Some((key, value))
     }
 
     pub(super) fn positional_callable(
@@ -389,78 +423,132 @@ impl<'a> TypeNames<'a> {
         inputs: Vec<ValueType>,
         result: ValueType,
     ) -> ValueType {
-        let mut table = self.table.borrow_mut();
-        let inputs = inputs
-            .into_iter()
-            .map(|ty| table.intern_spelling(ty))
-            .collect();
-        let result = table.intern_spelling(result);
-        let id = table.intern(Form::Callable("fn".into(), inputs, result));
-        table.text(id).clone()
+        self.table
+            .borrow_mut()
+            .intern(Form::Callable("fn".into(), inputs.into(), result))
     }
 
-    pub(super) fn callable_inputs(&self, ty: &str) -> Option<Vec<ValueType>> {
-        let table = self.table.borrow();
-        let Form::Callable(_, inputs, _) = table.form(table.id(ty)?) else {
-            return None;
-        };
-        Some(
-            inputs
-                .iter()
-                .map(|&input| table.text(input).clone())
-                .collect(),
-        )
-    }
-
-    pub(super) fn callable_result(&self, ty: &str) -> Option<ValueType> {
-        let table = self.table.borrow();
-        let Form::Callable(_, _, result) = table.form(table.id(ty)?) else {
-            return None;
-        };
-        Some(table.text(*result).clone())
-    }
-
-    pub(super) fn list_element(&self, ty: &str) -> Option<ValueType> {
-        let table = self.table.borrow();
-        if let Some(&[element]) = table.applied_parts(ty, "list") {
-            return Some(table.text(element).clone());
+    pub(super) fn callable_input(
+        &self,
+        ty: ValueType,
+        before: String,
+        after: &'static str,
+    ) -> ValueType {
+        if before.is_empty() && after.is_empty() {
+            return ty;
         }
-        // Some builtins still supply list types directly by spelling.
-        Some(ty.strip_prefix("list[")?.strip_suffix(']')?.into())
+        let mut table = self.table.borrow_mut();
+        if before == "write " && after.is_empty() {
+            table.intern(Form::Write(ty))
+        } else {
+            table.intern(Form::Input(before.into(), ty, after.into()))
+        }
+    }
+
+    pub(super) fn callable_inputs(&self, ty: &ValueType) -> Option<Vec<ValueType>> {
+        let table = self.table.borrow();
+        let Form::Callable(_, inputs, _) = table.form(*ty) else {
+            return None;
+        };
+        inputs
+            .iter()
+            .map(|&input| {
+                let input = match table.form(input) {
+                    Form::Input(_, ty, _) | Form::Write(ty) => *ty,
+                    Form::Pack(_) => return None,
+                    _ => input,
+                };
+                Some(input)
+            })
+            .collect()
+    }
+
+    pub(super) fn callable_result(&self, ty: &ValueType) -> Option<ValueType> {
+        let table = self.table.borrow();
+        let Form::Callable(_, _, result) = table.form(*ty) else {
+            return None;
+        };
+        Some(*result)
+    }
+
+    pub(super) fn list_element(&self, ty: &ValueType) -> Option<ValueType> {
+        self.applied_part(ty, "list", 0)
     }
 
     /// Read one interned tuple item without copying or expanding the other items.
-    pub(super) fn tuple_item(&self, ty: &str, offset: usize, from_end: bool) -> Option<ValueType> {
+    pub(super) fn tuple_item(
+        &self,
+        ty: &ValueType,
+        offset: usize,
+        from_end: bool,
+    ) -> Option<ValueType> {
         let table = self.table.borrow();
-        let parts = table.tuple_parts(ty)?;
+        let parts = table.tuple_parts(*ty)?;
         let position = if from_end {
             parts.len().checked_sub(offset)?
         } else {
             offset
         };
-        Some(table.text(*parts.get(position)?).clone())
+        parts.get(position).copied()
     }
 
-    pub(super) fn applied_generic_alias(&self, ty: &str) -> bool {
-        let table = self.table.borrow();
-        table.id(ty).is_some_and(|id| table.has_generic_alias(id))
+    pub(super) fn applied_generic_alias(&self, ty: &ValueType) -> bool {
+        self.table.borrow().has_generic_alias(*ty)
     }
 
-    pub(super) fn rule_parts(&self, ty: &str) -> Option<RuleParts> {
+    pub(super) fn rule_parts(&self, ty: &ValueType) -> RuleParts {
         let table = self.table.borrow();
-        let id = table.id(ty)?;
-        Some(match table.form(id) {
-            Form::Option(inner, _) => RuleParts::Option(table.text(*inner).clone()),
-            Form::Union(members) => {
-                RuleParts::Union(members.iter().map(|&id| table.text(id).clone()).collect())
-            }
-            Form::Dyn(interface) => RuleParts::Dyn(table.text(*interface).clone()),
+        match table.form(*ty) {
+            Form::Option(inner, _) => RuleParts::Option(*inner),
+            Form::Union(members) => RuleParts::Union(members.to_vec()),
+            Form::Dyn(interface) => RuleParts::Dyn(*interface),
             _ => RuleParts::Plain,
-        })
+        }
     }
 
-    pub(super) fn display(&self, ty: &str) -> Option<ValueType> {
-        self.table.borrow().display(ty)
+    pub(super) fn named(&self, name: &str) -> ValueType {
+        TypeId::builtin(name)
+            .unwrap_or_else(|| self.table.borrow_mut().intern(Form::Name(name.into())))
+    }
+
+    pub(super) fn with_name<T>(&self, ty: &ValueType, f: impl FnOnce(&str) -> T) -> Option<T> {
+        self.table.borrow().name(*ty).map(f)
+    }
+
+    pub(super) fn integer_argument(&self, ty: ValueType) -> Option<u128> {
+        let table = self.table.borrow();
+        let Form::Number(text) = table.form(ty) else {
+            return None;
+        };
+        crate::numbers::Number {
+            text,
+            negative: false,
+        }
+        .integer_magnitude()
+    }
+
+    /// A qualified path refers to what its first name declares.
+    pub(super) fn root_name(&self, ty: &ValueType, application: bool) -> Option<Arc<str>> {
+        let table = self.table.borrow();
+        let mut ty = *ty;
+        if application && let Form::Apply(base, _) | Form::GenericAlias(base, _) = table.form(ty) {
+            ty = *base;
+        }
+        loop {
+            match table.form(ty) {
+                Form::Name(name) => return Some(name.clone()),
+                Form::Qualified(base, _) => ty = *base,
+                _ => return None,
+            }
+        }
+    }
+
+    pub(super) fn display(&self, ty: &ValueType) -> Arc<str> {
+        self.table.borrow().display(*ty).clone()
+    }
+
+    pub(super) fn into_table(self) -> Table {
+        self.table.into_inner()
     }
 
     pub(super) fn mentions(&self, node: Node<'_>, names: &HashSet<&str>) -> bool {
@@ -533,26 +621,31 @@ impl<'a> TypeNames<'a> {
         if self.failed_names.contains(name) {
             None
         } else if let Some(alias) = self.aliases.get(name) {
-            Some(self.table.borrow().text((*alias)?).clone())
+            *alias
         } else if self.distinct.contains_key(name) || scalar_type(name) {
-            Some(scalar_name(name).into())
+            Some(self.named(scalar_name(name)))
         } else {
             None
         }
     }
 
-    pub(super) fn is_distinct(&self, name: &str) -> bool {
-        self.distinct.contains_key(name)
+    pub(super) fn is_distinct(&self, ty: &ValueType) -> bool {
+        self.with_name(ty, |name| self.distinct.contains_key(name))
+            .unwrap_or(false)
     }
 
-    pub(super) fn distinct_base(&self, name: &str) -> Option<&str> {
-        self.distinct.get(name)?.as_deref()
+    pub(super) fn distinct_base(&self, ty: &ValueType) -> Option<ValueType> {
+        self.with_name(ty, |name| self.distinct.get(name).copied().flatten())?
     }
 
-    pub(super) fn refinement_base(&self, name: &str) -> Option<&str> {
+    pub(super) fn refinement_base(&self, ty: &ValueType) -> Option<ValueType> {
+        self.with_name(ty, |name| self.named_refinement_base(name))?
+    }
+
+    pub(super) fn named_refinement_base(&self, name: &str) -> Option<ValueType> {
         self.refinements
             .contains(name)
-            .then(|| self.distinct_base(name))?
+            .then(|| self.distinct.get(name).copied().flatten())?
     }
 
     pub(super) fn is_nominal(&self, name: &str) -> bool {
@@ -580,14 +673,18 @@ impl<'a> TypeNames<'a> {
         }
     }
 
-    pub(super) fn is_component(&self, name: &str) -> bool {
-        self.component_traits.contains_key(name)
+    pub(super) fn is_component(&self, ty: &ValueType) -> bool {
+        self.with_name(ty, |name| self.component_traits.contains_key(name))
+            .unwrap_or(false)
     }
 
-    pub(super) fn implements(&self, component: &str, name: &str) -> bool {
-        self.component_traits
-            .get(component)
-            .is_some_and(|traits| traits.iter().any(|ty| ty.as_ref() == name))
+    pub(super) fn implements(&self, component: &ValueType, trait_type: &ValueType) -> bool {
+        self.with_name(component, |name| {
+            self.component_traits
+                .get(name)
+                .is_some_and(|traits| traits.contains(trait_type))
+        })
+        .unwrap_or(false)
     }
 }
 
@@ -604,6 +701,13 @@ fn lower_form(
     generic_aliases: &HashSet<&str>,
 ) -> Option<TypeId> {
     let form = match node.kind() {
+        NodeKind::Literal
+            if tokens(node)
+                .next()
+                .is_some_and(|token| token.kind() == TokenKind::Number) =>
+        {
+            Form::Number(node.text().into())
+        }
         NodeKind::Binary if is_union(node) && parts.len() > 1 => {
             if let Form::Write(first) = table.form(parts[0]) {
                 let mut members = parts.to_vec();
@@ -621,6 +725,11 @@ fn lower_form(
         {
             Form::Write(parts[0])
         }
+        NodeKind::Parameter if matches!(parts, [_]) => {
+            let access = tokens(node).next()?;
+            Form::Input(format!("{} ", access.text()).into(), parts[0], "".into())
+        }
+        NodeKind::Pack => Form::Pack(*parts.first()?),
         NodeKind::Brackets => Form::Delimited(Delimiter::Brackets, parts.into()),
         NodeKind::Parameters => Form::Delimited(Delimiter::Parentheses, parts.into()),
         NodeKind::DynType => Form::Dyn(*parts.first()?),
@@ -711,6 +820,7 @@ fn lower_chain(
                             _ => Form::Apply(base, args.clone()),
                         }
                     }
+                    _ if node.kind() == NodeKind::Member => Form::Qualified(base, part),
                     _ => Form::Syntax([Piece::Part(base), Piece::Part(part)].into()),
                 };
                 base = table.intern(form);
@@ -736,10 +846,10 @@ fn syntax_form(table: &Table, node: Node<'_>, parts: &[TypeId]) -> Option<Form> 
     let mut parts = parts.iter();
     let mut previous = "";
     for element in node.children() {
-        let (text, piece, group) = match element {
+        let (text, first, piece, group) = match element {
             Element::Node(child) => {
                 let &id = parts.next()?;
-                let text = table.text(id).as_ref();
+                let text = ungroup(child).text();
                 let group = child.kind() == NodeKind::Paren
                     && matches!(
                         node.kind(),
@@ -749,19 +859,22 @@ fn syntax_form(table: &Table, node: Node<'_>, parts: &[TypeId]) -> Option<Form> 
                             | NodeKind::Comparison
                     )
                     && !matches!(ungroup(child).kind(), NodeKind::Name | NodeKind::Literal);
-                (text, Piece::Part(id), group)
+                (text, table.first(id), Piece::Part(id), group)
             }
-            Element::Token(token) if token.kind() != TokenKind::Newline => {
-                (token.text(), Piece::Text(token.text().into()), false)
-            }
+            Element::Token(token) if token.kind() != TokenKind::Newline => (
+                token.text(),
+                token.text().chars().next(),
+                Piece::Text(token.text().into()),
+                false,
+            ),
             Element::Token(_) => continue,
         };
         if !out.is_empty()
             && (matches!(text, "->" | "|" | "+" | "=")
                 || matches!(previous, "," | ":" | "->" | "|" | "+" | "=")
-                || (previous == "extern" && text.starts_with('"'))
+                || (previous == "extern" && first == Some('"'))
                 || (previous.ends_with('"') && text == "fn")
-                || (!group && previous.ends_with(word_char) && text.starts_with(word_char)))
+                || (!group && previous.ends_with(word_char) && first.is_some_and(word_char)))
         {
             out.push(Piece::Text(" ".into()));
         }

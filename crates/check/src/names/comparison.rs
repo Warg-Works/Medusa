@@ -10,9 +10,8 @@ use super::{
 use crate::states::TypeState;
 use crate::{
     inference::Pending,
-    numbers::integer_type,
     scalar::Known,
-    types::{TypeNames, ValueType},
+    types::{TypeNames, ValueType, integer_layout as integer_type},
 };
 use report::{Diagnostic, Span};
 use syntax::{Element, Node, NodeKind, Token};
@@ -101,17 +100,17 @@ impl<'a> Comparison<'a> {
             return;
         }
         let pending = body.defer_check(std::mem::take(&mut self.waiting), move |body| {
-            body.run_value_check(expression, |_| Some("bool".into()))
+            body.run_value_check(expression, |_| Some(ValueType::BOOL))
         });
         body.remember_pending(expression, pending);
     }
 }
 
 impl<'a> Body<'a, '_> {
-    pub(super) fn ordering_rule(&self, op: &str, a: &str, b: &str) -> Rule {
+    pub(super) fn ordering_rule(&self, op: &str, a: &ValueType, b: &ValueType) -> Rule {
         self.operator_rule(op, a, Some(b), |a, b| {
             let b = b.expect("ordering has two operands");
-            (numeric(a) && numeric(b)) || (a == b && matches!(a, "str" | "char"))
+            (numeric(a) && numeric(b)) || (a == b && matches!(*a, ValueType::STR | ValueType::CHAR))
         })
     }
 
@@ -154,7 +153,7 @@ impl<'a> Body<'a, '_> {
                 } else {
                     body.comparison_pair(expression, operator.first, left, right);
                 }
-                Some("bool".into())
+                Some(ValueType::BOOL)
             })
         });
         (false, Some(pending))
@@ -183,13 +182,13 @@ impl<'a> Body<'a, '_> {
             return None;
         };
         let actual = match self.type_rule(&container, true, |base| {
-            base == "str" || membership_item(self.types, base).is_some()
+            *base == ValueType::STR || membership_item(self.types, base).is_some()
         }) {
             Rule::Later(module) => {
                 self.leave_to(expression, module);
                 return None;
             }
-            Rule::Local if container.as_ref() == "str" => {
+            Rule::Local if container == ValueType::STR => {
                 self.leave_to(expression, "M8");
                 return None;
             }
@@ -200,7 +199,7 @@ impl<'a> Body<'a, '_> {
                     || (integer_type(&actual).is_some() && integer_type(&item).is_some())
                     || (numeric(&actual)
                         && numeric(&item)
-                        && common_type(arithmetic_input(&actual), arithmetic_input(&item))
+                        && common_type(&arithmetic_input(&actual), &arithmetic_input(&item))
                             .is_some())
                 {
                     return Some(());
@@ -222,9 +221,16 @@ impl<'a> Body<'a, '_> {
         self.checked.diagnostics.push(
             Diagnostic::error(
                 "M2014",
-                format!("{name} requires an element and a compatible container, found {actual} and {container}"),
+                format!(
+                    "{name} requires an element and a compatible container, found {} and {}",
+                    self.types.display(&actual),
+                    self.types.display(&container)
+                ),
             )
-            .at(Span::new(self.source, operator.first.range().start..operator.end)),
+            .at(Span::new(
+                self.source,
+                operator.first.range().start..operator.end,
+            )),
         );
         None
     }
@@ -253,7 +259,7 @@ impl<'a> Body<'a, '_> {
         });
         // `None` can be an operand of an absence test before it has a value type.
         if identity
-            && [a.as_deref(), b.as_deref()]
+            && [a.as_ref(), b.as_ref()]
                 .into_iter()
                 .flatten()
                 .any(|ty| self.types.is_option(ty))
@@ -313,11 +319,11 @@ impl<'a> Body<'a, '_> {
             return true;
         }
         if numeric(&a) && numeric(&b) {
-            if common_type(arithmetic_input(&a), arithmetic_input(&b)).is_some() {
+            if common_type(&arithmetic_input(&a), &arithmetic_input(&b)).is_some() {
                 return true;
             }
             self.promotion_error("Comparing", operator, Some(left), right, &a, &b);
-        } else if a.as_ref() == "bool" || b.as_ref() == "bool" {
+        } else if a == ValueType::BOOL || b == ValueType::BOOL {
             if a == b && matches!(op, "==" | "!=") {
                 return true;
             }
@@ -329,7 +335,7 @@ impl<'a> Body<'a, '_> {
             );
         } else if numeric(&a) != numeric(&b) {
             self.operator_type_error(operator, "compatible numeric operands", &a, &b);
-        } else if a.as_ref() == "char" || b.as_ref() == "char" {
+        } else if a == ValueType::CHAR || b == ValueType::CHAR {
             if a == b {
                 return true;
             }
@@ -344,13 +350,9 @@ impl<'a> Body<'a, '_> {
     }
 }
 
-fn membership_item(types: &TypeNames<'_>, ty: &str) -> Option<ValueType> {
+fn membership_item(types: &TypeNames<'_>, ty: &ValueType) -> Option<ValueType> {
     sequence_element(types, ty)
         .or_else(|| dictionary(types, ty).map(|(key, _)| key))
-        .or_else(|| {
-            ty.strip_prefix("set[")?
-                .strip_suffix(']')
-                .map(ValueType::from)
-        })
-        .or_else(|| (ty == "bytes").then(|| "u8".into()))
+        .or_else(|| types.applied_part(ty, "set", 0))
+        .or_else(|| (*ty == ValueType::BYTES).then_some(ValueType::U8))
 }

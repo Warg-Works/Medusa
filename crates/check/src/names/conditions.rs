@@ -40,7 +40,10 @@ impl<'a> Body<'a, '_> {
                     self.checked.diagnostics.push(
                         Diagnostic::error(
                             "M2014",
-                            format!("?? requires an optional value, found {ty}"),
+                            format!(
+                                "?? requires an optional value, found {}",
+                                self.types.display(&ty)
+                            ),
                         )
                         .at(Span::new(self.source, operator.range())),
                     );
@@ -75,9 +78,7 @@ impl<'a> Body<'a, '_> {
                 TypeState::Known(ty) => Some(ty),
                 _ => None,
             });
-        let expected = expected
-            .map(|expected| expected.ty.as_ref())
-            .or(context.as_deref());
+        let expected = expected.map(|expected| &expected.ty).or(context.as_ref());
         let mut first: Option<(Node<'_>, ValueType)> = None;
         for value in values() {
             if self.never(value) {
@@ -86,7 +87,7 @@ impl<'a> Body<'a, '_> {
             if self.has_failure(value) || !self.literal_context(value, expected) {
                 return None;
             }
-            let ty = self.type_for_contract(value, expected.unwrap_or(""))?;
+            let ty = self.type_with_contract(value, expected)?;
             if let Some((earlier, earlier_ty)) = &first {
                 if ty != *earlier_ty {
                     if self.types.applied_generic_alias(earlier_ty)
@@ -95,6 +96,8 @@ impl<'a> Body<'a, '_> {
                         self.leave_to(node, "M7");
                         return None;
                     }
+                    let (earlier_ty, ty) =
+                        (self.types.display(earlier_ty), self.types.display(&ty));
                     self.checked.diagnostics.push(
                         Diagnostic::error(
                             "M2033",
@@ -123,17 +126,20 @@ impl<'a> Body<'a, '_> {
             return false;
         }
         if let TypeState::Known(ty) = self.type_state(condition)
-            && ty.as_ref() != "bool"
+            && ty != ValueType::BOOL
         {
             if let super::rules::Rule::Later(module) =
-                self.type_rule(&ty, false, |base| base == "bool")
+                self.type_rule(&ty, false, |base| *base == ValueType::BOOL)
             {
                 self.leave_to(condition, module);
                 return false;
             }
             self.checked.diagnostics.push(
-                Diagnostic::error("M2032", format!("Condition requires bool, found {ty}"))
-                    .at(Span::new(self.source, condition.range())),
+                Diagnostic::error(
+                    "M2032",
+                    format!("Condition requires bool, found {}", self.types.display(&ty)),
+                )
+                .at(Span::new(self.source, condition.range())),
             );
             self.mark_failed(condition);
             return false;
@@ -173,7 +179,7 @@ impl<'a> Body<'a, '_> {
     ) -> Option<ValueType> {
         expected
             .filter(|expected| !matches!(expected.direct, super::context::Direct::Compound { .. }))
-            .map(|expected| expected.ty.clone())
+            .map(|expected| expected.ty)
             .or_else(|| self.peer_type([first, last]))
     }
 
@@ -193,39 +199,40 @@ impl<'a> Body<'a, '_> {
         let expected = expected
             .filter(|expected| !matches!(expected.direct, super::context::Direct::Compound { .. }));
         let context = self.conditional_peer(first, last, expected);
-        let peer = context.as_deref().unwrap_or("");
+        let peer = context.as_ref();
         if self.never(first) {
-            return self.type_with_peer(last, peer, false);
+            return self.type_with_optional_peer(last, peer, false);
         }
         if self.never(last) {
-            return self.type_with_peer(first, peer, false);
+            return self.type_with_optional_peer(first, peer, false);
         }
         let open_clash = [first, last]
             .into_iter()
             .find_map(|arm| match self.type_state(arm) {
-                TypeState::Open(input) => self.open_list_clash(input, peer),
+                TypeState::Open(input) => self.open_list_clash(input, peer?),
                 _ => None,
             });
-        let a = self.type_with_peer(first, peer, false)?;
-        let b = self.type_with_peer(last, peer, false)?;
+        let a = self.type_with_optional_peer(first, peer, false)?;
+        let b = self.type_with_optional_peer(last, peer, false)?;
         if expected.is_some()
             && let Some(shape) = open_clash
         {
             // The return, assignment or argument owns the written contract.
             return Some(shape);
         }
+        let empty = self.types.list(self.types.open_part());
         if expected.is_some_and(|expected| self.types.list_element(&expected.ty).is_none())
-            && (a.as_ref() == super::collections::EMPTY_LIST
-                || b.as_ref() == super::collections::EMPTY_LIST)
+            && (a == empty || b == empty)
         {
             // The result's contract owns a mismatch on an as-yet untyped list.
-            return Some(super::collections::EMPTY_LIST.into());
+            return Some(empty);
         }
         if a != b {
             if self.types.applied_generic_alias(&a) || self.types.applied_generic_alias(&b) {
                 self.leave_to(node, "M7");
                 return None;
             }
+            let (a, b) = (self.types.display(&a), self.types.display(&b));
             self.checked.diagnostics.push(
                 Diagnostic::error(
                     "M2033",

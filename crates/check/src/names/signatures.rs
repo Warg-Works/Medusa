@@ -99,7 +99,7 @@ impl<'a> Signature<'a> {
         let (result, _) = function_values(function);
         let bad_result = result.is_some_and(|node| !known(node));
         let result = result.map_or_else(
-            || Some("unit".into()),
+            || Some(ValueType::UNIT),
             |node| (!bad_result).then(|| types.annotation(node)).flatten(),
         );
         let failed_type = result.is_none()
@@ -165,55 +165,41 @@ fn callable_type(
     result: &ValueType,
 ) -> Option<ValueType> {
     let flexible = flexible_inputs(parameters);
-    if !flexible
-        && parameters
-            .iter()
-            .all(|parameter| parameter.access.is_none())
-    {
-        let inputs = parameters
-            .iter()
-            .map(|parameter| parameter.ty.clone())
-            .collect::<Option<Vec<_>>>()?;
-        return Some(types.positional_callable(inputs, result.clone()));
-    }
-    let mut text = String::from("fn(");
+    let mut inputs = Vec::with_capacity(parameters.len());
     let mut named = false;
     for (index, parameter) in parameters.iter().enumerate() {
-        if index != 0 {
-            text.push_str(", ");
-        }
+        let ty = parameter.ty?;
+        let mut before = String::new();
         if flexible {
             if parameter.passing == Passing::NamedOnly && !named {
-                text.push_str("*, ");
+                before.push_str("*, ");
                 named = true;
             } else if parameter.passing == Passing::Variadic {
-                text.push('*');
+                before.push('*');
                 named = true;
             }
-            text.push_str(parameter.name.text());
-            text.push_str(": ");
+            before.push_str(parameter.name.text());
+            before.push_str(": ");
         }
         if let Some(access) = parameter.access {
-            text.push_str(access.text());
-            text.push(' ');
+            before.push_str(access.text());
+            before.push(' ');
         }
-        text.push_str(parameter.ty.as_deref()?);
-        if flexible {
-            if parameter.default.is_some() {
-                text.push_str(" = ...");
-            }
-            if parameter.passing == Passing::PositionalOnly
-                && parameters
-                    .get(index + 1)
-                    .is_none_or(|next| next.passing != Passing::PositionalOnly)
-            {
-                text.push_str(", /");
-            }
-        }
+        let default = flexible && parameter.default.is_some();
+        let slash = flexible
+            && parameter.passing == Passing::PositionalOnly
+            && parameters
+                .get(index + 1)
+                .is_none_or(|next| next.passing != Passing::PositionalOnly);
+        let after = match (default, slash) {
+            (true, true) => " = ..., /",
+            (true, false) => " = ...",
+            (false, true) => ", /",
+            (false, false) => "",
+        };
+        inputs.push(types.callable_input(ty, before, after));
     }
-    text.push_str(") -> ");
-    text.push_str(result);
-    Some(text.into())
+    Some(types.positional_callable(inputs, *result))
 }
 
 impl<'a> Body<'a, '_> {
@@ -242,11 +228,8 @@ impl<'a> Body<'a, '_> {
                 }
             }
             let ty = match parameter.passing {
-                Passing::Variadic => parameter
-                    .ty
-                    .as_ref()
-                    .map(|ty| format!("slice[{ty}]").into()),
-                _ => parameter.ty.clone(),
+                Passing::Variadic => parameter.ty.map(|ty| self.types.apply("slice", [ty])),
+                _ => parameter.ty,
             };
             self.declare(name, BindingKind::Fixed, ty);
             if parameter.failed_type
@@ -305,8 +288,9 @@ impl<'a> Body<'a, '_> {
                 annotation,
                 value,
                 format!(
-                    "Default for {} has type {actual}, expected {}",
+                    "Default for {} has type {}, expected {}",
                     name.text(),
+                    self.types.display(&actual),
                     annotation.text()
                 ),
             );
@@ -316,12 +300,10 @@ impl<'a> Body<'a, '_> {
     pub(super) fn apply_list_context(
         &mut self,
         node: Node<'_>,
-        expected: &str,
+        expected: &ValueType,
         origin: Option<Range<u32>>,
     ) {
-        if !expected.is_empty()
-            && let TypeState::Open(pending) = self.type_state(node)
-        {
+        if let TypeState::Open(pending) = self.type_state(node) {
             self.apply_open_context(pending, expected, origin.unwrap_or_else(|| node.range()));
         }
     }
@@ -329,26 +311,23 @@ impl<'a> Body<'a, '_> {
     pub(super) fn apply_open_context(
         &mut self,
         input: crate::inference::Pending,
-        expected: &str,
+        expected: &ValueType,
         place: Range<u32>,
     ) {
         use crate::inference::Shape;
-        let mut work = vec![(input, ValueType::from(expected))];
+        let mut work = vec![(input, *expected)];
         let mut seen = HashSet::new();
         while let Some((input, ty)) = work.pop() {
-            if !seen.insert((input, ty.clone())) {
+            if !seen.insert((input, ty)) {
                 continue;
             }
             let wrapped = self.wrapped_list_contract(input, &ty);
-            if let Some(element) = self.types.list_element(wrapped.as_deref().unwrap_or(&ty)) {
+            if let Some(element) = self.types.list_element(wrapped.as_ref().unwrap_or(&ty)) {
                 self.inference.give_element(input, element, place.clone());
             } else if let Some(shape) = self.inference.shape(input) {
                 match shape {
                     Shape::Tuple(parts) => {
-                        let types = self.types.tuple_parts(&ty).or_else(|| {
-                            super::collections::tuple_items(&ty)
-                                .map(|types| types.map(ValueType::from).collect())
-                        });
+                        let types = self.types.tuple_parts(&ty);
                         if let Some(types) = types.filter(|types| types.len() == parts.len()) {
                             work.extend(parts.iter().zip(types).filter_map(
                                 |(part, ty)| match part {
@@ -372,7 +351,7 @@ impl<'a> Body<'a, '_> {
     fn wrapped_list_contracts(
         &self,
         input: crate::inference::Pending,
-        ty: &str,
+        ty: &ValueType,
     ) -> impl Iterator<Item = ValueType> {
         let targets = if self.inference.is_open_list(input)
             && (self.types.is_option(ty) || self.types.is_union(ty))
@@ -391,7 +370,7 @@ impl<'a> Body<'a, '_> {
     fn wrapped_list_contract(
         &self,
         input: crate::inference::Pending,
-        ty: &str,
+        ty: &ValueType,
     ) -> Option<ValueType> {
         let mut contracts = self.wrapped_list_contracts(input, ty);
         let first = contracts.next()?;
@@ -401,7 +380,7 @@ impl<'a> Body<'a, '_> {
     pub(super) fn open_list_clash(
         &self,
         input: crate::inference::Pending,
-        ty: &str,
+        ty: &ValueType,
     ) -> Option<ValueType> {
         let shape = self.inference.incompatible_list(input, ty)?;
         self.wrapped_list_contracts(input, ty)
@@ -414,7 +393,7 @@ impl<'a> Body<'a, '_> {
     pub(super) fn contract_input(
         &mut self,
         node: Node<'_>,
-        expected: &str,
+        expected: &ValueType,
         origin: Option<Range<u32>>,
     ) -> Option<crate::inference::Pending> {
         self.apply_list_context(node, expected, origin);
@@ -427,16 +406,29 @@ impl<'a> Body<'a, '_> {
     pub(super) fn type_for_contract(
         &mut self,
         node: Node<'a>,
-        expected: &str,
+        expected: &ValueType,
+    ) -> Option<ValueType> {
+        self.type_with_contract(node, Some(expected))
+    }
+
+    pub(super) fn type_with_contract(
+        &mut self,
+        node: Node<'a>,
+        expected: Option<&ValueType>,
     ) -> Option<ValueType> {
         if self.has_failure(node) {
             return None;
         }
+        let Some(expected) = expected else {
+            return match self.type_state(node) {
+                TypeState::Known(ty) => Some(ty),
+                _ => None,
+            };
+        };
         if let Some(ty) = self.character_literal(node)
             && {
                 let targets = self.types.literal_targets(expected);
-                targets.iter().any(|ty| ty.as_ref() == "char")
-                    && !targets.iter().any(|ty| ty.as_ref() == "str")
+                targets.contains(&ValueType::CHAR) && !targets.contains(&ValueType::STR)
             }
         {
             self.remember(node, ty);
@@ -450,8 +442,8 @@ impl<'a> Body<'a, '_> {
                 self.literals.number(node).is_some() || node.kind() == NodeKind::Literal,
             ));
         }
-        if !expected.is_empty() && self.bare_none(node) {
-            return Some(self.fit_type(node, "None".into(), expected, true));
+        if self.bare_none(node) {
+            return Some(self.fit_type(node, ValueType::NONE, expected, true));
         }
         if let TypeState::Open(pending) = self.type_state(node)
             && let Some(shape) = self.open_list_clash(pending, expected)
@@ -479,16 +471,15 @@ impl<'a> Body<'a, '_> {
         &mut self,
         node: Node<'a>,
         actual: ValueType,
-        expected: &str,
+        expected: &ValueType,
         literal: bool,
     ) -> ValueType {
-        if !expected.is_empty()
-            && actual.as_ref() != expected
+        if actual != *expected
             && let super::rules::Rule::Later(module) = self.place_rule(&actual, expected, literal)
         {
             self.leave_to(node, module);
             self.literals.hold(node);
-            return expected.into();
+            return *expected;
         }
         actual
     }

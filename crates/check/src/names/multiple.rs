@@ -35,7 +35,7 @@ pub(super) struct Value {
 }
 
 impl<'a> Part<'a> {
-    pub(super) fn value(self, body: &mut Body<'a, '_>, expected: Option<&str>) -> Value {
+    pub(super) fn value(self, body: &mut Body<'a, '_>, expected: Option<&ValueType>) -> Value {
         let direct = matches!(self, Self::Direct(_));
         match self {
             Self::Direct(node) | Self::Item(node) => {
@@ -47,9 +47,9 @@ impl<'a> Part<'a> {
                 let failed = body.has_failure(node);
                 let converted = conversion.is_some();
                 let ty = if failed {
-                    conversion.cloned()
+                    conversion.copied()
                 } else {
-                    body.type_for_contract(node, expected.unwrap_or(""))
+                    body.type_with_contract(node, expected)
                 };
                 Value {
                     ty,
@@ -173,7 +173,7 @@ impl<'a> Multiple<'a> {
                     TypeState::Known(ty) => Some(ty),
                     _ => None,
                 };
-                let value = part.value(body, expected.as_deref());
+                let value = part.value(body, expected.as_ref());
                 self.write(body, target, value);
             }
         }
@@ -183,7 +183,7 @@ impl<'a> Multiple<'a> {
         while let Some(Write { target, part }) = self.writes.as_mut()?.pop() {
             if target.kind() == NodeKind::Name {
                 let expected = place_type(body, target);
-                let value = part.value(body, expected.as_deref());
+                let value = part.value(body, expected.as_ref());
                 self.write(body, target, value);
             } else {
                 self.place = Some(Write { target, part });
@@ -197,7 +197,7 @@ impl<'a> Multiple<'a> {
         if value.site.is_none()
             && let (Some(actual), Some(expected)) = (value.ty.as_ref(), place_type(body, target))
         {
-            value.ty = Some(body.fit_type(target, actual.clone(), &expected, false));
+            value.ty = Some(body.fit_type(target, *actual, &expected, false));
         }
         let name = (target.kind() == NodeKind::Name)
             .then(|| words(target).next())
@@ -392,19 +392,15 @@ impl<'a> Body<'a, '_> {
             .push(Diagnostic::error("M2034", message).at(Span::new(self.source, place)));
     }
 
-    fn destructure_rule(&self, ty: &str) -> Rule {
+    fn destructure_rule(&self, ty: &ValueType) -> Rule {
         self.type_rule(ty, true, |base| {
             self.types.is_interned_tuple(base)
-                || super::collections::tuple_items(base).is_some()
                 || destructurable_sequence(self.types, base).is_some()
         })
     }
 
-    fn destructure_tuple(&self, ty: &str) -> Option<Vec<ValueType>> {
-        self.types.tuple_parts(ty).or_else(|| {
-            // Inferred tuples may still be stored by spelling.
-            super::collections::tuple_items(ty).map(|items| items.map(ValueType::from).collect())
-        })
+    fn destructure_tuple(&self, ty: &ValueType) -> Option<Vec<ValueType>> {
+        self.types.tuple_parts(ty)
     }
 
     pub(super) fn project_parts(
@@ -445,7 +441,7 @@ impl<'a> Body<'a, '_> {
 
     fn destructure_types(
         &mut self,
-        ty: &str,
+        ty: &ValueType,
         count: usize,
         place: Range<u32>,
     ) -> Option<Vec<ValueType>> {
@@ -458,14 +454,20 @@ impl<'a> Body<'a, '_> {
         } else if let Some(element) = destructurable_sequence(self.types, ty) {
             Some(vec![element; count])
         } else {
-            self.unpack_error(place, &format!("Cannot take apart a value of type {ty}"));
+            self.unpack_error(
+                place,
+                &format!(
+                    "Cannot take apart a value of type {}",
+                    self.types.display(ty)
+                ),
+            );
             None
         }
     }
 }
 
-fn destructurable_sequence(types: &TypeNames<'_>, ty: &str) -> Option<ValueType> {
-    (!ty.starts_with("buffer["))
+fn destructurable_sequence(types: &TypeNames<'_>, ty: &ValueType) -> Option<ValueType> {
+    (!types.has_head(ty, "buffer"))
         .then(|| sequence_element(types, ty))
         .flatten()
 }

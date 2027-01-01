@@ -47,48 +47,22 @@ pub struct Checked {
     undecided: Vec<Undecided>,
     /// Source-located control flow and operations for each checked body.
     bodies: Vec<(Range<u32>, names::Graph)>,
+    types: types::Table,
 }
 
 impl Checked {
-    fn display_types(&mut self, types: &types::TypeNames<'_>) {
-        for (_, ty) in self.occurrences.0.values_mut() {
-            if let Some(text) = types.display(ty) {
-                *ty = text;
-            }
-        }
-        for (_, graph) in &mut self.bodies {
-            graph.display_types(types);
-        }
-        for diagnostic in &mut self.diagnostics {
-            let texts = std::iter::once(&mut diagnostic.message)
-                .chain(diagnostic.cause.iter_mut())
-                .chain(&mut diagnostic.help)
-                .chain(
-                    diagnostic
-                        .related
-                        .iter_mut()
-                        .map(|related| &mut related.label),
-                );
-            for text in texts {
-                if let Some(display) = types.display(text) {
-                    *text = display.to_string();
-                }
-            }
-        }
-    }
-
     /// Return operations in graph order across the checked bodies.
     pub fn operations(&self) -> Vec<Recorded> {
         self.bodies
             .iter()
-            .flat_map(|(_, graph)| graph.recorded())
+            .flat_map(|(_, graph)| graph.recorded(&self.types))
             .collect()
     }
 
     /// Return the canonical type of the name or literal covering this byte.
     pub fn type_at(&self, offset: u32) -> Option<&str> {
         let (_, (end, ty)) = self.occurrences.0.range(..=offset).next_back()?;
-        (offset < *end).then_some(ty.as_ref())
+        (offset < *end).then(|| self.types.display(*ty).as_ref())
     }
 
     /// Return the source places that still need a later type-checking module.
@@ -135,6 +109,7 @@ pub fn check(source: &Arc<Source>, parsed: &Parsed) -> Checked {
         occurrences: Occurrences::default(),
         undecided: Vec::new(),
         bodies: Vec::new(),
+        types: types::Table::default(),
     };
     availability::check(source, root, &syntax_errors, &mut checked.diagnostics);
     names::check(source, root, &mut checked, &syntax_errors);

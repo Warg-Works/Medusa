@@ -1,6 +1,5 @@
 //! Intern type forms by their parts, without expanding alias references.
 
-use super::ValueType;
 use std::{
     collections::HashMap,
     sync::{Arc, OnceLock},
@@ -8,19 +7,56 @@ use std::{
 
 /// A type's index in this file's table.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) struct TypeId(usize);
+pub(crate) struct TypeId(usize);
+
+macro_rules! builtin_names {
+    ($($id:ident = $variant:ident => $name:literal),+ $(,)?) => {
+        enum Builtin { $($variant),+ }
+
+        impl TypeId {
+            $(pub(crate) const $id: Self = Self(Builtin::$variant as usize);)+
+
+            pub(super) fn builtin(name: &str) -> Option<Self> {
+                match name {
+                    $($name => Some(Self::$id),)+
+                    _ => None,
+                }
+            }
+        }
+
+        const BUILTIN_NAMES: &[&str] = &[$($name),+];
+    };
+}
+
+builtin_names! {
+    I8 = I8 => "i8", I16 = I16 => "i16", I32 = I32 => "i32", I64 = I64 => "i64", I128 = I128 => "i128",
+    U8 = U8 => "u8", U16 = U16 => "u16", U32 = U32 => "u32", U64 = U64 => "u64", U128 = U128 => "u128",
+    F8E4M3FN = F8e4m3fn => "f8e4m3fn", F8E5M2 = F8e5m2 => "f8e5m2", F16 = F16 => "f16", BF16 = Bf16 => "bf16",
+    F32 = F32 => "f32", F64 = F64 => "f64", BOOL = Bool => "bool", CHAR = Char => "char", STR = Str => "str",
+    BYTES = Bytes => "bytes", UNIT = Unit => "unit", NONE = None => "None", NEVER = Never => "never",
+}
+
+/// The name of a built-in scalar for the scalar evaluator, not a type spelling.
+pub(crate) fn builtin_name(ty: &TypeId) -> &'static str {
+    BUILTIN_NAMES.get(ty.0).copied().unwrap_or("")
+}
 
 /// The immediate parts of a type or of a shape expression in a type.
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(super) enum Form {
     Name(Arc<str>),
+    Number(Arc<str>),
+    Open,
     Apply(TypeId, Box<[TypeId]>),
     GenericAlias(TypeId, Box<[TypeId]>),
     Option(TypeId, OptionSpelling),
     Union(Box<[TypeId]>),
     Callable(Arc<str>, Box<[TypeId]>, TypeId),
+    Input(Arc<str>, TypeId, Arc<str>),
+    Pack(TypeId),
     Write(TypeId),
     Dyn(TypeId),
+    Qualified(TypeId, TypeId),
     Delimited(Delimiter, Box<[TypeId]>),
     Syntax(Box<[Piece]>),
 }
@@ -48,23 +84,32 @@ pub(super) enum Piece {
 
 /// All entries are shallow, including when a type refers to the same alias twice.
 #[derive(Default)]
-pub(super) struct Table {
+pub(crate) struct Table {
     indices: HashMap<Arc<Form>, TypeId>,
-    by_text: HashMap<ValueType, TypeId>,
     entries: Vec<Entry>,
 }
 
-/// A single form and its short spelling for checker code not yet using the table.
+/// A form and its lazily rendered text; only output consumers read the text.
 struct Entry {
     form: Arc<Form>,
-    text: ValueType,
+    bytes: usize,
+    first: Option<char>,
     has_generic_alias: bool,
-    display: OnceLock<ValueType>,
+    has_open: bool,
+    display: OnceLock<Arc<str>>,
 }
 
-const TEXT_LIMIT: usize = 1024;
+const DISPLAY_BYTES: usize = 1024;
 
 impl Table {
+    pub(super) fn new() -> Self {
+        let mut table = Self::default();
+        for name in BUILTIN_NAMES {
+            table.intern(Form::Name((*name).into()));
+        }
+        table
+    }
+
     pub(super) fn len(&self) -> usize {
         self.entries.len()
     }
@@ -73,33 +118,34 @@ impl Table {
         &self.entries[id.0].form
     }
 
-    pub(super) fn text(&self, id: TypeId) -> &ValueType {
-        &self.entries[id.0].text
-    }
-
-    pub(super) fn id(&self, text: &str) -> Option<TypeId> {
-        self.by_text.get(text).copied()
-    }
-
-    pub(super) fn tuple_parts(&self, ty: &str) -> Option<&[TypeId]> {
-        self.applied_parts(ty, "tuple")
-    }
-
-    pub(super) fn applied_parts(&self, ty: &str, head: &str) -> Option<&[TypeId]> {
-        match self.form(self.id(ty)?) {
-            Form::Apply(base, args) if self.text(*base).as_ref() == head => Some(args),
+    pub(super) fn name(&self, id: TypeId) -> Option<&str> {
+        match self.form(id) {
+            Form::Name(name) => Some(name),
             _ => None,
         }
     }
 
-    /// Keep the existing representation of a part that has no structural entry yet.
-    pub(super) fn intern_spelling(&mut self, text: ValueType) -> TypeId {
-        self.id(&text)
-            .unwrap_or_else(|| self.intern(Form::Name(text)))
+    pub(super) fn tuple_parts(&self, ty: TypeId) -> Option<&[TypeId]> {
+        self.applied_parts(ty, "tuple")
+    }
+
+    pub(super) fn applied_parts(&self, ty: TypeId, head: &str) -> Option<&[TypeId]> {
+        match self.form(ty) {
+            Form::Apply(base, args) if self.name(*base) == Some(head) => Some(args),
+            _ => None,
+        }
     }
 
     pub(super) fn has_generic_alias(&self, id: TypeId) -> bool {
         self.entries[id.0].has_generic_alias
+    }
+
+    pub(super) fn first(&self, id: TypeId) -> Option<char> {
+        self.entries[id.0].first
+    }
+
+    pub(super) fn has_open(&self, id: TypeId) -> bool {
+        self.entries[id.0].has_open
     }
 
     pub(super) fn intern(&mut self, form: Form) -> TypeId {
@@ -112,32 +158,28 @@ impl Table {
             || pieces
                 .iter()
                 .any(|piece| matches!(piece, Piece::Part(part) if self.has_generic_alias(*part)));
-        let size = pieces.iter().fold(0usize, |size, piece| {
+        let has_open = matches!(form, Form::Open)
+            || pieces
+                .iter()
+                .any(|piece| matches!(piece, Piece::Part(part) if self.has_open(*part)));
+        let first = pieces.iter().find_map(|piece| match piece {
+            Piece::Text(text) => text.chars().next(),
+            Piece::Part(part) => self.first(*part),
+        });
+        let bytes = pieces.iter().fold(0usize, |size, piece| {
             size.saturating_add(match piece {
                 Piece::Text(text) => text.len(),
-                Piece::Part(part) => self.text(*part).len(),
+                Piece::Part(part) => self.entries[part.0].bytes,
             })
         });
-        let text: ValueType = if size > TEXT_LIMIT && !matches!(form, Form::Name(_)) {
-            // Internal text readers must not mistake two shortened types for one.
-            format!("\0{}\0", id.0).into()
-        } else {
-            let mut text = String::with_capacity(size);
-            for piece in pieces {
-                match piece {
-                    Piece::Text(part) => text.push_str(&part),
-                    Piece::Part(part) => text.push_str(self.text(part)),
-                }
-            }
-            text.into()
-        };
         let form = Arc::new(form);
         self.indices.insert(form.clone(), id);
-        self.by_text.insert(text.clone(), id);
         self.entries.push(Entry {
             form,
-            text,
+            bytes,
+            first,
             has_generic_alias,
+            has_open,
             display: OnceLock::new(),
         });
         id
@@ -147,7 +189,8 @@ impl Table {
         let text = |text: &'static str| Piece::Text(text.into());
         let mut pieces = Vec::new();
         match form {
-            Form::Name(name) => pieces.push(Piece::Text(name.clone())),
+            Form::Name(name) | Form::Number(name) => pieces.push(Piece::Text(name.clone())),
+            Form::Open => pieces.push(text("?")),
             Form::Apply(base, args) | Form::GenericAlias(base, args) => {
                 self.push_part(&mut pieces, *base, true);
                 pieces.push(text("["));
@@ -167,8 +210,17 @@ impl Table {
                 self.separated(&mut pieces, args, ", ", false);
                 pieces.extend([text(") -> "), Piece::Part(*result)]);
             }
+            Form::Input(before, ty, after) => pieces.extend([
+                Piece::Text(before.clone()),
+                Piece::Part(*ty),
+                Piece::Text(after.clone()),
+            ]),
+            Form::Pack(ty) => pieces.extend([text("*"), Piece::Part(*ty)]),
             Form::Dyn(interface) => pieces.extend([text("dyn "), Piece::Part(*interface)]),
             Form::Write(inner) => pieces.extend([text("write "), Piece::Part(*inner)]),
+            Form::Qualified(root, member) => {
+                pieces.extend([Piece::Part(*root), Piece::Part(*member)]);
+            }
             Form::Delimited(delimiter, parts) => {
                 let (open, close) = match delimiter {
                     Delimiter::Brackets => ("[", "]"),
@@ -204,40 +256,33 @@ impl Table {
     }
 
     /// Expand only the ends of a long type; each walk stops at its output limit.
-    pub(super) fn display(&self, text: &str) -> Option<ValueType> {
-        if !text.contains('\0') {
-            return None;
-        }
-        let mut fields = text.split('\0');
-        let mut out = fields.next().unwrap_or_default().to_owned();
-        while let Some(id) = fields.next() {
-            let tail = fields.next()?;
-            let id = TypeId(id.parse().ok()?);
-            let entry = self.entries.get(id.0)?;
-            let display = entry.display.get_or_init(|| {
+    pub(crate) fn display(&self, id: TypeId) -> &Arc<str> {
+        let entry = &self.entries[id.0];
+        entry.display.get_or_init(|| {
+            if let Form::Name(name) = self.form(id) {
+                name.clone()
+            } else if entry.bytes > DISPLAY_BYTES {
                 format!(
                     "{}...{}",
-                    self.display_end(id, false),
-                    self.display_end(id, true),
+                    self.display_end(id, false, 48),
+                    self.display_end(id, true, 48),
                 )
                 .into()
-            });
-            out.push_str(display);
-            out.push_str(tail);
-        }
-        Some(out.into())
+            } else {
+                self.display_end(id, false, entry.bytes).into()
+            }
+        })
     }
 
-    fn display_end(&self, id: TypeId, reverse: bool) -> String {
+    fn display_end(&self, id: TypeId, reverse: bool, limit: usize) -> String {
         let mut stack = vec![Piece::Part(id)];
         let mut chars = Vec::new();
-        const END_LIMIT: usize = 48;
         while let Some(piece) = stack.pop() {
             match piece {
                 Piece::Text(text) if reverse => {
-                    chars.extend(text.chars().rev().take(END_LIMIT - chars.len()));
+                    chars.extend(text.chars().rev().take(limit - chars.len()));
                 }
-                Piece::Text(text) => chars.extend(text.chars().take(END_LIMIT - chars.len())),
+                Piece::Text(text) => chars.extend(text.chars().take(limit - chars.len())),
                 Piece::Part(id) => {
                     let pieces = self.pieces(self.form(id));
                     if reverse {
@@ -247,7 +292,7 @@ impl Table {
                     }
                 }
             }
-            if chars.len() >= END_LIMIT {
+            if chars.len() >= limit {
                 break;
             }
         }

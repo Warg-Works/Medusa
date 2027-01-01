@@ -1,11 +1,11 @@
 //! Contracts for the prelude calls checked by the front end.
 
 use super::{
-    Body, arithmetic::numeric, collections::generated_item, members::sequence_element, nodes,
-    rules::Rule, signatures::Passing, words,
+    Body, arithmetic::numeric, calls::ArgumentExpected, collections::generated_item,
+    members::sequence_element, nodes, rules::Rule, signatures::Passing, words,
 };
 use crate::states::TypeState;
-use crate::{numbers::integer_type, types::ValueType};
+use crate::types::{TypeNames, ValueType, integer_layout as integer_type};
 use syntax::{Node, NodeKind};
 
 /// The kind of an input the prelude accepts without a source annotation.
@@ -30,20 +30,20 @@ impl Kind {
         )
     }
 
-    pub(super) fn accepts(self, ty: &str) -> bool {
+    pub(super) fn accepts(self, types: &TypeNames<'_>, ty: &ValueType) -> bool {
         match self {
             Self::Any | Self::OrderingOperand => true,
-            Self::Text => ty == "str",
-            Self::Bool => ty == "bool",
+            Self::Text => *ty == ValueType::STR,
+            Self::Bool => *ty == ValueType::BOOL,
             Self::Integer => integer_type(ty).is_some(),
             Self::Numeric => numeric(ty),
-            Self::Sized => ty == "str" || Self::Collection.accepts(ty),
-            Self::Generator => generated_item(ty).is_some(),
+            Self::Sized => *ty == ValueType::STR || Self::Collection.accepts(types, ty),
+            Self::Generator => generated_item(types, ty).is_some(),
             Self::Collection => {
-                ty == "bytes"
-                    || ty.split_once('[').is_some_and(|(kind, _)| {
+                *ty == ValueType::BYTES
+                    || types.application_head(ty).is_some_and(|kind| {
                         matches!(
-                            kind,
+                            kind.as_ref(),
                             "list"
                                 | "slice"
                                 | "array"
@@ -196,7 +196,7 @@ impl<'a> Body<'a, '_> {
                         .next()
                         .and_then(super::argument_value)
                         .is_some_and(|arg| {
-matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(&ty).is_some())
+matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(self.types, &ty).is_some())
 });
                 let parameters = if generator {
                     const { &[positional("values", Kind::Generator)] }
@@ -238,15 +238,15 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(&ty).is_so
             let TypeState::Known(ty) = self.type_state(a) else {
                 return None;
             };
-            if ty.starts_with("set[") {
+            if self.types.has_head(&ty, "set") {
                 self.leave_to(chain, "M8");
                 return None;
             }
             let element = sequence_element(self.types, &ty)
-                .or_else(|| generated_item(&ty).map(ValueType::from))
-                .or_else(|| (ty.as_ref() == "bytes").then(|| "u8".into()));
+                .or_else(|| generated_item(self.types, &ty))
+                .or_else(|| (ty == ValueType::BYTES).then_some(ValueType::U8));
             match element
-                .as_deref()
+                .as_ref()
                 .map(|item| self.ordering_rule("<", item, item))
             {
                 Some(Rule::Local) => return element,
@@ -254,7 +254,7 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(&ty).is_so
                 _ => self.argument_type_error(
                     a,
                     Some("values"),
-                    "a collection of ordered values",
+                    ArgumentExpected::Description("a collection of ordered values"),
                     &ty,
                     None,
                 ),
@@ -266,7 +266,13 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(&ty).is_so
         let actual = self.type_with_peer(b, &peer, false)?;
         match self.ordering_rule("<", &first, &actual) {
             Rule::Local if first == actual => return Some(first),
-            Rule::Local => self.argument_type_error(b, Some("b"), &first, &actual, None),
+            Rule::Local => self.argument_type_error(
+                b,
+                Some("b"),
+                ArgumentExpected::Type(&first),
+                &actual,
+                None,
+            ),
             Rule::Later(module) => {
                 self.leave_to(chain, module);
                 self.hold_peer_literals([a, b], module);
@@ -281,7 +287,7 @@ matches!(self.type_state(arg), TypeState::Known(ty) if generated_item(&ty).is_so
                 self.argument_type_error(
                     argument,
                     Some(name),
-                    "an ordered value of the same type",
+                    ArgumentExpected::Description("an ordered value of the same type"),
                     ty,
                     None,
                 );

@@ -2,7 +2,7 @@
 
 use super::{
     Body, annotated_value,
-    collections::{bracket_element, dictionary_generator, tuple_items},
+    collections::{bracket_element, dictionary_generator},
     indexing::dictionary,
     nodes, tokens, words,
 };
@@ -42,7 +42,7 @@ impl Route {
             Self::One(id) if *id == node.id() => Some(expected.clone()),
             Self::All => Some(expected.clone()),
             Self::Except(id) if *id != node.id() => Some(expected.clone()),
-            Self::Items(types) => Some(expected.for_type(types.get(&node.id())?.clone())),
+            Self::Items(types) => Some(expected.for_type(*types.get(&node.id())?)),
             _ => None,
         }
     }
@@ -138,8 +138,8 @@ impl<'a> Body<'a, '_> {
                     .is_some_and(|token| token.text() == "~") =>
             {
                 let ty = propagated(inherited)?;
-                crate::numbers::integer_type(ty)?;
-                (Route::All, Expected::literal(ty.clone()))
+                crate::types::integer_layout(ty)?;
+                (Route::All, Expected::literal(*ty))
             }
             Prefix
                 if tokens(parent)
@@ -153,11 +153,11 @@ impl<'a> Body<'a, '_> {
             }
             Conditional => (
                 Route::Except(nodes(parent).nth(1)?.id()),
-                inherited?.for_type(propagated(inherited)?.clone()),
+                inherited?.for_type(*propagated(inherited)?),
             ),
             Match => (
                 Route::One(nodes(parent).find(|child| child.kind() == Suite)?.id()),
-                inherited?.for_type(propagated(inherited)?.clone()),
+                inherited?.for_type(*propagated(inherited)?),
             ),
             Suite if match_suite => (Route::All, inherited?.clone()),
             Arm if tokens(parent).any(|token| token.text() == "=>") => {
@@ -171,10 +171,7 @@ impl<'a> Body<'a, '_> {
                     propagated(inherited)?,
                 )?),
             ),
-            Dict => (
-                Route::All,
-                inherited?.for_type(propagated(inherited)?.clone()),
-            ),
+            Dict => (Route::All, inherited?.for_type(*propagated(inherited)?)),
             Pair => {
                 if let Some(generator) = dictionary_generator(parent) {
                     (Route::One(generator.id()), inherited?.clone())
@@ -184,10 +181,10 @@ impl<'a> Body<'a, '_> {
                 }
             }
             Tuple => {
-                let kinds = tuple_items(propagated(inherited)?)?;
+                let kinds = self.types.tuple_parts(propagated(inherited)?)?;
                 let items = nodes(parent)
                     .zip(kinds)
-                    .map(|(item, ty)| (item.id(), ty.into()))
+                    .map(|(item, ty)| (item.id(), ty))
                     .collect();
                 (Route::Items(items), inherited?.clone())
             }
@@ -211,7 +208,7 @@ pub(super) fn dictionary_context(
 
 fn operand(inherited: Option<&Expected>) -> Option<Expected> {
     Some(Expected {
-        ty: propagated(inherited)?.clone(),
+        ty: *propagated(inherited)?,
         direct: Direct::Operand,
         origin: inherited?.origin.clone(),
     })

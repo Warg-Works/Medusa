@@ -41,7 +41,7 @@ pub(crate) use flow::Graph;
 /// The declarations for one visible file name, indexed by overload signature.
 struct Header<'a> {
     first: Token<'a>,
-    overloads: Option<HashMap<Vec<ValueType>, (Token<'a>, usize)>>,
+    overloads: Option<HashMap<Vec<SignaturePart<'a>>, (Token<'a>, usize)>>,
     constant: bool,
     constant_type: Option<ValueType>,
     failed_constant_type: bool,
@@ -152,7 +152,7 @@ pub(super) fn check(
             && let Some(ty) = &signature.callable_type
         {
             flexible_calls
-                .entry(ty.clone())
+                .entry(*ty)
                 .and_modify(|first| *first = (*first).min(id))
                 .or_insert(id);
         }
@@ -234,7 +234,7 @@ pub(super) fn check(
             if !body_has_error && body.checked.diagnostics.len() == errors_before_inference {
                 body.complete_states(declaration);
             }
-            body.states.publish(&body.inference, body.checked);
+            body.states.publish(&body.inference, body.checked, &types);
             if body.graph.has_operations() {
                 body.checked.bodies.push((
                     declaration.range(),
@@ -260,13 +260,13 @@ pub(super) fn check(
             }
         }
     }
-    checked.display_types(&types);
+    checked.types = types.into_table();
 }
 
 fn register<'a>(
     headers: &mut Headers<'a>,
     mut new: Header<'a>,
-    signature: Option<(Vec<ValueType>, usize)>,
+    signature: Option<(Vec<SignaturePart<'a>>, usize)>,
 ) -> Option<Token<'a>> {
     match headers.entry(new.first.text()) {
         Entry::Vacant(slot) => {
@@ -337,13 +337,25 @@ pub(super) fn import_names(node: Node<'_>) -> Vec<Token<'_>> {
     }
 }
 
-fn signature(function: Node<'_>, parameters: Node<'_>, types: &TypeNames<'_>) -> Vec<ValueType> {
+/// A type or a piece of source syntax that distinguishes overload declarations.
+#[derive(Eq, Hash, PartialEq)]
+enum SignaturePart<'a> {
+    Type(ValueType),
+    Syntax(&'a str),
+}
+
+fn signature<'a>(
+    function: Node<'a>,
+    parameters: Node<'a>,
+    types: &TypeNames<'_>,
+) -> Vec<SignaturePart<'a>> {
+    use SignaturePart::{Syntax, Type};
     let mut key = Vec::new();
     let generics = child(function, NodeKind::Generics);
     if let Some(generics) = generics {
-        key.push(generics.text().into());
+        key.push(Syntax(generics.text()));
     }
-    key.push("(".into());
+    key.push(Syntax("("));
     let positional_only = nodes(parameters).find_map(|parameter| {
         tokens(parameter)
             .any(|token| token.text() == "/")
@@ -357,9 +369,11 @@ fn signature(function: Node<'_>, parameters: Node<'_>, types: &TypeNames<'_>) ->
                 Element::Node(node) => {
                     // On a generic signature, the parameter may refer to a local type name.
                     key.push(if generics.is_some() {
-                        scalar_name(node.text()).into()
+                        Syntax(scalar_name(node.text()))
                     } else {
-                        types.annotation(node).unwrap_or_else(|| node.text().into())
+                        types
+                            .annotation(node)
+                            .map_or_else(|| Syntax(node.text()), Type)
                     });
                 }
                 Element::Token(token) if token.kind() == TokenKind::Newline => {}
@@ -367,19 +381,19 @@ fn signature(function: Node<'_>, parameters: Node<'_>, types: &TypeNames<'_>) ->
                     "=" => break,
                     ":" => {
                         if positional_only.is_some_and(|end| parameter.range().start < end)
-                            || key.get(start).is_some_and(|s| s.as_ref() == "*")
+                            || key.get(start) == Some(&Syntax("*"))
                         {
                             key.pop();
                         }
-                        key.push(":".into());
+                        key.push(Syntax(":"));
                     }
                     "/" => {}
-                    text => key.push(text.into()),
+                    text => key.push(Syntax(text)),
                 },
             }
         }
         if key.len() > start {
-            key.push(",".into());
+            key.push(Syntax(","));
         }
     }
     key
@@ -577,10 +591,8 @@ impl<'a, 'b> Body<'a, 'b> {
                                 self.states.set(node, TypeState::NoValue);
                             } else if let Some(module) = header.later {
                                 self.leave_to(node, module);
-                            } else if let Some(ty) = header
-                                .constant_type
-                                .clone()
-                                .or_else(|| signature?.callable_type.clone())
+                            } else if let Some(ty) =
+                                header.constant_type.or_else(|| signature?.callable_type)
                             {
                                 self.remember(node, ty);
                             } else if header.overloads.is_some() {
@@ -699,14 +711,14 @@ impl<'a, 'b> Body<'a, 'b> {
                                     .rev()
                                     .find(|frame| frame.node.kind() == Type)
                                     .and_then(|frame| declaration_name(frame.node))
-                                    .and_then(|name| self.types.refinement_base(name.text()))
+                                    .and_then(|name| self.types.named_refinement_base(name.text()))
                             {
                                 self.scopes
                                     .last_mut()
                                     .expect("predicate scope")
                                     .get_mut("value")
                                     .expect("predicate value")
-                                    .state = TypeState::Known(ty.into());
+                                    .state = TypeState::Known(ty);
                             }
                         }
                         if matches!(kind, If | Match) || joins::is_loop(kind) {
@@ -786,12 +798,12 @@ impl<'a, 'b> Body<'a, 'b> {
                             Function => {
                                 let (result, body) = context::function_values(node);
                                 let ty = if let Some(signature) = self.signatures.get(&node.id()) {
-                                    signature.result.clone()
+                                    signature.result
                                 } else if declaration_name(node).is_none() {
                                     result.and_then(|ty| self.types.annotation(ty))
                                 } else {
                                     result.map_or_else(
-                                        || Some("unit".into()),
+                                        || Some(ValueType::UNIT),
                                         |ty| self.types.annotation(ty),
                                     )
                                 };
@@ -1144,7 +1156,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 NodeKind::Name => {
                     if let Some(name) = words(node).next() {
                         let ty = match &state {
-                            TypeState::Known(ty) => Some(ty.clone()),
+                            TypeState::Known(ty) => Some(*ty),
                             _ => None,
                         };
                         if self.declare(name, BindingKind::Fixed, ty)
@@ -1335,7 +1347,7 @@ impl<'a, 'b> Body<'a, 'b> {
         if kind == NonValueName::Type {
             if let Some(variant) = self.types.first_variant(name) {
                 error = error.with_help(format!("Name a variant, such as {name}.{variant}."));
-            } else if self.records.has_type(name) {
+            } else if self.records.has_type(&self.types.named(name)) {
                 error = error.with_help(format!("Call it to make one, such as {name}(...)."));
             }
         }
@@ -1559,7 +1571,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 let failed_type = annotation.is_some() && ty.is_none();
                 let known = children
                     .next()
-                    .and_then(|value| self.initializer_value(name, value, ty.as_deref()?));
+                    .and_then(|value| self.initializer_value(name, value, ty.as_ref()?));
                 if kind == BindingKind::Constant && !tokens(node).any(|token| token.text() == "=") {
                     self.checked.diagnostics.push(
                         Diagnostic::error(
@@ -1652,7 +1664,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
                 let expected = expected
                     .filter(|expected| !matches!(expected.direct, context::Direct::Compound { .. }))
-                    .map(|expected| expected.ty.clone());
+                    .map(|expected| expected.ty);
                 self.check_arithmetic(node, expected, reachable)
             }
             NodeKind::Comparison
@@ -1661,7 +1673,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     TypeState::Later(_) | TypeState::Open(_)
                 ) =>
             {
-                Some("bool".into())
+                Some(ValueType::BOOL)
             }
             NodeKind::Conditional
             | NodeKind::Match
@@ -1710,7 +1722,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.leave_to(node, "M19");
                 None
             }
-            NodeKind::Interpolated => Some("str".into()),
+            NodeKind::Interpolated => Some(ValueType::STR),
             NodeKind::Parameter => {
                 self.check_default(node);
                 None
@@ -1815,8 +1827,10 @@ impl<'a, 'b> Body<'a, 'b> {
         self.constrain_value_items(node, expected, &values);
         let peers = match node.kind() {
             NodeKind::Conditional if values.len() == 3 => {
-                if matches!(self.type_state(values[1]), TypeState::Known(ty) if ty.as_ref() == "bool")
-                {
+                if matches!(
+                    self.type_state(values[1]),
+                    TypeState::Known(ValueType::BOOL)
+                ) {
                     vec![values[0], values[2]]
                 } else {
                     Vec::new()
@@ -1876,7 +1890,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 || values.get(1).is_none_or(|test| test.id() != value.id())
         });
         let inherited = match node.kind() {
-            NodeKind::Conditional | NodeKind::Match => expected.map(|expected| expected.ty.clone()),
+            NodeKind::Conditional | NodeKind::Match => expected.map(|expected| expected.ty),
             NodeKind::List | NodeKind::Set => expected.and_then(|expected| {
                 collections::bracket_element(self.types, node.kind(), &expected.ty)
             }),
@@ -1980,7 +1994,7 @@ impl<'a, 'b> Body<'a, 'b> {
             TypeState::Known(ty) => Some(ty),
             _ => None,
         });
-        let value = multiple::Part::Direct(rhs).value(self, expected.as_deref());
+        let value = multiple::Part::Direct(rhs).value(self, expected.as_ref());
         if self.local(name.text()).is_none() && !value.failed {
             self.remember_binding_default(name, rhs);
         }
@@ -2037,7 +2051,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 if let Some(list) =
                     prior_open.filter(|&pending| self.inference.is_open_list(pending))
                 {
-                    if let Some(actual) = ty.as_deref().filter(|_| !empty_list) {
+                    if let Some(actual) = ty.as_ref().filter(|_| !empty_list) {
                         if let Some(shape) = self.open_list_clash(list, actual) {
                             self.inference.report_type_error(list);
                             self.assignment_error(spelling, name.range(), &shape, actual, origin);
@@ -2060,36 +2074,15 @@ impl<'a, 'b> Body<'a, 'b> {
                                 }
                             }
                         } else {
-                            self.defer_binding_write(
-                                name,
-                                origin,
-                                None,
-                                Some(list),
-                                ty.clone(),
-                                None,
-                            );
+                            self.defer_binding_write(name, origin, None, Some(list), ty, None);
                         }
                     } else if let Some(other) = value_open
                         && !self.inference.unify_lists(list, other)
                     {
-                        self.defer_binding_write(
-                            name,
-                            origin,
-                            current.clone(),
-                            prior_open,
-                            ty.clone(),
-                            value_open,
-                        );
+                        self.defer_binding_write(name, origin, current, prior_open, ty, value_open);
                     }
                 } else if prior_open.is_some() || value_open.is_some() {
-                    self.defer_binding_write(
-                        name,
-                        origin,
-                        current.clone(),
-                        prior_open,
-                        ty.clone(),
-                        value_open,
-                    );
+                    self.defer_binding_write(name, origin, current, prior_open, ty, value_open);
                 }
             }
             if let Some(expected) = &current

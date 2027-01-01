@@ -353,10 +353,10 @@ impl<'a> Body<'a, '_> {
         for jump in breaks {
             let value = match nodes(jump).next() {
                 Some(value) if !self.has_failure(value) => self
-                    .type_with_peer(value, peer.as_deref().unwrap_or(""), false)
+                    .type_with_optional_peer(value, peer.as_ref(), false)
                     .map(|ty| (value.range(), ty)),
                 Some(_) => None,
-                None => Some((join_place(jump), "unit".into())),
+                None => Some((join_place(jump), ValueType::UNIT)),
             };
             if let Some((place, ty)) = value {
                 match &first {
@@ -370,6 +370,7 @@ impl<'a> Body<'a, '_> {
         }
         let (place, ty) = first?;
         if let Some((other, other_ty)) = conflict {
+            let (ty, other_ty) = (self.types.display(&ty), self.types.display(&other_ty));
             self.checked.diagnostics.push(
                 Diagnostic::error(
                     "M2031",
@@ -492,7 +493,13 @@ impl<'a> Body<'a, '_> {
             .collect::<Vec<_>>();
         origins.sort_by_key(|(place, _)| place.start);
         for (place, ty) in origins {
-            let spelling = if ty.as_ref() == "i64" { "int" } else { &ty };
+            let displayed;
+            let spelling = if ty == ValueType::I64 {
+                "int"
+            } else {
+                displayed = self.types.display(&ty);
+                &displayed
+            };
             error = error.with_related(
                 format!("{spelling} on this path"),
                 Span::new(self.source, place),

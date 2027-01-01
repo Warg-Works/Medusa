@@ -2,9 +2,8 @@
 
 use super::{Body, arithmetic::common_type, nodes, tokens};
 use crate::{
-    numbers::integer_type,
     scalar::{Integer, Known},
-    types::ValueType,
+    types::{ValueType, builtin_name, integer_layout as integer_type},
 };
 use report::{Diagnostic, Span};
 use syntax::{Node, NodeKind, Token};
@@ -14,13 +13,18 @@ impl<'a> Body<'a, '_> {
         &mut self,
         operator: Token<'_>,
         expected: &str,
-        a: &str,
-        b: &str,
+        a: &ValueType,
+        b: &ValueType,
     ) {
         self.checked.diagnostics.push(
             Diagnostic::error(
                 "M2014",
-                format!("{} requires {expected}, found {a} and {b}", operator.text()),
+                format!(
+                    "{} requires {expected}, found {} and {}",
+                    operator.text(),
+                    self.types.display(a),
+                    self.types.display(b)
+                ),
             )
             .at(Span::new(self.source, operator.range())),
         );
@@ -54,7 +58,11 @@ impl<'a> Body<'a, '_> {
             self.checked.diagnostics.push(
                 Diagnostic::error(
                     "M2011",
-                    format!("{name} needs a common type for {a_ty} and {b_ty}"),
+                    format!(
+                        "{name} needs a common type for {} and {}",
+                        self.types.display(&a_ty),
+                        self.types.display(&b_ty)
+                    ),
                 )
                 .at(Span::new(self.source, operator.range())),
             );
@@ -63,21 +71,21 @@ impl<'a> Body<'a, '_> {
         let known = self.integer_division(
             self.known_value(a),
             self.known_value(b),
-            ty,
+            &ty,
             operator,
             reachable,
         );
         if parts.next().is_none() {
             self.remember_value(node, known);
         }
-        Some(ty.into())
+        Some(ty)
     }
 
     pub(super) fn integer_division(
         &mut self,
         a: Option<Known>,
         b: Option<Known>,
-        ty: &str,
+        ty: &ValueType,
         operator: Token<'_>,
         reachable: bool,
     ) -> Option<Known> {
@@ -98,7 +106,7 @@ impl<'a> Body<'a, '_> {
         }
         let (Some(Known::Integer(a)), Some(Known::Integer(b))) = (a, b) else {
             if reachable {
-                self.guard_operation(operator.range(), ty.into());
+                self.guard_operation(operator.range(), *ty);
             }
             return None;
         };
@@ -117,8 +125,9 @@ impl<'a> Body<'a, '_> {
                     Diagnostic::error(
                         "M2012",
                         format!(
-                            "{a} {} {b} exceeds the {ty} maximum of {max}",
-                            operator.text()
+                            "{a} {} {b} exceeds the {} maximum of {max}",
+                            operator.text(),
+                            builtin_name(ty)
                         ),
                     )
                     .at(Span::new(self.source, operator.range())),
