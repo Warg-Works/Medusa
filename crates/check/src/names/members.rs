@@ -1,6 +1,9 @@
 //! Resolve record fields, collection postfix operations and elementary prelude calls.
 
-use super::{Body, Headers, calls::callable_parts, child, declaration_name, nodes, tokens, words};
+use super::{
+    Body, Headers, arithmetic::numeric, calls::callable_parts, child, declaration_name, nodes,
+    tokens, words,
+};
 use super::{
     context::{Direct, Expected},
     list_element,
@@ -139,6 +142,20 @@ impl Body<'_, '_> {
         if self.failed.contains(&base.id()) {
             return None;
         }
+        if base.kind() == NodeKind::Name && self.visible_policy(base.text()) {
+            let member = parts
+                .next()
+                .filter(|part| part.kind() == NodeKind::Member)?;
+            let member = words(member).next()?;
+            let operation = member.text();
+            let known = matches!(operation, "add" | "sub" | "mul" | "neg" | "pow")
+                || (base.text() == "checked"
+                    && matches!(operation, "div" | "floor_div" | "mod" | "shl" | "shr"));
+            if !known {
+                self.member_error("Arithmetic policy", base.text(), member);
+            }
+            return None;
+        }
         let mut end = base.range().end;
         let mut ty = self.expression_type(base);
         if parts
@@ -158,24 +175,15 @@ impl Body<'_, '_> {
                 NodeKind::Arguments => callable_result(&receiver).map(ValueType::from),
                 NodeKind::Member => {
                     let member = words(part).next()?;
-                    if parts
-                        .peek()
-                        .is_some_and(|part| part.kind() == NodeKind::Arguments)
-                    {
-                        end = parts.next()?.range().end;
-                        self.member_call(&receiver, member)
-                    } else {
-                        if parts.peek().is_none()
-                            && let Some(field) = self
-                                .records
-                                .0
-                                .get(receiver.as_ref())
-                                .and_then(|fields| fields.get(member.text()))
-                        {
-                            self.origins.insert(node.id(), field.name);
-                        }
-                        self.field(&receiver, member)
-                    }
+                    let args = parts.next_if(|part| part.kind() == NodeKind::Arguments);
+                    end = args.map_or(end, |args| args.range().end);
+                    self.member_result(
+                        node,
+                        &receiver,
+                        member,
+                        args.is_some(),
+                        parts.peek().is_none(),
+                    )
                 }
                 _ => None,
             };
@@ -272,31 +280,67 @@ impl Body<'_, '_> {
         None
     }
 
-    fn field(&mut self, receiver: &str, member: Token<'_>) -> Option<ValueType> {
-        let fields = self.records.0.get(receiver)?;
-        if let Some(ty) = fields.get(member.text()) {
-            return ty.ty.clone();
+    fn member_result(
+        &mut self,
+        chain: Node<'_>,
+        receiver: &str,
+        member: Token<'_>,
+        called: bool,
+        last: bool,
+    ) -> Option<ValueType> {
+        let name = member.text();
+        if let Some(fields) = self.records.0.get(receiver) {
+            if let Some(field) = fields.get(name) {
+                if last && !called {
+                    self.origins.insert(chain.id(), field.name);
+                }
+                return field.ty.clone().and_then(|ty| {
+                    if called {
+                        callable_result(&ty).map(ValueType::from)
+                    } else {
+                        Some(ty)
+                    }
+                });
+            }
+            self.member_error("Type", receiver, member);
+            return None;
         }
-        self.checked.diagnostics.push(
-            Diagnostic::error(
-                "M2009",
-                format!("Type {receiver} has no member {}", member.text()),
-            )
-            .at(Span::new(self.source, member.range())),
-        );
+        if numeric(receiver)
+            || matches!(receiver, "char" | "bool" | "unit")
+            || callable_parts(receiver).is_some()
+            || self.types.is_distinct(receiver)
+        {
+            self.member_error("Type", receiver, member);
+            return None;
+        }
+        if let Some(names) = library_members(receiver) {
+            if !names.split_ascii_whitespace().any(|known| known == name) {
+                self.member_error("Type", receiver, member);
+                return None;
+            }
+            if called {
+                return match name {
+                    "copy" => Some(sequence_element(receiver).map_or_else(
+                        || receiver.into(),
+                        |element| format!("list[{element}]").into(),
+                    )),
+                    "is_empty" => Some("bool".into()),
+                    "append" => Some("unit".into()),
+                    _ => None,
+                };
+            }
+        }
         None
     }
 
-    fn member_call(&mut self, receiver: &str, member: Token<'_>) -> Option<ValueType> {
-        if let Some(element) = sequence_element(receiver) {
-            return match member.text() {
-                "copy" => Some(format!("list[{element}]").into()),
-                "append" if receiver.starts_with("list[") => Some("unit".into()),
-                _ => None,
-            };
-        }
-        let ty = self.field(receiver, member)?;
-        callable_result(&ty).map(ValueType::from)
+    fn member_error(&mut self, kind: &str, receiver: &str, member: Token<'_>) {
+        self.checked.diagnostics.push(
+            Diagnostic::error(
+                "M2009",
+                format!("{kind} {receiver} has no member {}", member.text()),
+            )
+            .at(Span::new(self.source, member.range())),
+        );
     }
 
     pub(super) fn character_literal(&self, node: Node<'_>) -> Option<ValueType> {
@@ -304,6 +348,41 @@ impl Body<'_, '_> {
             .and_then(one_scalar)
             .map(|_| "char".into())
     }
+}
+
+/// Member names in the standard library; later modules type the rest of their signatures.
+fn library_members(receiver: &str) -> Option<&'static str> {
+    let family = if receiver.ends_with('?') {
+        "option"
+    } else {
+        receiver
+            .split_once('[')
+            .map_or(receiver, |(family, _)| family)
+    };
+    Some(match family {
+        "str" => {
+            "copy is_empty starts_with ends_with contains find byte_slice split lines strip lower upper replace join"
+        }
+        "list" => {
+            "copy is_empty append insert pop remove replace swap extend clear reverse sort sort_by reserve try_reserve"
+        }
+        "dict" => "copy is_empty insert remove keys values items clear",
+        "set" => "copy is_empty add remove union intersection difference clear",
+        "array" | "tuple" | "bytes" => "copy is_empty",
+        "slice" => "copy stride",
+        "buffer" => "copy is_empty filled uninit",
+        "uninit_buffer" => "put into_initialized try_into_initialized",
+        "option" => "is_some is_none unwrap ok_or map",
+        "result" => "is_ok is_err unwrap ok map map_err",
+        "shared" | "weak" => "share upgrade",
+        "tensor" => "shape rank reshape reshape_copy transpose copy item to_list",
+        "ptr" => "null is_null offset put take drop_value move_from",
+        "atomic" => "load store fetch_add fetch_sub fetch_and fetch_or fetch_xor compare_exchange",
+        "mutex" => "lock try_lock",
+        "rwlock" => "read write",
+        "cell" => "get replace try_borrow try_borrow_write",
+        _ => return None,
+    })
 }
 
 pub(super) fn string_literal(mut node: Node<'_>) -> Option<&str> {
