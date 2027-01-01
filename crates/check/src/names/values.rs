@@ -259,6 +259,12 @@ impl<'a> Body<'a, '_> {
                 _ => {}
             }
         }
+        if self.expression_type(node).as_deref() == Some("char")
+            && let Some(value) =
+                super::members::string_literal(node).and_then(super::members::one_scalar)
+        {
+            return Some(super::casts::known_scalar(value));
+        }
         let number = self.literals.number(node)?;
         Known::number(number, &self.expression_type(node)?)
     }

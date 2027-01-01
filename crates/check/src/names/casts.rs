@@ -1,9 +1,14 @@
 //! Recognize scalar conversions and distinguish known failure from a runtime check.
 
-use super::{Body, file_function, nodes, words};
+use super::{
+    Body, file_function,
+    members::{one_scalar, string_literal},
+    nodes, words,
+};
 use crate::{
     conversion::{Mode, literal_cast, needs_mode, value_cast},
     numbers::{float_max, integer_type},
+    scalar::{Integer, Known},
     types::ValueType,
 };
 use report::{Diagnostic, Span};
@@ -14,6 +19,15 @@ pub(crate) struct CastSite<'a> {
     pub(crate) callee: Node<'a>,
     pub(crate) arguments: Node<'a>,
     pub(super) exact: bool,
+}
+
+/// The permitted conversion after nominal identity and base types are checked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    Identity,
+    Number,
+    CodePoint,
+    TextScalar,
 }
 
 pub(crate) fn cast_site(node: Node<'_>) -> Option<CastSite<'_>> {
@@ -78,22 +92,58 @@ impl<'a> Body<'a, '_> {
         } else {
             Mode::Plain
         };
-        let from = self.expression_type(argument)?;
-        if self.types.crosses_distinct_types(&from, &to) {
-            self.checked.diagnostics.push(
-                Diagnostic::error("M2013", format!("Cannot convert {from} directly to {to}"))
-                    .at(Span::new(self.source, site.callee.range()))
-                    .with_help("Convert through the base type first."),
-            );
-            return None;
+        let mut from = self.expression_type(argument)?;
+        let base = self
+            .types
+            .distinct_base(&to)
+            .map_or_else(|| to.clone(), ValueType::from);
+        let to_integer = integer_type(&base).is_some();
+        let to_float = float_max(&base).is_some();
+        let text = string_literal(argument);
+        if from.as_ref() == "str" && to_integer && text.and_then(one_scalar).is_some() {
+            from = "char".into();
+            self.remember(argument, from.clone());
         }
+        let nominal = self.types.is_distinct(&to);
+        let distinct_source = self.types.is_distinct(&from);
+        let rule = if (nominal && (from == to || from == base))
+            || (distinct_source && self.types.distinct_base(&from) == Some(&to))
+            || (from.as_ref() == "char" && base.as_ref() == "char")
+        {
+            Some(Rule::Identity)
+        } else if distinct_source {
+            None
+        } else if ((to_integer || to_float) && numeric(&from))
+            || (to_integer && from.as_ref() == "char")
+        {
+            Some(Rule::Number)
+        } else if base.as_ref() == "char" && integer_type(&from).is_some() {
+            Some(Rule::CodePoint)
+        } else if base.as_ref() == "char" && from.as_ref() == "str" {
+            Some(Rule::TextScalar)
+        } else {
+            None
+        };
+        let Some(rule) = rule else {
+            if distinct_source && nominal {
+                self.checked.diagnostics.push(
+                    Diagnostic::error("M2013", format!("Cannot convert {from} directly to {to}"))
+                        .at(Span::new(self.source, site.callee.range()))
+                        .with_help("Convert through the base type first."),
+                );
+                return None;
+            }
+            return self.cast_error(
+                site.callee,
+                format!("Cannot convert {from} directly to {to}"),
+            );
+        };
         if site.exact {
             return Some(format!("result[{to}, ConversionError]").into());
         }
-        let to_integer = integer_type(&to).is_some();
-        let to_float = float_max(&to).is_some();
         if (mode == Mode::Wrap && (!to_integer || integer_type(&from).is_none()))
             || (matches!(mode, Mode::Floor | Mode::Ceil | Mode::Truncate) && !to_integer)
+            || (mode != Mode::Plain && !matches!(rule, Rule::Number | Rule::Identity))
             || (mode != Mode::Plain && !to_integer && !to_float)
         {
             return self.cast_error(
@@ -103,21 +153,31 @@ impl<'a> Body<'a, '_> {
         }
         let literal = self.literals.number(argument);
         let value = self.known_value(argument);
-        if mode == Mode::Plain && needs_mode(literal, value, &from, &to) {
+        if rule == Rule::Number && mode == Mode::Plain && needs_mode(literal, value, &from, &base) {
             return self.cast_error(
                 site.callee,
                 format!("Conversion from {from} to {to} requires a rounding mode"),
             );
         }
-        if (to_integer || to_float)
-            && (integer_type(&from).is_some() || float_max(&from).is_some())
-            && (literal.is_some() || value.is_some())
-        {
-            let converted = if let Some(literal) = literal {
-                literal_cast(literal, mode, &to)
-            } else {
-                value.and_then(|value| value_cast(value, mode, &to))
-            };
+        let checked = match rule {
+            Rule::Identity => {
+                self.remember_value(node, value);
+                return Some(to);
+            }
+            Rule::Number if let Some(literal) = literal => Some(literal_cast(literal, mode, &base)),
+            Rule::Number => value.map(|value| value_cast(value, mode, &base)),
+            Rule::CodePoint if let Some(literal) = literal => Some(
+                literal
+                    .integer_magnitude()
+                    .and_then(|n| code_point(Integer::new(n, literal.negative))),
+            ),
+            Rule::CodePoint => value.map(|value| match value {
+                Known::Integer(n) => code_point(n),
+                _ => None,
+            }),
+            Rule::TextScalar => text.map(|text| one_scalar(text).map(known_scalar)),
+        };
+        if let Some(converted) = checked {
             if reachable && converted.is_none() {
                 return self.cast_error(
                     site.callee,
@@ -125,7 +185,7 @@ impl<'a> Body<'a, '_> {
                 );
             }
             self.remember_value(node, converted);
-        } else if reachable && (to_integer || to_float) && from != to {
+        } else if reachable && from != base {
             self.guard_operation(site.callee.range(), to.clone());
         }
         Some(to)
@@ -137,4 +197,22 @@ impl<'a> Body<'a, '_> {
             .push(Diagnostic::error("M2013", message).at(Span::new(self.source, callee.range())));
         None
     }
+}
+
+fn numeric(ty: &str) -> bool {
+    integer_type(ty).is_some() || float_max(ty).is_some()
+}
+
+fn code_point(value: Integer) -> Option<Known> {
+    if value.negative {
+        return None;
+    }
+    u32::try_from(value.magnitude)
+        .ok()
+        .and_then(char::from_u32)
+        .map(known_scalar)
+}
+
+pub(super) fn known_scalar(value: char) -> Known {
+    Known::Integer(Integer::new(u128::from(u32::from(value)), false))
 }

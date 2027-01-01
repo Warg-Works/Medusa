@@ -222,6 +222,9 @@ impl Body<'_, '_> {
             }
             return None;
         }
+        if matches!(name, "bool" | "str") {
+            return self.call_value(callee, arguments, name, None, false);
+        }
         let mut supplied = nodes(arguments);
         let input = supplied
             .next()
@@ -293,27 +296,67 @@ impl Body<'_, '_> {
     }
 
     pub(super) fn character_literal(&self, node: Node<'_>) -> Option<ValueType> {
-        let token = tokens(node)
-            .next()
-            .filter(|token| token.kind() == TokenKind::String)?;
-        let text = token.text();
-        let (body, raw) = text
-            .strip_prefix('r')
-            .map_or((text, false), |text| (text, true));
-        let quote = body.chars().next()?;
-        let marks = if body.starts_with(&quote.to_string().repeat(3)) {
-            3
-        } else {
-            1
-        };
-        let mut chars = body.get(marks..body.len().checked_sub(marks)?)?.chars();
-        let first = chars.next()?;
-        if first == '\\' && !raw && chars.next()? == 'u' {
-            let end = chars.find(|&character| character == '}');
-            end?;
-        }
-        chars.next().is_none().then(|| "char".into())
+        string_literal(node)
+            .and_then(one_scalar)
+            .map(|_| "char".into())
     }
+}
+
+pub(super) fn string_literal(mut node: Node<'_>) -> Option<&str> {
+    while node.kind() == NodeKind::Paren {
+        node = nodes(node).next()?;
+    }
+    (node.kind() == NodeKind::Literal)
+        .then(|| tokens(node).next())
+        .flatten()
+        .filter(|token| token.kind() == TokenKind::String)
+        .map(Token::text)
+}
+
+pub(super) fn one_scalar(text: &str) -> Option<char> {
+    let (text, raw) = text
+        .strip_prefix('r')
+        .map_or((text, false), |text| (text, true));
+    let quote = text.as_bytes().first()?;
+    let marks = if text
+        .as_bytes()
+        .iter()
+        .take(3)
+        .filter(|mark| *mark == quote)
+        .count()
+        == 3
+    {
+        3
+    } else {
+        1
+    };
+    let body = text.get(marks..text.len().checked_sub(marks)?)?;
+    if !raw && let Some(escaped) = body.strip_prefix('\\') {
+        return match escaped {
+            "n" => Some('\n'),
+            "r" => Some('\r'),
+            "t" => Some('\t'),
+            "\\" => Some('\\'),
+            "'" => Some('\''),
+            "\"" => Some('"'),
+            _ => {
+                let digits = escaped.strip_prefix("u{")?.strip_suffix('}')?;
+                if digits.is_empty() {
+                    return None;
+                }
+                let digits = digits.trim_start_matches('0');
+                let scalar = if digits.is_empty() {
+                    0
+                } else {
+                    u32::from_str_radix(digits, 16).ok()?
+                };
+                char::from_u32(scalar)
+            }
+        };
+    }
+    let mut scalars = body.chars();
+    let scalar = scalars.next()?;
+    scalars.next().is_none().then_some(scalar)
 }
 
 /// The result of a callable type, after its balanced parameter list.

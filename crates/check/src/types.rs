@@ -12,7 +12,7 @@ pub(super) type ValueType = Arc<str>;
 /// Canonical spellings of resolved aliases and names of types that do not expand.
 pub(super) struct TypeNames<'a> {
     aliases: HashMap<&'a str, Option<ValueType>>,
-    distinct: HashSet<&'a str>,
+    distinct: HashMap<&'a str, Option<ValueType>>,
 }
 
 /// A transparent declaration and the local aliases referenced in its right side.
@@ -39,11 +39,12 @@ impl<'a> TypeNames<'a> {
     ) -> Self {
         let mut types = Self {
             aliases: HashMap::new(),
-            distinct: HashSet::new(),
+            distinct: HashMap::new(),
         };
         let mut aliases = Vec::new();
         let mut indices = HashMap::new();
         let mut names_seen = HashSet::new();
+        let mut bases = Vec::new();
         for &node in declarations {
             let Some(name) = declaration_name(node) else {
                 continue;
@@ -72,7 +73,15 @@ impl<'a> TypeNames<'a> {
                     });
                 }
                 NodeKind::Type => {
-                    types.distinct.insert(name.text());
+                    types.distinct.insert(name.text(), None);
+                    if let Some(base) = nodes(node)
+                        .find(|part| {
+                            !matches!(part.kind(), NodeKind::Attribute | NodeKind::Generics)
+                        })
+                        .filter(|&base| !has_syntax_error(base, syntax_errors))
+                    {
+                        bases.push((name.text(), base));
+                    }
                 }
                 _ => {}
             }
@@ -86,6 +95,10 @@ impl<'a> TypeNames<'a> {
                 .collect();
         }
         types.expand(&aliases, source, diagnostics);
+        for (name, base) in bases {
+            let base = types.annotation(base);
+            types.distinct.insert(name, base);
+        }
         types
     }
 
@@ -235,15 +248,19 @@ impl<'a> TypeNames<'a> {
     pub(super) fn cast_target(&self, name: &str) -> Option<ValueType> {
         if let Some(alias) = self.aliases.get(name) {
             alias.clone()
-        } else if self.distinct.contains(name) || scalar_type(name) {
+        } else if self.distinct.contains_key(name) || scalar_type(name) {
             Some(scalar_name(name).into())
         } else {
             None
         }
     }
 
-    pub(super) fn crosses_distinct_types(&self, from: &str, to: &str) -> bool {
-        from != to && self.distinct.contains(from) && self.distinct.contains(to)
+    pub(super) fn is_distinct(&self, name: &str) -> bool {
+        self.distinct.contains_key(name)
+    }
+
+    pub(super) fn distinct_base(&self, name: &str) -> Option<&str> {
+        self.distinct.get(name)?.as_deref()
     }
 }
 
