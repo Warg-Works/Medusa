@@ -44,6 +44,7 @@ fn an_argument_is_evidence() {
 fn a_result_and_a_declaration_are_evidence() {
     settles("flag: bool", " -> list[int]", "return x");
     settles("", "", "y: list[int] = x");
+    settles("", "", "YS: list[int] = x");
     accepts("fn f() -> list[int]:\n    x = []\n    return x\n");
     accepts("fn f() -> list[int]:\n    return []\n");
     at(

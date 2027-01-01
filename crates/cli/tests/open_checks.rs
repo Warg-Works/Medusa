@@ -102,6 +102,8 @@ fn contracts_items_joins_and_breaks_wait() {
         "",
         1,
     );
+    // One path keeps the open type, the other converts it.
+    waits("int", "1", "y = x[0]\nif flag:\n    y = f64(y)", "", 1);
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! Accepted code without a type is named, so that no later pass guesses.
 //! @spec FR-3
+mod findings;
 mod semantics;
 mod support;
 use report::Source;
@@ -53,6 +54,14 @@ fn every_form_of_this_module_has_its_type() {
         "fn twice(n: int) -> int = n * 2\nfn make() -> fn(int) -> int = twice\nfn f(xs: list[int], s: str):\n    total = 0\n    for i in 0 to 10:\n        total += i\n    for (a, b) in [(1, s)]:\n        print(a, b)\n    v = loop:\n        if total > 3:\n            break total\n        break 0\n    y = make()(v)\n    z = [twice(x) for x in xs if x > 0]\n    z.append(len(z))\n    p, q = y, s\n    match p:\n        case 0:\n            pass\n        case n:\n            print(n)\n    w = fn() -> int:\n        return y\n    e = []\n    e.append(q)\n    print(max(1, p), byte_len(s), e[0] + s)\n",
     ] {
         nothing(source);
+    }
+}
+
+#[test]
+fn a_bare_empty_list_does_not_hide_a_conflict() {
+    for source in ["fn f():\n    _ = [[], 1]\n", "fn f():\n    _ = [[[]], 1]\n"] {
+        let found = findings::report(source, 1);
+        assert_eq!(found[0].code(), "M2008", "{source}");
     }
 }
 
