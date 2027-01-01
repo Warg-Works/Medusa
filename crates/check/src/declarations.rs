@@ -22,7 +22,14 @@ pub(super) fn value_name(name: &str) -> ValueName {
     }
     let rest = name.trim_start_matches('_').as_bytes();
     match rest.first() {
-        Some(first) if first.is_ascii_lowercase() => ValueName::Variable,
+        Some(first)
+            if first.is_ascii_lowercase()
+                && rest
+                    .iter()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_') =>
+        {
+            ValueName::Variable
+        }
         Some(_)
             if rest.iter().any(u8::is_ascii_uppercase)
                 && rest

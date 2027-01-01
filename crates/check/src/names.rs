@@ -704,6 +704,11 @@ impl<'a, 'b> Body<'a, 'b> {
                         let (mut skip, bind_after) = if in_body {
                             local_binding(node)
                         } else {
+                            if kind == Field
+                                && let Some(name) = words(node).next()
+                            {
+                                self.valid_value_name(name);
+                            }
                             (None, None)
                         };
                         let damaged_initializer = (bind_after.is_some() || kind == Constant)
@@ -1006,6 +1011,9 @@ impl<'a, 'b> Body<'a, 'b> {
             if let Some(parameters) = child(node, Parameters) {
                 for parameter in nodes(parameters).filter(|item| item.kind() == Parameter) {
                     if let Some(name) = words(parameter).last() {
+                        if !self.valid_value_name(name) {
+                            continue;
+                        }
                         if self.shadowed_constant(name.text()).is_some() {
                             self.declare(name, BindingKind::Fixed, None);
                             continue;
@@ -1022,7 +1030,14 @@ impl<'a, 'b> Body<'a, 'b> {
                             origin: Some(name),
                             type_origin: None,
                             kind: BindingKind::Fixed,
-                            state: ty.map_or(TypeState::Missing, TypeState::Known),
+                            state: ty.map_or(
+                                if node.kind() == Closure {
+                                    TypeState::Later("M10")
+                                } else {
+                                    TypeState::Missing
+                                },
+                                TypeState::Known,
+                            ),
                             known: None,
                         });
                     }
@@ -1072,7 +1087,9 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     fn defer_binding(&mut self, name: Token<'a>, module: &'static str) {
-        if let Some(binding) = self.declared_here(name) {
+        if let Some(binding) = self.declared_here(name)
+            && !matches!(binding.state, TypeState::Failed)
+        {
             binding.state = TypeState::Later(module);
             self.save_binding_use(name, TypeState::Later(module));
         }
@@ -1096,8 +1113,9 @@ impl<'a, 'b> Body<'a, 'b> {
                             TypeState::Known(ty) => Some(ty.clone()),
                             _ => None,
                         };
-                        self.declare(name, BindingKind::Fixed, ty);
-                        if let Some(binding) = self.declared_here(name) {
+                        if self.declare(name, BindingKind::Fixed, ty)
+                            && let Some(binding) = self.declared_here(name)
+                        {
                             binding.state = state.clone();
                             self.save_binding_use(name, state);
                         }
@@ -1132,10 +1150,13 @@ impl<'a, 'b> Body<'a, 'b> {
         }
     }
 
-    fn declare(&mut self, name: Token<'a>, kind: BindingKind, ty: Option<ValueType>) {
+    fn declare(&mut self, name: Token<'a>, kind: BindingKind, ty: Option<ValueType>) -> bool {
         let spelling = name.text();
         if spelling == "_" || self.scopes.is_empty() {
-            return;
+            return false;
+        }
+        if kind == BindingKind::Fixed && !self.valid_value_name(name) {
+            return false;
         }
         let same_block = self.scopes.last().and_then(|scope| scope.get(spelling));
         let conflict = same_block
@@ -1159,7 +1180,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         Span::new(self.source, origin.range()),
                     ),
             );
-            return;
+            return false;
         }
         let state = if kind == BindingKind::TypeParameter {
             TypeState::Later("M7")
@@ -1184,6 +1205,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 known: None,
             },
         );
+        true
     }
 
     fn shadowed_constant(&self, name: &str) -> Option<Token<'a>> {
@@ -1851,22 +1873,30 @@ impl<'a, 'b> Body<'a, 'b> {
             ValueName::Variable => Some(BindingKind::Variable),
             ValueName::Discard => None,
             ValueName::Invalid => {
-                self.checked.diagnostics.push(
-                    Diagnostic::error("M2005", format!("Invalid binding name {}", name.text()))
-                        .at(Span::new(self.source, name.range())),
-                );
-                if let Some(scope) = self.scopes.last_mut() {
-                    scope.entry(name.text()).or_insert(Binding {
-                        origin: Some(name),
-                        type_origin: None,
-                        kind: BindingKind::Fixed,
-                        state: TypeState::Failed,
-                        known: None,
-                    });
-                }
+                self.valid_value_name(name);
                 None
             }
         }
+    }
+
+    fn valid_value_name(&mut self, name: Token<'a>) -> bool {
+        if value_name(name.text()) != ValueName::Invalid {
+            return true;
+        }
+        self.checked.diagnostics.push(
+            Diagnostic::error("M2005", format!("Invalid binding name {}", name.text()))
+                .at(Span::new(self.source, name.range())),
+        );
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.entry(name.text()).or_insert(Binding {
+                origin: Some(name),
+                type_origin: None,
+                kind: BindingKind::Fixed,
+                state: TypeState::Failed,
+                known: None,
+            });
+        }
+        false
     }
 
     fn assign(&mut self, name: Token<'a>, kind: BindingKind, rhs: Node<'a>) {

@@ -93,6 +93,9 @@ impl<'a> Records<'a> {
                             entry.insert(Member {
                                 ty: nodes(member)
                                     .find(|node| node.kind() != NodeKind::Attribute)
+                                    .filter(|_| {
+                                        super::value_name(name.text()) != super::ValueName::Invalid
+                                    })
                                     .filter(|&annotation| {
                                         types.known_annotation(annotation, |name| {
                                             name == "Self" || type_parameters.contains(name)

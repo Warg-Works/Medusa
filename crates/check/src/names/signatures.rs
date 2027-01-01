@@ -102,7 +102,11 @@ impl<'a> Signature<'a> {
             || Some("unit".into()),
             |node| (!bad_result).then(|| types.annotation(node)).flatten(),
         );
-        let failed_type = result.is_none() || entries.iter().any(|entry| entry.failed_type);
+        let failed_type = result.is_none()
+            || entries.iter().any(|entry| {
+                entry.failed_type
+                    || super::value_name(entry.name.text()) == super::ValueName::Invalid
+            });
         let callable_type = if generics.is_empty() {
             result
                 .as_deref()
