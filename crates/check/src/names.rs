@@ -284,7 +284,7 @@ fn signature(function: Node<'_>, parameters: Node<'_>, types: &TypeNames<'_>) ->
 }
 
 /// Work remaining within a node, including a binding installed after its initializer.
-struct Frame<'a, I> {
+struct Frame<'a, 'b, I> {
     node: Node<'a>,
     children: I,
     skip: Option<usize>,
@@ -296,6 +296,7 @@ struct Frame<'a, I> {
     expected: Option<context::Expected>,
     result_type: Option<ValueType>,
     child_context: Option<(context::Route, context::Expected)>,
+    call: Option<calls::BoundCall<'a, 'b>>,
     saw_arguments: bool,
     path: values::Path<'a>,
 }
@@ -350,7 +351,7 @@ struct Body<'a, 'b> {
     cast_arguments: HashSet<usize>,
 }
 
-impl<'a> Body<'a, '_> {
+impl<'a, 'b> Body<'a, 'b> {
     fn check_uses(&mut self, declaration: Node<'a>) {
         use NodeKind::*;
         let mut levels = Vec::new();
@@ -401,11 +402,11 @@ impl<'a> Body<'a, '_> {
                         let in_body = matches!(kind, Function | Closure)
                             || levels
                                 .last()
-                                .is_some_and(|frame: &Frame<'_, _>| frame.in_body);
+                                .is_some_and(|frame: &Frame<'_, '_, _>| frame.in_body);
                         let direct_function_suite = kind == Suite
-                            && levels
-                                .last()
-                                .is_some_and(|frame: &Frame<'_, _>| frame.node.kind() == Function);
+                            && levels.last().is_some_and(|frame: &Frame<'_, '_, _>| {
+                                frame.node.kind() == Function
+                            });
                         let scope = !direct_function_suite
                             && matches!(
                                 kind,
@@ -480,6 +481,11 @@ impl<'a> Body<'a, '_> {
                             result_type.as_ref(),
                             expression_body,
                         );
+                        let errors_before = self.checked.diagnostics.len();
+                        let call = levels
+                            .last()
+                            .filter(|frame| kind == Arguments && frame.node.kind() == Chain)
+                            .and_then(|frame| self.direct_call(frame.node, node));
                         levels.push(Frame {
                             node,
                             children: evaluation_children(node),
@@ -488,10 +494,11 @@ impl<'a> Body<'a, '_> {
                             pattern,
                             scope,
                             in_body,
-                            errors_before: self.checked.diagnostics.len(),
+                            errors_before,
                             expected,
                             result_type,
                             child_context,
+                            call,
                             saw_arguments: false,
                             path: values::Path::new(node, reachable),
                         });
@@ -520,11 +527,6 @@ impl<'a> Body<'a, '_> {
                     let first_arguments = frame.node.kind() == Chain
                         && node.kind() == Arguments
                         && !std::mem::replace(&mut frame.saw_arguments, true);
-                    if first_arguments
-                        && let Some((callee, signature)) = self.direct_call(frame.node, node)
-                    {
-                        self.bind_arguments(callee, node, signature);
-                    }
                     let expected = frame
                         .child_context
                         .as_ref()
@@ -542,6 +544,9 @@ impl<'a> Body<'a, '_> {
                 Some(_) => {}
                 None => {
                     let mut frame = levels.pop().expect("the current frame exists");
+                    if let Some(call) = frame.call {
+                        self.check_arguments(call);
+                    }
                     frame.path.finish(self, frame.node);
                     self.finish(
                         frame.node,

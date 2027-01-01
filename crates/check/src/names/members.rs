@@ -201,6 +201,9 @@ impl Body<'_, '_> {
         if self.records.0.contains_key(name) {
             return Some(name.into());
         }
+        if let Some(signature) = self.named_signature(callee) {
+            return signature.result.clone();
+        }
         if self.headers.contains_key(name) {
             return None;
         }

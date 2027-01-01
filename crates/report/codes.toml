@@ -160,6 +160,10 @@ example = "Default for enabled has type i64, expected bool"
 meaning = "An argument is missing or cannot bind to the declared parameters."
 example = "Missing required argument enabled"
 
+[M2025]
+meaning = "An argument has a type incompatible with its parameter."
+example = "Argument enabled has type i64, expected bool"
+
 [M6001]
 meaning = "The native library and compiler disagree on a required version."
 example = "The native library has LLVM 22.1, but Medusa needs LLVM 23.1."

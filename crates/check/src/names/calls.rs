@@ -10,18 +10,28 @@ use report::{Diagnostic, Span};
 use std::{collections::HashMap, ops::Range};
 use syntax::{Node, NodeKind, Token};
 
+/// Source-ordered value expressions and their matched formal parameters.
+pub(super) struct BoundCall<'a, 'b> {
+    pub(super) signature: &'b Signature<'a>,
+    pub(super) matches: Vec<(Node<'a>, usize)>,
+}
+
 impl<'a, 'b> Body<'a, 'b> {
     pub(super) fn direct_call(
-        &self,
+        &mut self,
         chain: Node<'a>,
-        arguments: Node<'_>,
-    ) -> Option<(Node<'a>, &'b Signature<'a>)> {
+        arguments: Node<'a>,
+    ) -> Option<BoundCall<'a, 'b>> {
         let mut parts = nodes(chain);
         let callee = parts.next()?;
-        (parts.next()?.id() == arguments.id())
-            .then(|| self.named_signature(callee))
-            .flatten()
-            .map(|signature| (callee, signature))
+        if parts.next()?.id() != arguments.id() {
+            return None;
+        }
+        let signature = self.named_signature(callee)?;
+        Some(BoundCall {
+            signature,
+            matches: self.bind_arguments(callee, arguments, signature),
+        })
     }
 
     pub(super) fn named_signature(&self, callee: Node<'_>) -> Option<&'b Signature<'a>> {
@@ -35,7 +45,7 @@ impl<'a, 'b> Body<'a, 'b> {
         self.signatures.get(&overloads.values().next()?.1)
     }
 
-    pub(super) fn bind_arguments(
+    fn bind_arguments(
         &mut self,
         callee: Node<'a>,
         arguments: Node<'a>,
@@ -163,6 +173,38 @@ impl<'a, 'b> Body<'a, 'b> {
             }
         }
         matches
+    }
+
+    pub(super) fn check_arguments(&mut self, call: BoundCall<'a, 'b>) {
+        for (value, index) in call.matches {
+            let parameter = &call.signature.parameters[index];
+            let Some(expected) = parameter.ty.as_deref().filter(|_| !parameter.generic) else {
+                continue;
+            };
+            if self.failed.contains(&value.id()) || !self.literal_context(value, Some(expected)) {
+                continue;
+            }
+            if let Some(actual) = self.type_for_contract(value, expected)
+                && actual.as_ref() != expected
+            {
+                let spelling = parameter.annotation.text();
+                self.checked.diagnostics.push(
+                    Diagnostic::error(
+                        "M2025",
+                        format!(
+                            "Argument {} has type {actual}, expected {spelling}",
+                            parameter.name.text()
+                        ),
+                    )
+                    .at(Span::new(self.source, value.range()))
+                    .with_related(
+                        format!("Parameter {}: {spelling}", parameter.name.text()),
+                        Span::new(self.source, parameter.name.range()),
+                    ),
+                );
+                self.failed.insert(value.id());
+            }
+        }
     }
 
     fn argument_error(

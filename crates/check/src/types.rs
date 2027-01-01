@@ -180,6 +180,12 @@ impl<'a> TypeNames<'a> {
         self.render(node, &mut budget).ok().flatten()
     }
 
+    pub(super) fn mentions(&self, node: Node<'_>, names: &HashSet<&str>) -> bool {
+        !names.is_empty()
+            && type_parts(node)
+                .any(|part| matches!(part, TypePart::Name(name) if names.contains(name.text())))
+    }
+
     fn render(&self, mut node: Node<'_>, budget: &mut usize) -> Result<Option<ValueType>, ()> {
         while node.kind() == NodeKind::Paren {
             let Some(inner) = nodes(node).next() else {

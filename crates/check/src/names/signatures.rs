@@ -10,6 +10,7 @@ use crate::{
     types::{TypeNames, ValueType},
 };
 use report::{Diagnostic, Span};
+use std::collections::HashSet;
 use syntax::{Node, NodeKind, Token};
 
 /// How a named declaration can receive a supplied argument.
@@ -24,7 +25,9 @@ pub(super) enum Passing {
 /// A parameter and the source of its annotation and optional default.
 pub(super) struct Parameter<'a> {
     pub(super) name: Token<'a>,
+    pub(super) annotation: Node<'a>,
     pub(super) ty: Option<ValueType>,
+    pub(super) generic: bool,
     pub(super) passing: Passing,
     pub(super) default: Option<Node<'a>>,
 }
@@ -46,6 +49,11 @@ impl<'a> Signature<'a> {
             .map(|node| node.range().start);
         let mut named_only = false;
         let mut entries = Vec::new();
+        let generics: HashSet<_> = child(function, NodeKind::Generics)
+            .into_iter()
+            .flat_map(nodes)
+            .filter_map(|item| words(item).next().map(Token::text))
+            .collect();
         for node in nodes(parameters) {
             let star = tokens(node).any(|token| token.text() == "*");
             let passing = if star {
@@ -60,6 +68,7 @@ impl<'a> Signature<'a> {
             named_only |= star;
             if let Some(mut entry) = Parameter::read(node, types) {
                 entry.passing = passing;
+                entry.generic = types.mentions(entry.annotation, &generics);
                 entries.push(entry);
             }
         }
@@ -78,7 +87,9 @@ impl<'a> Parameter<'a> {
         let annotation = values.next()?;
         Some(Self {
             name,
+            annotation,
             ty: types.annotation(annotation),
+            generic: false,
             passing: Passing::Either,
             default: values.next(),
         })
