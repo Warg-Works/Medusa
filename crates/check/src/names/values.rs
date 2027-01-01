@@ -1,0 +1,195 @@
+//! Track compile-time scalar values and skip reporting failures on excluded paths.
+
+use super::{Body, nodes, tokens};
+use crate::{scalar::Known, types::ValueType};
+use report::{Diagnostic, Span};
+use syntax::{Element, Node, NodeKind, Token};
+
+/// Reachability of a node and whether its preceding children exclude the next one.
+pub(super) struct Path<'a> {
+    pub(super) reachable: bool,
+    previous: Option<Node<'a>>,
+    stop: bool,
+    logical_stop: Option<bool>,
+}
+
+impl<'a> Path<'a> {
+    pub(super) fn new(node: Node<'_>, reachable: bool) -> Self {
+        Self {
+            reachable,
+            previous: None,
+            stop: false,
+            logical_stop: logical(node),
+        }
+    }
+
+    pub(super) fn enter(&mut self, body: &Body<'a, '_>, parent: Node<'a>, child: Node<'a>) -> bool {
+        use NodeKind::{Else, ElseIf, If, Suite, While};
+        let previous = self.previous.replace(child);
+        if !self.reachable || self.stop {
+            return false;
+        }
+        let Some(previous) = previous else {
+            return true;
+        };
+        let truth = |node| body.known_value(node).and_then(Known::boolean);
+        if let Some(stop) = self.logical_stop
+            && truth(previous) == Some(stop)
+        {
+            self.stop = true;
+            return false;
+        }
+        match (parent.kind(), child.kind()) {
+            (If | ElseIf | While, Suite) => truth(previous) != Some(false),
+            (If, ElseIf | Else) => {
+                let condition = if previous.kind() == ElseIf {
+                    nodes(previous).next()
+                } else {
+                    nodes(parent).next()
+                };
+                self.stop = condition.and_then(truth) == Some(true);
+                !self.stop
+            }
+            _ => true,
+        }
+    }
+}
+
+pub(super) fn logical(node: Node<'_>) -> Option<bool> {
+    if node.kind() != NodeKind::Binary {
+        return None;
+    }
+    match tokens(node).next()?.text() {
+        "and" => Some(false),
+        "or" => Some(true),
+        _ => None,
+    }
+}
+
+impl<'a> Body<'a, '_> {
+    pub(super) fn known_value(&self, node: Node<'_>) -> Option<Known> {
+        if self.failed.contains(&node.id()) {
+            return None;
+        }
+        if let Some(value) = self.known.get(&node.id()) {
+            return Some(*value);
+        }
+        if node.kind() == NodeKind::Literal {
+            match node.text() {
+                "True" => return Some(Known::Bool(true)),
+                "False" => return Some(Known::Bool(false)),
+                _ => {}
+            }
+        }
+        let number = self.literals.number(node)?;
+        Known::number(number, &self.expression_type(node)?)
+    }
+
+    pub(super) fn remember_value(&mut self, node: Node<'_>, value: Option<Known>) {
+        if let Some(value) = value {
+            self.known.insert(node.id(), value);
+        }
+    }
+
+    pub(super) fn known_arithmetic(
+        &mut self,
+        left: Option<Known>,
+        right: Option<Known>,
+        ty: &str,
+        operator: Token<'_>,
+        reachable: bool,
+    ) -> Option<Known> {
+        let value = left?.arithmetic(right?, operator.text(), ty);
+        self.operation_value(value, operator, reachable)
+    }
+
+    fn operation_value(
+        &mut self,
+        value: Result<Option<Known>, String>,
+        operator: Token<'_>,
+        reachable: bool,
+    ) -> Option<Known> {
+        match value {
+            Ok(value) => value,
+            Err(message) => {
+                if reachable {
+                    self.checked.diagnostics.push(
+                        Diagnostic::error("M2012", message)
+                            .at(Span::new(self.source, operator.range())),
+                    );
+                }
+                None
+            }
+        }
+    }
+
+    pub(super) fn unary_or_paren(
+        &mut self,
+        node: Node<'_>,
+        inner: Node<'_>,
+        reachable: bool,
+    ) -> Option<ValueType> {
+        let ty = self.expression_type(inner)?;
+        // A literal wrapper can still take context from a containing operator.
+        if self.literals.number(node).is_some() {
+            return Some(ty);
+        }
+        let known = self.known_value(inner);
+        let value = if node.kind() == NodeKind::Paren {
+            known
+        } else {
+            let operator = tokens(node).next()?;
+            match operator.text() {
+                "+" => known,
+                "-" => known
+                    .and_then(|value| self.operation_value(value.negate(&ty), operator, reachable)),
+                "not" => known
+                    .and_then(Known::boolean)
+                    .map(|value| Known::Bool(!value)),
+                _ => None,
+            }
+        };
+        self.remember_value(node, value);
+        Some(ty)
+    }
+
+    pub(super) fn check_logic(&mut self, node: Node<'_>) -> Option<ValueType> {
+        let stop = logical(node)?;
+        let mut value = None;
+        for child in nodes(node) {
+            let next = self.known_value(child).and_then(Known::boolean);
+            let Some(next) = next else {
+                return Some("bool".into());
+            };
+            value = Some(Known::Bool(next));
+            if next == stop {
+                break;
+            }
+        }
+        self.remember_value(node, value);
+        Some("bool".into())
+    }
+
+    pub(super) fn check_comparison(&mut self, node: Node<'_>) -> Option<ValueType> {
+        let mut parts = node.children();
+        let Some(Element::Node(first)) = parts.next() else {
+            return None;
+        };
+        let mut left = self.known_value(first);
+        let mut result = None;
+        while let (Some(Element::Token(operator)), Some(Element::Node(right))) =
+            (parts.next(), parts.next())
+        {
+            let right = self.known_value(right);
+            result = left
+                .zip(right)
+                .and_then(|(a, b)| a.compare(b, operator.text()));
+            if result != Some(true) {
+                break;
+            }
+            left = right;
+        }
+        self.remember_value(node, result.map(Known::Bool));
+        Some("bool".into())
+    }
+}

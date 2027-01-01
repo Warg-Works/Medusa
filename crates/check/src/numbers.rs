@@ -41,6 +41,32 @@ impl<'a> Number<'a> {
         if self.fractional() { "f64" } else { "i64" }
     }
 
+    pub(super) fn integer_magnitude(self) -> Option<u128> {
+        if self.fractional() {
+            return None;
+        }
+        let n = self.magnitude()?;
+        (n.len <= 2).then(|| u128::from(n.low_first[0]) | (u128::from(n.low_first[1]) << 64))
+    }
+
+    pub(super) fn rounded_float(self, ty: &str) -> Option<f64> {
+        let value = if self.fractional() {
+            let text = self.text.replace('_', "");
+            match ty {
+                "f64" => text.parse().ok()?,
+                "f32" => f64::from(text.parse::<f32>().ok()?),
+                _ => small_float(text.parse().ok()?, ty, Some(&text)),
+            }
+        } else {
+            // `fits` established that this integer is exactly representable.
+            let n = self.magnitude()?;
+            n.low_first[..n.len].iter().rev().fold(0.0, |value, &limb| {
+                value * 18446744073709551616.0 + limb as f64
+            })
+        };
+        Some(if self.negative { -value } else { value })
+    }
+
     fn fractional(self) -> bool {
         integer_digits(self.text).0 == 10 && self.text.contains(['.', 'e', 'E'])
     }
@@ -57,7 +83,7 @@ impl<'a> Number<'a> {
         }
         let (precision, exponent, limit) = float_format(ty)?;
         Some(if self.fractional() {
-            let order = decimal_order(self.text, limit);
+            let order = compare_decimals(self.text, limit);
             order.is_lt() || (ty == "f8e4m3fn" && order.is_eq())
         } else {
             self.magnitude()
@@ -72,6 +98,47 @@ impl<'a> Number<'a> {
             n.push(radix, digit.to_digit(radix)?)?;
         }
         Some(n)
+    }
+}
+
+pub(super) fn small_float(value: f64, ty: &str, decimal: Option<&str>) -> f64 {
+    let (precision, min_normal, max_exponent) = match ty {
+        "f8e4m3fn" => (4, -6, 8),
+        "f8e5m2" => (3, -14, 15),
+        "f16" => (11, -14, 15),
+        "bf16" => (8, -126, 127),
+        _ => return value,
+    };
+    if !value.is_finite() || value == 0.0 {
+        return value;
+    }
+    let abs = value.abs();
+    let exponent = ((abs.to_bits() >> 52) & 0x7ff) as i32 - 1023;
+    if exponent > max_exponent {
+        return f64::INFINITY.copysign(value);
+    }
+    let step = f64::from_bits(((1023 + exponent.max(min_normal) + 1 - precision) as u64) << 52);
+    let scaled = abs / step;
+    let lower = scaled.floor();
+    let rounded = if let Some(text) = decimal
+        && scaled - lower == 0.5
+    {
+        // Only a binary64 result exactly on a narrow-format midpoint can hide
+        // which side the source decimal was on. All such midpoints terminate
+        // within 134 decimal places (the bf16 midpoint between zero and min).
+        let midpoint = format!("{abs:.134}");
+        match compare_decimals(text, &midpoint) {
+            Ordering::Less => lower,
+            Ordering::Greater => lower + 1.0,
+            Ordering::Equal => scaled.round_ties_even(),
+        }
+    } else {
+        scaled.round_ties_even()
+    } * step;
+    if rounded >= f64::from_bits(((1024 + max_exponent) as u64) << 52) {
+        f64::INFINITY.copysign(value)
+    } else {
+        rounded.copysign(value)
     }
 }
 
@@ -181,7 +248,7 @@ fn float_format(ty: &str) -> Option<(u32, u32, &'static str)> {
     })
 }
 
-fn decimal_order(text: &str, integer_limit: &str) -> Ordering {
+fn significant_decimal(text: &str) -> (i64, impl Iterator<Item = u8> + '_) {
     let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, ""));
     let (integral, _) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let integral_digits = integral.bytes().filter(u8::is_ascii_digit).count() as i64;
@@ -189,7 +256,7 @@ fn decimal_order(text: &str, integer_limit: &str) -> Ordering {
     let zeros = digits.clone().take_while(|&byte| byte == b'0').count();
     let mut significant = digits.skip(zeros).peekable();
     if significant.peek().is_none() {
-        return Ordering::Less;
+        return (i64::MIN, significant);
     }
     let negative = exponent.starts_with('-');
     let exponent = exponent
@@ -205,20 +272,23 @@ fn decimal_order(text: &str, integer_limit: &str) -> Ordering {
     } else {
         exponent
     });
-    match order.cmp(&(integer_limit.len() as i64)) {
-        Ordering::Equal => {
-            for limit in integer_limit.bytes() {
-                match significant.next().unwrap_or(b'0').cmp(&limit) {
-                    Ordering::Equal => {}
-                    order => return order,
-                }
+    (order, significant)
+}
+
+fn compare_decimals(left: &str, right: &str) -> Ordering {
+    let (a, mut lhs) = significant_decimal(left);
+    let (b, mut rhs) = significant_decimal(right);
+    match a.cmp(&b) {
+        Ordering::Equal => loop {
+            let (left, right) = (lhs.next(), rhs.next());
+            if left.is_none() && right.is_none() {
+                return Ordering::Equal;
             }
-            if significant.any(|digit| digit != b'0') {
-                Ordering::Greater
-            } else {
-                Ordering::Equal
+            match left.unwrap_or(b'0').cmp(&right.unwrap_or(b'0')) {
+                Ordering::Equal => {}
+                order => return order,
             }
-        }
+        },
         order => order,
     }
 }

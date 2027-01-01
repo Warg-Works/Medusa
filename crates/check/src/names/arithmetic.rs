@@ -36,6 +36,7 @@ impl<'a> Body<'a, '_> {
         &mut self,
         node: Node<'a>,
         expected: Option<&str>,
+        reachable: bool,
     ) -> Option<ValueType> {
         let mut elements = node.children();
         let Some(Element::Node(first)) = elements.next() else {
@@ -43,6 +44,7 @@ impl<'a> Body<'a, '_> {
         };
         let mut left = first;
         let mut ty = self.expression_type(first)?;
+        let mut known = None;
         let mut first_pair = true;
         while let (Some(Element::Token(operator)), Some(Element::Node(right))) =
             (elements.next(), elements.next())
@@ -120,10 +122,16 @@ impl<'a> Body<'a, '_> {
                 // Integer operands of `/` are handled by division checking.
                 return None;
             }
+            if first_pair {
+                known = self.known_value(first);
+            }
+            known =
+                self.known_arithmetic(known, self.known_value(right), common, operator, reachable);
             ty = common.into();
             first_pair = false;
             left = right;
         }
+        self.remember_value(node, known);
         (!first_pair).then_some(ty)
     }
 

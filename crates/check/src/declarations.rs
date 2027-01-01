@@ -37,17 +37,18 @@ pub(super) fn value_name(name: &str) -> ValueName {
 
 /// Dependencies of a module constant, in order of use.
 struct Constant<'a> {
+    node: Node<'a>,
     name: Token<'a>,
     edges: Vec<(usize, Node<'a>)>,
 }
 
-pub(super) fn check_constants(
-    declarations: &[Node<'_>],
+pub(super) fn check_constants<'a>(
+    declarations: &[Node<'a>],
     is_conversion: impl Fn(&str) -> bool,
     source: &Arc<Source>,
     diagnostics: &mut Vec<Diagnostic>,
     syntax_errors: &[u32],
-) {
+) -> Vec<Node<'a>> {
     let mut constants = Vec::new();
     let mut indices = HashMap::new();
     for &node in declarations {
@@ -69,10 +70,10 @@ pub(super) fn check_constants(
             && let Some(initializer) = nodes(node).last()
         {
             entry.insert(constants.len());
-            constants.push((name, initializer));
+            constants.push((node, name, initializer));
         }
     }
-    let constants: Vec<_> = constants.into_iter().map(|(name, initializer)| {
+    let constants: Vec<_> = constants.into_iter().map(|(node, name, initializer)| {
             let edges = match dependencies(initializer, &is_conversion, &indices) {
             Some(edges) => edges,
             None => {
@@ -83,9 +84,9 @@ pub(super) fn check_constants(
                 Vec::new()
             }
         };
-        Constant { name, edges }
+        Constant { node, name, edges }
     }).collect();
-    check_cycles(&constants, source, diagnostics);
+    constant_order(&constants, source, diagnostics)
 }
 
 fn dependencies<'a>(
@@ -133,12 +134,13 @@ fn dependencies<'a>(
     Some(edges)
 }
 
-fn check_cycles(
-    constants: &[Constant<'_>],
+fn constant_order<'a>(
+    constants: &[Constant<'a>],
     source: &Arc<Source>,
     diagnostics: &mut Vec<Diagnostic>,
-) {
-    // Depths index the active path. A completed node cannot close a new cycle.
+) -> Vec<Node<'a>> {
+    // Depths index the active path. On exit, all noncyclic dependencies are ready.
+    let mut order = Vec::with_capacity(constants.len());
     let mut visited = vec![false; constants.len()];
     let mut depths = vec![None; constants.len()];
     let mut reported = vec![false; constants.len()];
@@ -179,8 +181,10 @@ fn check_cycles(
                 }
             } else {
                 depths[*id] = None;
+                order.push(constants[*id].node);
                 path.pop();
             }
         }
     }
+    order
 }

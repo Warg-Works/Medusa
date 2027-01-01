@@ -33,6 +33,12 @@ pub(super) struct Literals<'a> {
 }
 
 impl Literals<'_> {
+    pub(super) fn number(&self, node: Node<'_>) -> Option<Number<'_>> {
+        self.sites
+            .get(self.origins.get(&node.id())?)
+            .map(Site::number)
+    }
+
     pub(super) fn untyped(&self, node: Node<'_>) -> Option<Number<'_>> {
         let site = self.sites.get(self.origins.get(&node.id())?)?;
         (!site.selected).then(|| site.number())

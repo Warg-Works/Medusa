@@ -2,6 +2,7 @@
 
 use crate::declarations::{ValueName, check_constants, value_name};
 use crate::inference::{Inference, Pending, fits_integer_literal};
+use crate::scalar::Known;
 use crate::types::{TypeNames, ValueType, scalar_name};
 use crate::{Checked, has_syntax_error, intact_parameters};
 use report::{Diagnostic, Source, Span};
@@ -12,6 +13,7 @@ use syntax::{Element, Node, NodeKind, Token, TokenKind};
 mod arithmetic;
 mod literals;
 mod members;
+mod values;
 
 /// The declarations for one visible file name, indexed by overload signature.
 struct Header<'a> {
@@ -19,6 +21,7 @@ struct Header<'a> {
     overloads: Option<HashMap<Vec<ValueType>, Token<'a>>>,
     constant: bool,
     constant_type: Option<ValueType>,
+    known: Option<Known>,
 }
 
 type Headers<'a> = HashMap<&'a str, Header<'a>>;
@@ -86,7 +89,7 @@ pub(super) fn check(
             }
         }
     }
-    check_constants(
+    let constant_order = check_constants(
         &declarations,
         |name| !file_function(&headers, name) && types.cast_target(name).is_some(),
         source,
@@ -94,7 +97,13 @@ pub(super) fn check(
         syntax_errors,
     );
     let records = members::Records::collect(&declarations, &headers, &types);
-    for declaration in declarations {
+    let ordered_ids: HashSet<_> = constant_order.iter().map(|node| node.id()).collect();
+    let ordered = constant_order.into_iter().chain(
+        declarations
+            .into_iter()
+            .filter(|node| !ordered_ids.contains(&node.id())),
+    );
+    for declaration in ordered {
         if declaration.kind() != NodeKind::Import {
             let mut body = Body {
                 source,
@@ -110,10 +119,25 @@ pub(super) fn check(
                 pending: HashMap::new(),
                 failed: HashSet::new(),
                 literals: literals::Literals::default(),
+                known: HashMap::new(),
             };
             body.check_uses(declaration);
             body.finish_literals();
+            let constant = (declaration.kind() == NodeKind::Constant)
+                .then(|| {
+                    let name = declaration_name(declaration)?;
+                    let value = nodes(declaration).last()?;
+                    Some((name, body.expression_type(value), body.known_value(value)))
+                })
+                .flatten();
             body.inference.publish(source, body.checked);
+            if let Some((name, ty, known)) = constant
+                && let Some(header) = headers.get_mut(name.text())
+                && header.first.range() == name.range()
+            {
+                header.constant_type = header.constant_type.take().or(ty);
+                header.known = known;
+            }
         }
     }
 }
@@ -132,6 +156,7 @@ fn register<'a>(
                 overloads: signature.map(|key| HashMap::from([(key, name)])),
                 constant,
                 constant_type,
+                known: None,
             });
             None
         }
@@ -250,6 +275,7 @@ struct Frame<'a, I> {
     errors_before: usize,
     expected: Option<ValueType>,
     child_context: Option<(Option<usize>, ValueType)>,
+    path: values::Path<'a>,
 }
 
 /// A loop or comprehension pattern waits until the iterable has been evaluated.
@@ -274,6 +300,7 @@ struct Binding<'a> {
     ty: Option<ValueType>,
     pending: Option<Pending>,
     failed: bool,
+    known: Option<Known>,
 }
 
 type Scope<'a> = HashMap<&'a str, Binding<'a>>;
@@ -293,19 +320,21 @@ struct Body<'a, 'b> {
     pending: HashMap<usize, Pending>,
     failed: HashSet<usize>,
     literals: literals::Literals<'a>,
+    known: HashMap<usize, Known>,
 }
 
 impl<'a> Body<'a, '_> {
     fn check_uses(&mut self, declaration: Node<'a>) {
         use NodeKind::*;
         let mut levels = Vec::new();
-        let mut next = Some((declaration, None));
+        let mut next = Some((declaration, None, true));
         loop {
-            if let Some((node, expected)) = next.take() {
+            if let Some((node, expected, reachable)) = next.take() {
                 match node.kind() {
                     Name => {
                         let name = node.text();
                         if let Some(binding) = self.local(name) {
+                            let known = binding.known;
                             if binding.failed {
                                 self.failed.insert(node.id());
                             } else if let Some(pending) = binding.pending {
@@ -313,10 +342,13 @@ impl<'a> Body<'a, '_> {
                             } else if let Some(ty) = binding.ty.clone() {
                                 self.remember(node, ty);
                             }
+                            self.remember_value(node, known);
                         } else if let Some(header) = self.headers.get(name) {
+                            let known = header.known;
                             if let Some(ty) = header.constant_type.clone() {
                                 self.remember(node, ty);
                             }
+                            self.remember_value(node, known);
                         } else if !builtin(name) && !has_syntax_error(node, self.syntax_errors) {
                             self.checked.diagnostics.push(
                                 Diagnostic::error("M2002", format!("Unknown name {name}"))
@@ -390,6 +422,7 @@ impl<'a> Body<'a, '_> {
                             errors_before: self.checked.diagnostics.len(),
                             expected,
                             child_context,
+                            path: values::Path::new(node, reachable),
                         });
                     }
                 }
@@ -412,12 +445,18 @@ impl<'a> Body<'a, '_> {
                     let expected = frame.child_context.as_ref().and_then(|(target, ty)| {
                         target.is_none_or(|id| id == node.id()).then(|| ty.clone())
                     });
-                    next = Some((node, expected));
+                    let reachable = frame.path.enter(self, frame.node, node);
+                    next = Some((node, expected, reachable));
                 }
                 Some(_) => {}
                 None => {
                     let frame = levels.pop().expect("the current frame exists");
-                    self.finish(frame.node, frame.bind_after, frame.expected.as_deref());
+                    self.finish(
+                        frame.node,
+                        frame.bind_after,
+                        frame.expected.as_deref(),
+                        frame.path.reachable,
+                    );
                     if self.checked.diagnostics.len() != frame.errors_before
                         || nodes(frame.node).any(|child| self.failed.contains(&child.id()))
                     {
@@ -464,6 +503,7 @@ impl<'a> Body<'a, '_> {
                             ty,
                             pending: None,
                             failed: false,
+                            known: None,
                         });
                     }
                 }
@@ -481,6 +521,7 @@ impl<'a> Body<'a, '_> {
                     ty: None,
                     pending: None,
                     failed: false,
+                    known: None,
                 },
             );
         }
@@ -568,6 +609,7 @@ impl<'a> Body<'a, '_> {
                 ty,
                 pending: None,
                 failed: false,
+                known: None,
             },
         );
     }
@@ -612,7 +654,13 @@ impl<'a> Body<'a, '_> {
         })
     }
 
-    fn finish(&mut self, node: Node<'a>, bind_after: Option<Token<'a>>, expected: Option<&str>) {
+    fn finish(
+        &mut self,
+        node: Node<'a>,
+        bind_after: Option<Token<'a>>,
+        expected: Option<&str>,
+        reachable: bool,
+    ) {
         if node.kind() == NodeKind::Constant
             && let Some((annotation, value)) = annotated_value(node)
             && let Some(ty) = self.types.annotation(annotation)
@@ -639,6 +687,7 @@ impl<'a> Body<'a, '_> {
                 let mut ty = children
                     .next()
                     .and_then(|annotation| self.types.annotation(annotation));
+                let mut known = None;
                 if let Some(value) = children.next() {
                     if ty.as_deref() == Some("char")
                         && let Some(ty) = self.character_literal(value)
@@ -647,6 +696,9 @@ impl<'a> Body<'a, '_> {
                     }
                     if !self.literal_context(value, ty.as_deref()) {
                         ty = None;
+                    }
+                    if kind == BindingKind::Constant {
+                        known = self.known_value(value);
                     }
                 }
                 if kind == BindingKind::Constant && !tokens(node).any(|token| token.text() == "=") {
@@ -659,6 +711,16 @@ impl<'a> Body<'a, '_> {
                     );
                 }
                 self.declare(name, kind, ty);
+                if let Some(binding) = self
+                    .scopes
+                    .last_mut()
+                    .and_then(|scope| scope.get_mut(name.text()))
+                    && binding
+                        .origin
+                        .is_some_and(|origin| origin.range() == name.range())
+                {
+                    binding.known = known;
+                }
             } else if let Some(rhs) = children.nth(1) {
                 self.assign(name, kind, rhs);
             }
@@ -673,10 +735,12 @@ impl<'a> Body<'a, '_> {
                 if let Some(&pending) = self.pending.get(&value.id()) {
                     self.remember_pending(node, pending);
                 }
-                self.expression_type(value)
+                self.unary_or_paren(node, value, reachable)
             }),
             NodeKind::Literal => self.literal(node),
-            NodeKind::Binary => self.arithmetic_type(node, expected),
+            NodeKind::Binary if values::logical(node).is_some() => self.check_logic(node),
+            NodeKind::Binary => self.arithmetic_type(node, expected, reachable),
+            NodeKind::Comparison => self.check_comparison(node),
             NodeKind::List => self.list_literal(node),
             NodeKind::Interpolated => Some("str".into()),
             _ => None,
@@ -694,6 +758,9 @@ impl<'a> Body<'a, '_> {
         let expected = self.local(spelling).and_then(|binding| binding.ty.clone());
         self.literal_context(rhs, expected.as_deref());
         let ty = self.expression_type(rhs);
+        let known = (kind == BindingKind::Constant)
+            .then(|| self.known_value(rhs))
+            .flatten();
         let mut pending = self.pending.get(&rhs.id()).copied();
         let failed = self.failed.contains(&rhs.id());
         if let Some(binding) = self
@@ -737,6 +804,7 @@ impl<'a> Body<'a, '_> {
             {
                 binding.pending = pending;
                 binding.failed = failed;
+                binding.known = known;
             }
             if let Some(pending) = pending {
                 self.inference.observe(pending, name.range());

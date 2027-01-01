@@ -120,6 +120,10 @@ example = "Literal does not fit u8"
 meaning = "The operands have no permitted lossless arithmetic type."
 example = "Adding i64 and f32 could lose precision"
 
+[M2012]
+meaning = "A reachable integer operation exceeds its type's bounds."
+example = "255 + 1 exceeds the u8 maximum of 255"
+
 [M2013]
 meaning = "An explicit type conversion is invalid."
 example = "Cannot convert UserID directly to DeviceID"
