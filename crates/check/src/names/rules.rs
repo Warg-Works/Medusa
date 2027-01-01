@@ -218,7 +218,11 @@ impl<'a> Body<'a, '_> {
                 let root = self.types.root_name(&ty, true);
                 let name = root.as_deref().unwrap_or("");
                 break match name {
-                    _ if self.types.applied_generic_alias(&ty) => Some("M7"),
+                    _ if self.types.applied_generic_alias(&ty)
+                        || self.types.is_declared_application(&ty) =>
+                    {
+                        Some("M7")
+                    }
                     "ptr" => Some("M7"),
                     "shared" | "weak" | "cell" => Some("M11"),
                     "atomic" | "mutex" | "rwlock" => Some("M14"),

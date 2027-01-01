@@ -1,7 +1,7 @@
 //! Resolve record fields, collection postfix operations and elementary prelude calls.
 
 use super::{
-    Body, Headers,
+    Body, Headers, NonValueName,
     arithmetic::numeric,
     calls::{ArgumentExpected, callable_result},
     child, declaration_name, nodes, tokens, words,
@@ -11,7 +11,7 @@ use super::{
     context::{Direct, Expected},
     rules::Rule,
 };
-use crate::states::TypeState;
+use crate::states::{CheckResult, Stop, TypeState};
 use crate::types::{TypeNames, ValueType};
 use report::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
@@ -244,6 +244,7 @@ pub(super) struct Postfix<'a> {
     constant: Option<super::writes::ConstantPlace<'a>>,
     origin: Option<Token<'a>>,
     direct: bool,
+    type_arguments: bool,
     failed: bool,
     end: u32,
     propagation: Option<u32>,
@@ -273,6 +274,7 @@ impl<'a> Postfix<'a> {
             constant: None,
             origin: None,
             direct: true,
+            type_arguments: false,
             failed: false,
             end: base.range().end,
             propagation: tokens(chain)
@@ -342,10 +344,20 @@ impl<'a> Postfix<'a> {
                 self.failed = true;
                 return;
             }
-            if super::explicit_type_prelude(name) || constructor_help(name).is_some() {
+            if super::explicit_type_prelude(name) {
                 self.end = part.range().end;
                 return;
             }
+        }
+        if self.direct
+            && part.kind() == NodeKind::Brackets
+            && matches!(body.type_state(part), TypeState::NoValue)
+            && self.base.kind() == NodeKind::Name
+            && body.non_value_name(self.base.text()) == Some(NonValueName::Type)
+        {
+            self.type_arguments = true;
+            self.end = part.range().end;
+            return;
         }
         if part.kind() == NodeKind::Member
             && child.is_some_and(|child| child.kind() == NodeKind::Arguments)
@@ -698,6 +710,45 @@ impl<'a> Postfix<'a> {
         }: Link<'a>,
     ) -> Option<ValueType> {
         let member = self.member.take();
+        if prelude
+            && self.base.text() == "memory"
+            && let Some(name) = member.or_else(|| {
+                (part.kind() == NodeKind::Member)
+                    .then(|| words(part).next())
+                    .flatten()
+            })
+        {
+            if name.text() == "overlaps" {
+                let module = if part.kind() == NodeKind::Arguments {
+                    "M11"
+                } else {
+                    "M10"
+                };
+                body.leave_to(self.chain, module);
+            } else {
+                body.member_error("Module", "memory", name);
+                body.mark_failed(self.chain);
+            }
+            return None;
+        }
+        if direct
+            && member.is_none()
+            && part.kind() == NodeKind::Arguments
+            && self.base.kind() == NodeKind::Name
+            && body.non_value_name(self.base.text()) == Some(NonValueName::Type)
+        {
+            return match body.call_named_type(self.base, self.type_arguments) {
+                Ok(ty) => Some(ty),
+                Err(Stop::Later(module)) => {
+                    body.leave_to(self.chain, module);
+                    None
+                }
+                Err(_) => {
+                    body.mark_failed(self.chain);
+                    None
+                }
+            };
+        }
         if self.base.kind() == NodeKind::Name && body.local(self.base.text()).is_none() {
             if let Some(module) = body
                 .headers
@@ -707,8 +758,11 @@ impl<'a> Postfix<'a> {
                 body.leave_to(self.chain, module);
                 return None;
             }
-            if let Some(module) = body.types.qualified_module(self.base.text())
-                && (member.is_some() || part.kind() == NodeKind::Member)
+            if let Some(module) = if body.types.is_generic_declaration(self.base.text()) {
+                Some("M7")
+            } else {
+                body.types.qualified_module(self.base.text())
+            } && (member.is_some() || part.kind() == NodeKind::Member)
             {
                 body.leave_to(self.chain, module);
                 return None;
@@ -965,10 +1019,6 @@ impl<'a> Body<'a, '_> {
         if self.has_failure(arguments) {
             return None;
         }
-        let named = self.types.named(name);
-        if self.records.has_type(&named) {
-            return Some(named);
-        }
         if let Some(signature) = self.named_signature(callee) {
             if signature.generic {
                 self.leave_to(chain, "M7");
@@ -1009,17 +1059,6 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         let name = callee.text();
-        if let Some(help) = constructor_help(name) {
-            self.checked.diagnostics.push(
-                Diagnostic::error(
-                    "M2021",
-                    format!("Cannot call {name}: it is a type without a constructor"),
-                )
-                .at(Span::new(self.source, callee.range()))
-                .with_help(help),
-            );
-            return None;
-        }
         if matches!(name, "global_id" | "barrier" | "workgroup_array") {
             self.leave_to(chain, "M20");
             return None;
@@ -1028,9 +1067,6 @@ impl<'a> Body<'a, '_> {
             "map" | "parse" => Some("M8"),
             "get" | "box" | "pin" | "split_at_mut" | "try_borrow_regions" | "memory" => Some("M11"),
             "replace_fields" | "project" | "typeof" | "bitcast" => Some("M6"),
-            "set" | "cell" => Some("M11"),
-            "atomic" | "mutex" | "rwlock" => Some("M14"),
-            "ptr" => Some("M7"),
             _ => None,
         } {
             self.leave_to(chain, module);
@@ -1075,9 +1111,6 @@ impl<'a> Body<'a, '_> {
             self.leave_to(chain, "M6");
             return None;
         }
-        if matches!(name, "bool" | "str") {
-            return self.call_value(callee, arguments, &self.types.named(name), None, false);
-        }
         if matches!(name, "min" | "max") {
             return self.extremum(chain, arguments);
         }
@@ -1107,6 +1140,50 @@ impl<'a> Body<'a, '_> {
             }
         }
         result
+    }
+
+    fn call_named_type(&mut self, callee: Node<'a>, applied: bool) -> CheckResult {
+        let name = callee.text();
+        if self.types.is_generic_declaration(name)
+            || self
+                .local(name)
+                .is_some_and(|binding| binding.kind == super::BindingKind::TypeParameter)
+        {
+            return Err(Stop::Later("M7"));
+        }
+        if let Some(module) = match name {
+            "set" | "cell" | "shared" | "weak" => Some("M11"),
+            "atomic" | "mutex" | "rwlock" => Some("M14"),
+            "ptr" => Some("M7"),
+            "vec" | "matrix" | "tensor" => Some("M12"),
+            _ => None,
+        } {
+            return Err(Stop::Later(module));
+        }
+        let ty = self.types.named(name);
+        let help = if let Some(variant) = self.types.first_variant(name) {
+            Some(format!("Name a variant, such as {name}.{variant}."))
+        } else if self.types.is_trait_name(name) {
+            Some(format!("Call a type that implements {name}."))
+        } else if let Some(help) = constructor_help(name) {
+            Some(help.to_owned())
+        } else if applied {
+            return Err(Stop::Later("M7"));
+        } else if self.records.has_type(&ty) {
+            return Ok(ty);
+        } else {
+            None
+        };
+        let mut error = Diagnostic::error(
+            "M2021",
+            format!("Cannot call {name} because it is a type without a constructor"),
+        )
+        .at(Span::new(self.source, callee.range()));
+        if let Some(help) = help {
+            error = error.with_help(help);
+        }
+        self.checked.diagnostics.push(error);
+        Err(Stop::Failed)
     }
 
     fn call_value(
@@ -1340,6 +1417,7 @@ fn constructor_help(name: &str) -> Option<&'static str> {
         "bytes" => "Write bytes_of(text) to view the bytes of text",
         "array" => "Write an array literal with brackets",
         "slice" => "Write values[start to end] to take a slice",
+        "buffer" => "Use buffer[int].filled(count, value)",
         "option" => "Write Some(value) or None",
         "result" => "Write Ok(value) or Err(error)",
         "unit" => "Omit the value when returning unit",

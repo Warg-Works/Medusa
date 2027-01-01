@@ -78,6 +78,7 @@ const KINDS: [&str; 38] = [
 #[test]
 fn no_call_of_a_type_stops_check_or_goes_without_a_module() {
     let mut failed = Vec::new();
+    let mut refused = Cases::default();
     for name in KINDS.iter().chain(&["P"]) {
         for type_arguments in ["", "[int]"] {
             for call in ["", "()", "(1)"] {
@@ -85,6 +86,14 @@ fn no_call_of_a_type_stops_check_or_goes_without_a_module() {
                     let form = format!("{name}{type_arguments}{call}{member}");
                     // A name alone is no call, and M26.2.2 holds it.
                     if call.is_empty() && member.is_empty() {
+                        continue;
+                    }
+                    // Appendix A: in a value these two are prefixes, and a dot begins no operand.
+                    if matches!(form.as_str(), "shared.x" | "weak.x") {
+                        let marked = program(&format!("_ = {name}«.»x"));
+                        refused.case(&form, || {
+                            within(&marked, &["M1012"]);
+                        });
                         continue;
                     }
                     let source = program(&format!("_ = {form}"));
@@ -109,6 +118,7 @@ fn no_call_of_a_type_stops_check_or_goes_without_a_module() {
         failed.len(),
         failed.join("\n")
     );
+    refused.finish();
 }
 
 #[test]

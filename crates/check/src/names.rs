@@ -1359,8 +1359,8 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     fn non_value_name(&self, name: &str) -> Option<NonValueName> {
-        if self.local(name).is_some() {
-            return None;
+        if let Some(binding) = self.local(name) {
+            return (binding.kind == BindingKind::TypeParameter).then_some(NonValueName::Type);
         }
         if let Some(header) = self.headers.get(name) {
             return if header.imported_module {

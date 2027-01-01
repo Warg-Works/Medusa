@@ -32,6 +32,7 @@ pub(super) struct TypeNames<'a> {
     table: RefCell<Table>,
     aliases: HashMap<&'a str, Option<TypeId>>,
     generic_aliases: HashSet<&'a str>,
+    generic_nominals: HashSet<&'a str>,
     failed_names: HashSet<&'a str>,
     distinct: HashMap<&'a str, Option<ValueType>>,
     refinements: HashSet<&'a str>,
@@ -69,6 +70,7 @@ impl<'a> TypeNames<'a> {
             table: RefCell::new(Table::new()),
             aliases: HashMap::new(),
             generic_aliases: HashSet::new(),
+            generic_nominals: HashSet::new(),
             failed_names: HashSet::new(),
             distinct: HashMap::new(),
             refinements: HashSet::new(),
@@ -160,6 +162,9 @@ impl<'a> TypeNames<'a> {
                 }
                 NodeKind::Record | NodeKind::Component | NodeKind::Enum => {
                     types.nominals.insert(name.text());
+                    if nodes(node).any(|part| part.kind() == NodeKind::Generics) {
+                        types.generic_nominals.insert(name.text());
+                    }
                     if node.kind() == NodeKind::Enum {
                         let first = nodes(node)
                             .find(|part| part.kind() == NodeKind::Suite)
@@ -331,7 +336,29 @@ impl<'a> TypeNames<'a> {
     }
 
     pub(super) fn first_variant(&self, name: &str) -> Option<&str> {
-        self.enums.get(name).copied().flatten()
+        self.enums.get(name).copied().flatten().or_else(|| {
+            Some(match name {
+                "StatsError" => "Empty",
+                "ArithmeticError" => "Overflow",
+                "BorrowError" => "OutOfBounds",
+                "ConstraintError" => "Rejected",
+                "ConversionError" => "OutOfRange",
+                "DeviceError" => "TargetUnavailable",
+                _ => return None,
+            })
+        })
+    }
+
+    pub(super) fn is_generic_declaration(&self, name: &str) -> bool {
+        self.generic_aliases.contains(name) || self.generic_nominals.contains(name)
+    }
+
+    pub(super) fn is_trait_name(&self, name: &str) -> bool {
+        self.traits.contains(name)
+            || matches!(
+                name,
+                "Device" | "Numeric" | "Ordered" | "Send" | "Sync" | "Pure" | "Deterministic"
+            )
     }
 
     pub(super) fn is_enum(&self, ty: &ValueType) -> bool {
@@ -663,20 +690,12 @@ impl<'a> TypeNames<'a> {
     /// The module that types a member written after a type's name, such as a
     /// variant, a static method or a trait-qualified call.
     pub(super) fn qualified_module(&self, name: &str) -> Option<&'static str> {
-        if self.traits.contains(name) {
+        if self.is_trait_name(name) {
             Some("M10")
         } else {
             (self.nominals.contains(name)
                 || self.refinements.contains(name)
-                || matches!(
-                    name,
-                    "StatsError"
-                        | "ArithmeticError"
-                        | "BorrowError"
-                        | "ConstraintError"
-                        | "ConversionError"
-                        | "DeviceError"
-                ))
+                || self.first_variant(name).is_some())
             .then_some("M6")
         }
     }
