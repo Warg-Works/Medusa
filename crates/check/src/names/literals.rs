@@ -33,6 +33,11 @@ pub(super) struct Literals<'a> {
 }
 
 impl Literals<'_> {
+    pub(super) fn untyped(&self, node: Node<'_>) -> Option<Number<'_>> {
+        let site = self.sites.get(self.origins.get(&node.id())?)?;
+        (!site.selected).then(|| site.number())
+    }
+
     pub(super) fn for_conversion(&mut self, argument: Node<'_>) {
         if let Some(site) = self
             .origins

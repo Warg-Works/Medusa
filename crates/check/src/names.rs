@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::Arc;
 use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
+mod arithmetic;
 mod literals;
 mod members;
 
@@ -17,6 +18,7 @@ struct Header<'a> {
     first: Token<'a>,
     overloads: Option<HashMap<Vec<ValueType>, Token<'a>>>,
     constant: bool,
+    constant_type: Option<ValueType>,
 }
 
 type Headers<'a> = HashMap<&'a str, Header<'a>>;
@@ -71,7 +73,11 @@ pub(super) fn check(
             };
             let constant = declaration.kind() == NodeKind::Constant
                 && value_name(name.text()) == ValueName::Constant;
-            if let Some(earlier) = register(&mut headers, name, signature, constant) {
+            let constant_type = constant
+                .then(|| annotated_value(declaration).and_then(|(ty, _)| types.annotation(ty)))
+                .flatten();
+            if let Some(earlier) = register(&mut headers, name, signature, constant, constant_type)
+            {
                 checked.diagnostics.push(
                     Diagnostic::error("M2003", format!("Duplicate declaration of {}", name.text()))
                         .at(Span::new(source, name.range()))
@@ -117,6 +123,7 @@ fn register<'a>(
     name: Token<'a>,
     signature: Option<Vec<ValueType>>,
     constant: bool,
+    constant_type: Option<ValueType>,
 ) -> Option<Token<'a>> {
     match headers.entry(name.text()) {
         Entry::Vacant(slot) => {
@@ -124,6 +131,7 @@ fn register<'a>(
                 first: name,
                 overloads: signature.map(|key| HashMap::from([(key, name)])),
                 constant,
+                constant_type,
             });
             None
         }
@@ -240,6 +248,8 @@ struct Frame<'a, I> {
     scope: bool,
     in_body: bool,
     errors_before: usize,
+    expected: Option<ValueType>,
+    child_context: Option<(Option<usize>, ValueType)>,
 }
 
 /// A loop or comprehension pattern waits until the iterable has been evaluated.
@@ -289,9 +299,9 @@ impl<'a> Body<'a, '_> {
     fn check_uses(&mut self, declaration: Node<'a>) {
         use NodeKind::*;
         let mut levels = Vec::new();
-        let mut next = Some(declaration);
+        let mut next = Some((declaration, None));
         loop {
-            if let Some(node) = next.take() {
+            if let Some((node, expected)) = next.take() {
                 match node.kind() {
                     Name => {
                         let name = node.text();
@@ -303,10 +313,11 @@ impl<'a> Body<'a, '_> {
                             } else if let Some(ty) = binding.ty.clone() {
                                 self.remember(node, ty);
                             }
-                        } else if !self.headers.contains_key(name)
-                            && !builtin(name)
-                            && !has_syntax_error(node, self.syntax_errors)
-                        {
+                        } else if let Some(header) = self.headers.get(name) {
+                            if let Some(ty) = header.constant_type.clone() {
+                                self.remember(node, ty);
+                            }
+                        } else if !builtin(name) && !has_syntax_error(node, self.syntax_errors) {
                             self.checked.diagnostics.push(
                                 Diagnostic::error("M2002", format!("Unknown name {name}"))
                                     .at(Span::new(self.source, node.range())),
@@ -366,6 +377,8 @@ impl<'a> Body<'a, '_> {
                                 }
                             }
                         }
+                        let child_context =
+                            self.arithmetic_context(node, bind_after, expected.clone());
                         levels.push(Frame {
                             node,
                             children: evaluation_children(node),
@@ -375,6 +388,8 @@ impl<'a> Body<'a, '_> {
                             scope,
                             in_body,
                             errors_before: self.checked.diagnostics.len(),
+                            expected,
+                            child_context,
                         });
                     }
                 }
@@ -394,12 +409,15 @@ impl<'a> Body<'a, '_> {
                     if let Some(pattern) = &mut frame.pattern {
                         pattern.ready = node.id() == pattern.iterable.id();
                     }
-                    next = Some(node);
+                    let expected = frame.child_context.as_ref().and_then(|(target, ty)| {
+                        target.is_none_or(|id| id == node.id()).then(|| ty.clone())
+                    });
+                    next = Some((node, expected));
                 }
                 Some(_) => {}
                 None => {
                     let frame = levels.pop().expect("the current frame exists");
-                    self.finish(frame.node, frame.bind_after);
+                    self.finish(frame.node, frame.bind_after, frame.expected.as_deref());
                     if self.checked.diagnostics.len() != frame.errors_before
                         || nodes(frame.node).any(|child| self.failed.contains(&child.id()))
                     {
@@ -594,14 +612,12 @@ impl<'a> Body<'a, '_> {
         })
     }
 
-    fn finish(&mut self, node: Node<'a>, bind_after: Option<Token<'a>>) {
-        if node.kind() == NodeKind::Constant && tokens(node).any(|token| token.text() == ":") {
-            let mut children = nodes(node).filter(|node| node.kind() != NodeKind::Attribute);
-            if let (Some(annotation), Some(value)) = (children.next(), children.next())
-                && let Some(ty) = self.types.annotation(annotation)
-            {
-                self.literal_context(value, Some(&ty));
-            }
+    fn finish(&mut self, node: Node<'a>, bind_after: Option<Token<'a>>, expected: Option<&str>) {
+        if node.kind() == NodeKind::Constant
+            && let Some((annotation, value)) = annotated_value(node)
+            && let Some(ty) = self.types.annotation(annotation)
+        {
+            self.literal_context(value, Some(&ty));
         }
         if let Some(name) = bind_after
             && !has_syntax_error(node, self.syntax_errors)
@@ -660,6 +676,7 @@ impl<'a> Body<'a, '_> {
                 self.expression_type(value)
             }),
             NodeKind::Literal => self.literal(node),
+            NodeKind::Binary => self.arithmetic_type(node, expected),
             NodeKind::List => self.list_literal(node),
             NodeKind::Interpolated => Some("str".into()),
             _ => None,
@@ -829,6 +846,14 @@ impl<'a> Body<'a, '_> {
 
 fn list_element(ty: &str) -> Option<&str> {
     ty.strip_prefix("list[")?.strip_suffix(']')
+}
+
+fn annotated_value(node: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+    if node.kind() == NodeKind::Constant && !tokens(node).any(|token| token.text() == ":") {
+        return None;
+    }
+    let mut parts = nodes(node).filter(|part| part.kind() != NodeKind::Attribute);
+    Some((parts.next()?, parts.next()?))
 }
 
 fn evaluation_children(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {

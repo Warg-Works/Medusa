@@ -116,6 +116,10 @@ example = "Type Walk has no member speed"
 meaning = "A literal cannot be represented in the required scalar type."
 example = "Literal does not fit u8"
 
+[M2011]
+meaning = "The operands have no permitted lossless arithmetic type."
+example = "Adding i64 and f32 could lose precision"
+
 [M2013]
 meaning = "An explicit type conversion is invalid."
 example = "Cannot convert UserID directly to DeviceID"
