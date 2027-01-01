@@ -124,7 +124,7 @@ fn a_refused_use_has_the_words_of_the_written_form() {
     for lines in [
         "y = [a * 2 for a in x]\nk: str = y\nx.append(1)",
         "y = [a for a in x]\nk: str = y\nx.append(1)",
-        "y = [a for a in x]\ny.append(\"a\")\nx.append(1)",
+        "y = [a for a in x if a > 0]\ny.append(\"a\")\nx.append(1)",
     ] {
         let open = function("x = []", lines);
         let written = function("x: list[int] = []", lines);
