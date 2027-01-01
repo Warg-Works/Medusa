@@ -126,13 +126,12 @@ impl<'a> Body<'a, '_> {
             Direct::Append(origin) => {
                 self.select_number(node, Some(&expected.ty), Some(origin.as_ref()));
             }
-            Direct::Compound
+            Direct::Compound { count }
                 if integer_type(&expected.ty).is_some()
-                    && self
-                        .literals
-                        .number(node)
-                        .is_some_and(|number| number.default_type() == "f64") => {}
-            Direct::Literal | Direct::Compound => {
+                    && self.literals.number(node).is_some_and(|number| {
+                        number.default_type() == "f64" || (*count && number.negative)
+                    }) => {}
+            Direct::Literal | Direct::Compound { .. } => {
                 self.literal_context(node, Some(&expected.ty));
             }
         }

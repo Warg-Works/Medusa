@@ -22,7 +22,7 @@ impl Body<'_, '_> {
         reachable: bool,
     ) -> Option<Known> {
         let (signed, width) = integer_type(ty)?;
-        let op = operator.text();
+        let op = operator.text().trim_end_matches('=');
         let shift = matches!(op, "<<" | ">>");
         if let Some(Known::Integer(count)) = right
             && ((shift && (count.negative || count.magnitude >= u128::from(width)))

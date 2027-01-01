@@ -936,7 +936,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 return;
             }
             if bind_after.is_none() {
-                self.fixed_assignment(node);
+                self.fixed_assignment(node, reachable);
             }
         }
         if let Some(name) = bind_after
@@ -1019,7 +1019,7 @@ impl<'a, 'b> Body<'a, 'b> {
             NodeKind::Binary if values::logical(node).is_some() => self.check_logic(node),
             NodeKind::Binary => {
                 let expected = expected
-                    .filter(|expected| !matches!(expected.direct, context::Direct::Compound))
+                    .filter(|expected| !matches!(expected.direct, context::Direct::Compound { .. }))
                     .map(|expected| expected.ty.as_ref());
                 if self.defer_arithmetic(node, expected, reachable) {
                     None

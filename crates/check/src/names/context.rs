@@ -17,7 +17,7 @@ pub(super) struct Expected {
 pub(super) enum Direct {
     Literal,
     Operand,
-    Compound,
+    Compound { count: bool },
     Append(Option<Range<u32>>),
 }
 
@@ -86,8 +86,7 @@ impl<'a> Body<'a, '_> {
                     .or_else(|| self.inference.known(local.pending?))?;
                 let direct = match operator.text() {
                     "=" if binding.is_some() => Direct::Literal,
-                    "+=" | "-=" | "*=" => Direct::Compound,
-                    _ => return None,
+                    op => compound(op)?,
                 };
                 (Route::One(rhs.id()), Expected { ty, direct })
             }
@@ -142,7 +141,15 @@ fn operand(inherited: Option<&Expected>) -> Option<Expected> {
 
 fn propagated(inherited: Option<&Expected>) -> Option<&ValueType> {
     let expected = inherited?;
-    (!matches!(expected.direct, Direct::Compound)).then_some(&expected.ty)
+    (!matches!(expected.direct, Direct::Compound { .. })).then_some(&expected.ty)
+}
+
+pub(super) fn compound(operator: &str) -> Option<Direct> {
+    let op = operator.strip_suffix('=')?;
+    super::arithmetic::arithmetic_action(op)?;
+    Some(Direct::Compound {
+        count: matches!(op, "<<" | ">>" | "**"),
+    })
 }
 
 pub(super) fn assignment(node: Node<'_>) -> Option<(Node<'_>, Token<'_>, Node<'_>)> {

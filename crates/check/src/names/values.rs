@@ -277,13 +277,14 @@ impl<'a> Body<'a, '_> {
         operator: Token<'_>,
         reachable: bool,
     ) -> Option<Known> {
-        if matches!(operator.text(), "//" | "%") {
+        let op = operator.text().trim_end_matches('=');
+        if matches!(op, "//" | "%") {
             return self.integer_division(left, right, ty, operator, reachable);
         }
         if reachable && (left.is_none() || right.is_none()) && integer_type(ty).is_some() {
             self.guard_operation(operator.range(), ty.into());
         }
-        let value = left?.arithmetic(right?, operator.text(), ty);
+        let value = left?.arithmetic(right?, op, ty);
         self.operation_value(value, operator, reachable)
     }
 
@@ -325,8 +326,24 @@ impl<'a> Body<'a, '_> {
             } else {
                 let operator = tokens(node).next()?;
                 match operator.text() {
-                    "+" => known,
-                    "-" => {
+                    "+" | "-" => {
+                        if !super::arithmetic::numeric(&ty) {
+                            self.checked.diagnostics.push(
+                                Diagnostic::error(
+                                    "M2014",
+                                    format!(
+                                        "{} requires a numeric operand, found {ty}",
+                                        operator.text()
+                                    ),
+                                )
+                                .at(Span::new(self.source, operator.range())),
+                            );
+                            return None;
+                        }
+                        if operator.text() == "+" {
+                            self.remember_value(node, known);
+                            return Some(ty);
+                        }
                         if reachable && known.is_none() && integer_type(&ty).is_some() {
                             self.guard_operation(operator.range(), ty.clone());
                         }

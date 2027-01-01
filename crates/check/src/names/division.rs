@@ -103,8 +103,9 @@ impl<'a> Body<'a, '_> {
             }
             return None;
         };
-        let floor = matches!(operator.text(), "//" | "%");
-        let remainder = matches!(operator.text(), "%" | "rem");
+        let op = operator.text().trim_end_matches('=');
+        let floor = matches!(op, "//" | "%");
+        let remainder = matches!(op, "%" | "rem");
         let result = a.divide(b, floor, remainder);
         let max = Integer::max(signed, width);
         if result > max {

@@ -2,7 +2,7 @@
 
 use super::{
     Body,
-    context::{Direct, Expected, assignment},
+    context::{Direct, Expected, assignment, compound},
     flow::OperationKind,
     members::index_result,
     nodes, words,
@@ -31,13 +31,13 @@ impl<'a> Body<'a, '_> {
             direct: if operator.text() == "=" {
                 Direct::Literal
             } else {
-                Direct::Compound
+                compound(operator.text())?
             },
         })
     }
 
-    pub(super) fn fixed_assignment(&mut self, node: Node<'a>) {
-        let Some((target, _, value)) = assignment(node) else {
+    pub(super) fn fixed_assignment(&mut self, node: Node<'a>, reachable: bool) {
+        let Some((target, operator, value)) = assignment(node) else {
             return;
         };
         if self.failed.contains(&target.id())
@@ -46,9 +46,30 @@ impl<'a> Body<'a, '_> {
         {
             return;
         }
-        let actual = self
-            .expression_type(target)
-            .and_then(|expected| self.type_for_contract(value, &expected));
+        let expected = self.expression_type(target);
+        let actual = if compound(operator.text()).is_some() {
+            let (Some(expected), Some(input)) = (expected, self.expression_type(value)) else {
+                return;
+            };
+            let Some(result) = self.binary_result(operator, Some(target), value, &expected, &input)
+            else {
+                return;
+            };
+            let errors = self.checked.diagnostics.len();
+            self.binary_value(
+                self.known_value(target),
+                self.known_value(value),
+                result,
+                operator,
+                reachable,
+            );
+            if self.checked.diagnostics.len() != errors {
+                return;
+            }
+            Some(result.into())
+        } else {
+            expected.and_then(|expected| self.type_for_contract(value, &expected))
+        };
         self.write_place(target, actual);
     }
 

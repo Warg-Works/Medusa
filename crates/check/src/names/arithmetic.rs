@@ -113,27 +113,21 @@ impl<'a> Body<'a, '_> {
         while let (Some(Element::Token(operator)), Some(Element::Node(right))) =
             (elements.next(), elements.next())
         {
-            let action = arithmetic_action(operator.text())?;
+            arithmetic_action(operator.text())?;
             let right_ty = self.expression_type(right)?;
             if self.failed.contains(&left.id()) || self.failed.contains(&right.id()) {
                 return None;
             }
             let op = operator.text();
             let integer_pair = integer_type(&ty).is_some() && integer_type(&right_ty).is_some();
-            if integer_bits(op) && !integer_pair {
-                self.operator_type_error(operator, "integer operands", &ty, &right_ty);
-                return None;
-            }
-            if !numeric(&ty) || !numeric(&right_ty) {
-                if matches!(op, "/" | "//" | "%" | "**") {
-                    let expected = match op {
-                        "/" => "numeric operands including a float",
-                        "**" => "numeric operands",
-                        _ => "integer operands",
-                    };
-                    self.operator_type_error(operator, expected, &ty, &right_ty);
-                }
-                return None;
+            if (integer_bits(op) && !integer_pair) || !numeric(&ty) || !numeric(&right_ty) {
+                ty = self
+                    .binary_result(operator, first_pair.then_some(left), right, &ty, &right_ty)?
+                    .into();
+                first_pair = false;
+                known = None;
+                left = right;
+                continue;
             }
             let left_literal = first_pair && self.literals.untyped(left).is_some();
             let right_literal = self.literals.untyped(right).is_some();
@@ -176,47 +170,15 @@ impl<'a> Body<'a, '_> {
                 }
             }
             let right_ty = self.expression_type(right)?;
-            if matches!(operator.text(), "//" | "%")
-                && (integer_type(&ty).is_none() || integer_type(&right_ty).is_none())
-            {
-                self.operator_type_error(operator, "integer operands", &ty, &right_ty);
-                return None;
-            }
-            let Some(common) = (if preserve_base {
-                Some(ty.as_ref())
-            } else {
-                common_type(arithmetic_input(&ty), arithmetic_input(&right_ty))
-            }) else {
-                self.promotion_error(
-                    action,
-                    operator,
-                    first_pair.then_some(left),
-                    right,
-                    &ty,
-                    &right_ty,
-                );
-                return None;
-            };
-            if operator.text() == "/" && float(common).is_none() {
-                self.operator_type_error(operator, "a floating operand", &ty, &right_ty);
-                return None;
-            }
+            let common =
+                self.binary_result(operator, first_pair.then_some(left), right, &ty, &right_ty)?;
             if first_pair {
                 known = self.known_value(first);
             }
             if !value_failed {
                 let errors = self.checked.diagnostics.len();
-                known = if integer_bits(op) || op == "**" {
-                    self.known_bits(known, self.known_value(right), common, operator, reachable)
-                } else {
-                    self.known_arithmetic(
-                        known,
-                        self.known_value(right),
-                        common,
-                        operator,
-                        reachable,
-                    )
-                };
+                known =
+                    self.binary_value(known, self.known_value(right), common, operator, reachable);
                 value_failed = self.checked.diagnostics.len() != errors;
             }
             ty = common.into();
@@ -225,6 +187,61 @@ impl<'a> Body<'a, '_> {
         }
         self.remember_value(node, known);
         (!first_pair).then_some(ty)
+    }
+
+    pub(super) fn binary_result<'t>(
+        &mut self,
+        operator: Token<'_>,
+        left: Option<Node<'a>>,
+        right: Node<'a>,
+        a: &'t str,
+        b: &str,
+    ) -> Option<&'t str> {
+        let op = operator.text().trim_end_matches('=');
+        let action = arithmetic_action(op)?;
+        let integers = integer_type(a).is_some() && integer_type(b).is_some();
+        let expected = if (integer_bits(op) || matches!(op, "//" | "%")) && !integers {
+            Some("integer operands")
+        } else if op == "+" && a == "str" && b == "str" {
+            return Some("str");
+        } else if !numeric(a) || !numeric(b) {
+            Some(if op == "+" {
+                "numeric operands or two strings"
+            } else {
+                "numeric operands"
+            })
+        } else if op == "/" && integers {
+            Some("a floating operand")
+        } else {
+            None
+        };
+        if let Some(expected) = expected {
+            self.operator_type_error(operator, expected, a, b);
+            return None;
+        }
+        if matches!(op, "<<" | ">>") || (op == "**" && integers) {
+            return Some(a);
+        }
+        common_type(arithmetic_input(a), arithmetic_input(b)).or_else(|| {
+            self.promotion_error(action, operator, left, right, a, b);
+            None
+        })
+    }
+
+    pub(super) fn binary_value(
+        &mut self,
+        a: Option<Known>,
+        b: Option<Known>,
+        ty: &str,
+        operator: Token<'_>,
+        reachable: bool,
+    ) -> Option<Known> {
+        let op = operator.text().trim_end_matches('=');
+        if integer_bits(op) || op == "**" {
+            self.known_bits(a, b, ty, operator, reachable)
+        } else {
+            self.known_arithmetic(a, b, ty, operator, reachable)
+        }
     }
 
     fn contextualize_operand(
