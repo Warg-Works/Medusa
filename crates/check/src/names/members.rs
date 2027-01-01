@@ -189,7 +189,6 @@ impl<'a> Postfix<'a> {
                 self.pending = None;
             }
         }
-        self.failed |= body.has_failure(part);
         if self.failed
             || self
                 .propagation
@@ -207,6 +206,12 @@ impl<'a> Postfix<'a> {
             && !body.headers.contains_key(self.base.text())
         {
             let name = self.base.text();
+            if body.has_failure(part) {
+                self.failed = true;
+                self.pending = None;
+                self.ty = None;
+                return;
+            }
             if matches!(name, "sizeof" | "alignof") {
                 body.checked.diagnostics.push(
                     Diagnostic::error(
