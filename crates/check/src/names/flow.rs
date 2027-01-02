@@ -249,19 +249,13 @@ impl Graph {
                             module: "M6",
                         });
                     }
-                    if matches!(
-                        op.kind,
-                        OperationKind::Evaluate
-                            | OperationKind::Write
-                            | OperationKind::Assign
-                            | OperationKind::Retype
-                    ) {
-                        self.attach_denial(effects, &op.source, op.block);
-                    }
                     let id = match op.site {
                         Some(Site::Expression(id)) => Some(id),
                         _ => None,
                     };
+                    if let Some(id) = id {
+                        self.attach_denial(effects, id, op.block);
+                    }
                     let found = match op.kind {
                         OperationKind::Evaluate => {
                             if let Some(reference) =
@@ -341,14 +335,9 @@ impl Graph {
                         }
                         _ => None,
                     };
-                    found.map(|(access, store)| (access, op.block, store, ty))
+                    found.map(|(access, store)| (access, op.block, store, ty, id))
                 }
                 GraphEntry::AfterPostfix { site, block } => {
-                    if self.reachable(*block)
-                        && let Some(error) = effects.postfix_denials.remove(site)
-                    {
-                        self.denied.push(error);
-                    }
                     call_choices = effects.call_choices.remove(site);
                     selected = effects
                         .selected_postfix
@@ -369,7 +358,7 @@ impl Graph {
                     effects
                         .postfix
                         .remove(site)
-                        .map(|access| (access, *block, false, None))
+                        .map(|access| (access, *block, false, None, Some(*site)))
                 }
                 GraphEntry::Leave(exit) => {
                     for at in &exit.loops {
@@ -383,12 +372,11 @@ impl Graph {
             };
             self.operations.push(entry);
             self.operations.extend(select);
-            if let Some((access, block, store, ty)) = attached {
-                self.attach_denial(effects, &access.range, block);
+            if let Some((access, block, store, ty, site)) = attached {
                 if store && effects.dictionary_replacements.remove(&access.range) {
                     self.dictionary_replacements.insert(access.range.clone());
                 }
-                let note = effects.notes.remove(&access.range);
+                let note = site.and_then(|site| effects.notes.remove(&site));
                 self.operations.push(GraphEntry::Access {
                     access,
                     block,
@@ -418,7 +406,7 @@ impl Graph {
                         reachable_selections
                             .contains(&site)
                             .then(|| GraphEntry::Access {
-                                note: effects.notes.remove(&access.range),
+                                note: effects.notes.remove(&site),
                                 access,
                                 block,
                                 store: false,
@@ -440,11 +428,11 @@ impl Graph {
         }
     }
 
-    fn attach_denial(&mut self, effects: &mut Effects, range: &Range<u32>, block: BlockId) {
+    fn attach_denial(&mut self, effects: &mut Effects, site: usize, block: BlockId) {
         if self.reachable(block)
-            && let Some(error) = effects.denied.remove(range)
+            && let Some(errors) = effects.denied.remove(&site)
         {
-            self.denied.push(error);
+            self.denied.extend(errors);
         }
     }
 

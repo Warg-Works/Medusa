@@ -20,12 +20,13 @@ use std::{
 };
 use syntax::{Element, Node, NodeKind, Token};
 
-mod arms;
 mod copying;
 pub(super) mod handover;
 mod lending;
+mod origins;
 pub(super) use copying::check_copy_contracts;
 use lending::ChangeKind;
+use origins::{Origin, Root};
 
 /// One use of a storage place and the declaration that owns its identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +79,6 @@ pub(super) enum Use {
     Change,
     Iterate,
     Inferred,
-    Handover,
     InvokeOnce(ValueType),
     Address { store: bool },
     Update,
@@ -154,15 +154,14 @@ pub(super) struct Effects {
     pub(super) writes: HashMap<usize, (Access, bool)>,
     pub(super) dictionary_replacements: HashSet<Range<u32>>,
     pub(super) postfix: HashMap<usize, Access>,
-    pub(super) postfix_denials: HashMap<usize, report::Diagnostic>,
     pub(super) selected_postfix: HashMap<usize, Vec<(usize, Access)>>,
     pub(super) call_choices: HashMap<usize, Vec<usize>>,
     pub(super) selections: HashSet<usize>,
     pub(super) dependencies: HashMap<usize, Vec<Dependency>>,
     pub(super) value_references: HashMap<usize, ValueReference>,
     pub(super) obstacles: Vec<Undecided>,
-    pub(super) notes: HashMap<Range<u32>, Note>,
-    pub(super) denied: HashMap<Range<u32>, report::Diagnostic>,
+    pub(super) notes: HashMap<usize, Note>,
+    pub(super) denied: HashMap<usize, Vec<report::Diagnostic>>,
     parameters: HashMap<u32, Vec<Contract>>,
     pub(super) handovers: HashMap<usize, Vec<handover::Handover>>,
     pub(super) handover_sites: HashSet<usize>,
@@ -179,6 +178,7 @@ pub(super) enum ValueReference {
 /// A source address from a declaration to a field, tuple part or collection item.
 #[derive(Clone)]
 struct Place {
+    site: usize,
     range: Range<u32>,
     variable: Range<u32>,
     name: String,
@@ -408,7 +408,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                 self.default = None;
             }
             let role = if self.judged_arguments.remove(&node.id()) {
-                Demand::Handover
+                Demand::Read
             } else {
                 role
             };
@@ -416,10 +416,8 @@ impl<'a> Lowering<'_, 'a, '_> {
             let mut all = |role| work.extend(nodes(node).map(|part| (part, role)));
             match node.kind() {
                 Name => {
-                    if !self.value_reference(node)
-                        && let Some(place) = self.name(node)
-                    {
-                        self.value(node, place, role);
+                    if !self.value_reference(node) {
+                        self.use_origins(self.origins(node), node, node.range(), role, None);
                     }
                 }
                 Chain => self.chain(node, role, &mut work),
@@ -562,7 +560,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                 Return | Break | Discard => all(Demand::Take),
                 Paren => {
                     if matches!(role, Demand::Address { store: true } | Demand::Update)
-                        && let Some(place) = self.place(node)
+                        && let Some(place) = self.single_address(node)
                     {
                         let kind = place.write_kind(role);
                         self.effects.writes.insert(
@@ -584,9 +582,6 @@ impl<'a> Lowering<'_, 'a, '_> {
             }
         }
         self.finish_lending();
-        for call in self.effects.handovers.values_mut().flatten() {
-            call.refusal = self.effects.denied.remove(&call.denial_at);
-        }
     }
 
     fn match_owners(&mut self, node: Node<'a>) {
@@ -711,6 +706,7 @@ impl<'a> Lowering<'_, 'a, '_> {
             .or_else(|| self.body.access.assignment_targets.get(&node.range().start))?
             .range();
         Some(Place {
+            site: node.id(),
             range: node.range(),
             variable,
             name: node.text().to_owned(),
@@ -757,7 +753,6 @@ impl<'a> Lowering<'_, 'a, '_> {
             Use::Address { store } => {
                 if store {
                     let kind = place.write_kind(role);
-                    self.deny_change(&place, ChangeKind::store(kind == "assign"));
                     self.effects
                         .writes
                         .insert(node.id(), (place.access(kind), true));
@@ -765,7 +760,6 @@ impl<'a> Lowering<'_, 'a, '_> {
                 return;
             }
             Use::Update => {
-                self.deny_change(&place, ChangeKind::store(!place.name.contains(['.', '['])));
                 self.effects.writes.insert(
                     node.id(),
                     (
@@ -781,35 +775,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                 "read"
             }
             Use::Read => "read",
-            Use::Change => {
-                let change = if place.name.contains(['.', '[']) {
-                    ChangeKind::Part
-                } else {
-                    ChangeKind::WholeValue
-                };
-                self.deny_change(&place, change);
-                "change"
-            }
-            Use::Handover => {
-                if let Some(ty) = ty
-                    && !self.copyable(ty)
-                {
-                    if let Some(Note::Destructor { declaration, owner }) = &place.destructor {
-                        self.effects.denied.insert(
-                            place.at().clone(),
-                            super::moves::destructor(
-                                self.body.source,
-                                &place.range,
-                                declaration,
-                                owner,
-                            ),
-                        );
-                    } else {
-                        self.deny_take(&place, ty, false);
-                    }
-                }
-                "read"
-            }
+            Use::Change => "change",
             Use::Copy => "copy",
             Use::Move => "move",
             Use::InvokeOnce(_) => "move",
@@ -892,7 +858,7 @@ impl<'a> Lowering<'_, 'a, '_> {
             None
         };
         if let Some(note) = note {
-            self.effects.notes.insert(place.at().clone(), note);
+            self.effects.notes.insert(place.site, note);
         }
         "move"
     }
@@ -907,9 +873,9 @@ impl<'a> Lowering<'_, 'a, '_> {
         let local = if target.kind() == NodeKind::Name && target.text() != "_" {
             Some(target.range())
         } else {
-            if let Some(place) = self.place(target) {
+            if self.single_address(target).is_some() {
                 self.effects.notes.insert(
-                    place.range,
+                    target.id(),
                     Note::Target {
                         statement: target.range(),
                         value: value.range(),
@@ -936,7 +902,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                 .is_some_and(|ty| self.body.types.dictionary_parts(&ty).is_some())
             && let Some(key) = nodes(index).next()
         {
-            if let Some(place) = self.place(target) {
+            if let Some(place) = self.single_address(target) {
                 self.effects.dictionary_replacements.insert(place.range);
             }
             self.copy_note(key, node.range(), None);
@@ -944,7 +910,7 @@ impl<'a> Lowering<'_, 'a, '_> {
     }
 
     fn copy_note(&mut self, value: Node<'a>, statement: Range<u32>, local: Option<Range<u32>>) {
-        if let Some(place) = self.place(value)
+        if self.single_address(value).is_some()
             && let Ok(ty) = self.body.type_state(value).answer()
             && (self.body.types.same(ty, ValueType::STR)
                 || self
@@ -953,22 +919,18 @@ impl<'a> Lowering<'_, 'a, '_> {
                     .list_element(&ty)
                     .is_some_and(|item| self.copyable(item)))
         {
-            self.effects
-                .notes
-                .insert(place.range, Note::CopyInto { statement, local });
+            self.effects.notes.insert(
+                super::unparenthesized(value).id(),
+                Note::CopyInto { statement, local },
+            );
         }
     }
 
     fn chain(&mut self, node: Node<'a>, role: Use, work: &mut Vec<(Node<'a>, Use)>) {
         let mut parts = nodes(node).peekable();
         let Some(base) = parts.next() else { return };
-        let mut place = self.place(base);
-        let (mut arms, mut leaves) = if place.is_none() {
-            self.arm_places(base)
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        let named = arms::unparenthesized(base);
+        let mut origins = self.origins(base);
+        let named = super::unparenthesized(base);
         if parts
             .peek()
             .is_some_and(|part| part.kind() == NodeKind::Arguments)
@@ -983,19 +945,19 @@ impl<'a> Lowering<'_, 'a, '_> {
             && !self.body.headers.contains_key(base.text());
         work.push((
             base,
-            if place.is_some() || !arms.is_empty() {
+            if origins.iter().any(|origin| origin.place.is_some()) {
                 Use::Address { store: false }
             } else {
                 Use::Read
             },
         ));
-        let constructor = (base.kind() == NodeKind::Name && place.is_none())
+        let constructor = (base.kind() == NodeKind::Name && self.name(base).is_none())
             .then(|| self.body.types.type_named(base.text()))
             .flatten()
             .filter(|ty| self.body.records.has_type(ty));
         let mut direct = true;
-        let mut temporary_collection = None;
         let mut last_index = None;
+        let mut end = base.range().end;
         while let Some(part) = parts.next() {
             match part.kind() {
                 NodeKind::Member
@@ -1003,10 +965,10 @@ impl<'a> Lowering<'_, 'a, '_> {
                         .peek()
                         .is_some_and(|next| self.body.access.methods.contains_key(&next.id())) => {}
                 NodeKind::Member => {
-                    if let Some(place) = &mut place {
-                        self.field(place, part);
+                    for origin in &mut origins {
+                        self.project_origin(origin, part);
                     }
-                    self.project_arms(&mut arms, base, part);
+                    end = part.range().end;
                 }
                 NodeKind::Brackets => {
                     let slice = is_slice(part);
@@ -1019,38 +981,28 @@ impl<'a> Lowering<'_, 'a, '_> {
                         nodes(part)
                             .map(|index| (index, if stores_key { Use::Take } else { Use::Read })),
                     );
-                    if slice {
-                        temporary_collection = None;
-                        leaves.clear();
-                        if let Some(source) = place.take() {
-                            self.effects
-                                .postfix
-                                .insert(part.id(), source.access("read"));
-                        }
-                        self.use_arms(std::mem::take(&mut arms), node, Use::Read, Some(part.id()));
-                    } else if let Some(place) = &mut place {
-                        self.index(place, part);
-                    } else if arms.is_empty()
-                        && temporary_collection.is_none()
-                        && self
-                            .index_receiver(part)
-                            .is_some_and(|ty| !self.body.types.is_interned_tuple(&ty))
+                    if slice
+                        && origins
+                            .iter()
+                            .any(|origin| !origin.formed_slice && origin.place.is_some())
                     {
-                        temporary_collection = Some(node.range().start..part.range().start);
+                        let mut sources = std::mem::take(&mut origins);
+                        self.use_origins_mut(
+                            &mut sources,
+                            node,
+                            node.range().start..end,
+                            Use::Read,
+                            Some(part.id()),
+                        );
+                        origins = sources;
                     }
-                    if !slice {
-                        self.project_arms(&mut arms, base, part);
-                        last_index = Some(part.id());
+                    for origin in &mut origins {
+                        self.project_origin(origin, part);
                     }
+                    last_index = Some(part.id());
+                    end = part.range().end;
                 }
                 NodeKind::Arguments => {
-                    if direct
-                        && prelude
-                        && parts.peek().is_none()
-                        && matches!(base.text(), "min" | "max")
-                    {
-                        self.lending_extremum(node, base, part, role);
-                    }
                     let construct = if direct { constructor } else { None };
                     let fields = construct.and_then(|ty| self.body.records.constructor_fields(ty));
                     let mut positional = 0;
@@ -1108,82 +1060,160 @@ impl<'a> Lowering<'_, 'a, '_> {
                             .copied()
                             .unwrap_or(Use::Read),
                     };
-                    if let Some(place) = place.take() {
-                        let kind = match receiver {
-                            Use::Change => {
-                                self.deny_change(&place, ChangeKind::Part);
-                                "change"
-                            }
-                            Use::InvokeOnce(ty) => self.consume(&place, ty, receiver),
-                            _ => "read",
-                        };
-                        self.effects.postfix.insert(part.id(), place.access(kind));
-                    } else if let Some(collection) = temporary_collection.take()
-                        && matches!(receiver, Use::InvokeOnce(_))
-                    {
-                        self.deny_temporary_call(
-                            part,
-                            base.range().start..part.range().start,
-                            collection,
-                        );
-                    }
-                    if matches!(receiver, Use::InvokeOnce(_)) && !arms.is_empty() {
-                        self.effects.selections.extend(leaves.iter().copied());
-                        self.effects
-                            .call_choices
-                            .insert(part.id(), std::mem::take(&mut leaves));
-                    }
-                    self.use_arms(std::mem::take(&mut arms), node, receiver, Some(part.id()));
-                    leaves.clear();
+                    self.use_origins(
+                        origins,
+                        node,
+                        node.range().start..end,
+                        receiver,
+                        Some(part.id()),
+                    );
+                    origins = vec![self.call_origin(node, base, part, direct, false)];
+                    last_index = None;
+                    end = part.range().end;
                 }
-                _ => {
-                    place = None;
-                    arms.clear();
-                    leaves.clear();
-                }
+                _ => {}
             }
             direct = false;
         }
-        if let Some(place) = place {
-            self.value(node, place, role);
-        } else if let Some(collection) = temporary_collection {
-            self.deny_temporary_element(node, collection, role);
-        }
-        self.use_arms(arms, node, role, last_index);
+        self.use_origins(origins, node, node.range(), role, last_index);
     }
 
-    fn place(&self, mut node: Node<'a>) -> Option<Place> {
-        let mut suffixes = Vec::new();
-        loop {
-            match node.kind() {
-                NodeKind::Name => break,
-                NodeKind::Paren => node = nodes(node).next()?,
-                NodeKind::Chain => {
-                    let mut parts = nodes(node);
-                    node = parts.next()?;
-                    let start = suffixes.len();
-                    for part in parts {
-                        if !matches!(part.kind(), NodeKind::Member | NodeKind::Brackets)
-                            || is_slice(part)
-                        {
-                            return None;
-                        }
-                        suffixes.push(part);
+    fn use_origins(
+        &mut self,
+        mut origins: Vec<Origin<'a>>,
+        node: Node<'a>,
+        written: Range<u32>,
+        role: Use,
+        after: Option<usize>,
+    ) {
+        self.use_origins_mut(&mut origins, node, written, role, after);
+    }
+
+    fn use_origins_mut(
+        &mut self,
+        origins: &mut [Origin<'a>],
+        node: Node<'a>,
+        written: Range<u32>,
+        role: Use,
+        after: Option<usize>,
+    ) {
+        if matches!(role, Use::Address { store: false }) {
+            return;
+        }
+        let ty = self.body.type_state(node).answer().ok();
+        let choice = origins.iter().any(|origin| origin.chosen);
+        if let Some(after) = after
+            && choice
+            && matches!(role, Use::InvokeOnce(_))
+        {
+            let sites: Vec<_> = origins.iter().map(|origin| origin.site.id()).collect();
+            self.effects.selections.extend(sites.iter().copied());
+            self.effects.call_choices.insert(after, sites);
+        }
+        for origin in origins {
+            let at = if origin.chosen { origin.site } else { node };
+            let place = origin.access_place(at, &written);
+            if matches!(
+                role,
+                Use::Change | Use::Update | Use::Address { store: true }
+            ) {
+                let change = if let Some(place) = &place
+                    && !place.name.contains(['.', '['])
+                    && !origin.formed_slice
+                {
+                    if matches!(role, Use::Change) {
+                        ChangeKind::WholeValue
+                    } else {
+                        ChangeKind::WholeStore
                     }
-                    suffixes[start..].reverse();
+                } else {
+                    ChangeKind::Part
+                };
+                self.check_origin_change(origin, place.as_ref(), at, &written, change);
+            }
+            let Some(mut place) = place else {
+                if let Some(ty) = ty
+                    && self.takes_value(role, ty)
+                    && let Some(error) = self.unnamed_take(origin, &written, ty, role)
+                {
+                    self.refuse(at.id(), error);
                 }
-                _ => return None,
+                continue;
+            };
+            if origin.formed_slice {
+                continue;
+            }
+            if let Some(after) = after
+                && written != node.range()
+            {
+                place.ty = place.ty.or(ty);
+                if !origin.chosen {
+                    let kind = match role {
+                        Use::Change => "change",
+                        Use::InvokeOnce(ty) => self.consume(&place, ty, role),
+                        _ => "read",
+                    };
+                    if matches!(role, Use::InvokeOnce(_))
+                        && let Some(note) = self.effects.notes.remove(&place.site)
+                    {
+                        self.effects.notes.insert(after, note);
+                    }
+                    self.effects.postfix.insert(after, place.access(kind));
+                    continue;
+                }
+            }
+            place.ty = place.ty.or(ty);
+            self.value(at, place, role);
+            if let Some(after) = after
+                && origin.chosen
+                && let Some(access) = self.effects.values.get(&at.id())
+                && (matches!(access.kind, "read" | "copy" | "change")
+                    || matches!(role, Use::InvokeOnce(_)))
+            {
+                let access = self
+                    .effects
+                    .values
+                    .remove(&at.id())
+                    .expect("selected access");
+                self.effects.selections.insert(at.id());
+                self.effects
+                    .selected_postfix
+                    .entry(after)
+                    .or_default()
+                    .push((at.id(), access));
             }
         }
-        let mut place = self.name(node)?;
-        for part in suffixes.into_iter().rev() {
-            if part.kind() == NodeKind::Member {
-                self.field(&mut place, part);
-            } else {
-                self.index(&mut place, part);
-            }
+    }
+
+    fn refuse(&mut self, site: usize, error: report::Diagnostic) {
+        let errors = self.effects.denied.entry(site).or_default();
+        if !errors
+            .iter()
+            .any(|earlier| earlier.code == error.code && earlier.message == error.message)
+        {
+            errors.push(error);
         }
-        Some(place)
+    }
+
+    fn takes_value(&mut self, role: Use, ty: ValueType) -> bool {
+        match role {
+            Use::Take | Use::Unpack => !self.copyable(ty),
+            Use::Move | Use::InvokeOnce(_) => true,
+            Use::Read
+            | Use::Copy
+            | Use::Change
+            | Use::Iterate
+            | Use::Inferred
+            | Use::Address { .. }
+            | Use::Update => false,
+        }
+    }
+
+    fn place_spelling(&self, place: &Place) -> String {
+        place.arm.as_ref().map_or_else(
+            || self.text(&place.range).to_owned(),
+            |(_, written)| written.clone(),
+        )
     }
 
     fn index_receiver(&self, brackets: Node<'a>) -> Option<ValueType> {

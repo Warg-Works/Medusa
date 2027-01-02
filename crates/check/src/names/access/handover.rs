@@ -1,6 +1,6 @@
 //! Tie a missing `move` to its matched parameter or field and offer a source edit.
 
-use super::{Dependency, Lowering, Note, Use, arms};
+use super::{Dependency, Lowering, Note, Root, Use};
 use crate::names::flow::{Exit, Graph, GraphEntry};
 use report::{Diagnostic, Edit, Source, Span};
 use std::{
@@ -8,7 +8,7 @@ use std::{
     ops::Range,
     sync::Arc,
 };
-use syntax::{Node, Token};
+use syntax::{Node, NodeKind, Token};
 
 /// A potentially owning call at a reachable evaluation point.
 pub(in crate::names) struct Handover {
@@ -16,9 +16,8 @@ pub(in crate::names) struct Handover {
     pub(in crate::names) argument: Range<u32>,
     pub(super) function: Range<u32>,
     pub(super) end: u32,
-    pub(super) place: Option<Range<u32>>,
+    pub(super) place: Option<String>,
     pub(in crate::names) binding: Option<u32>,
-    pub(super) denial_at: Range<u32>,
     pub(super) refusal: Option<Diagnostic>,
     pub(super) destination: Destination,
 }
@@ -52,57 +51,87 @@ impl<'a> Lowering<'_, 'a, '_> {
         } else {
             None
         };
-        for value in arms::alternatives(argument).unwrap_or_else(|| vec![argument]) {
-            if let Some(given) = arms::moved(value) {
-                for owner in arms::alternatives(given).unwrap_or_else(|| vec![given]) {
-                    if let Some(place) = self.place(owner) {
+        if destination.is_none() && callee.is_none() {
+            return;
+        }
+        let Ok(ty) = self.body.type_state(argument).answer() else {
+            return;
+        };
+        let copy = self.copyable(ty);
+        if !copy {
+            self.judged_arguments.insert(argument.id());
+        }
+        let conditional = matches!(
+            super::super::unparenthesized(argument).kind(),
+            NodeKind::Conditional | NodeKind::Match
+        );
+        for origin in self.origins(argument) {
+            if let Root::Moved(given) = origin.root {
+                for owner in self.origins(given) {
+                    if owner.address().is_some() {
+                        let site = if owner.chosen {
+                            owner.site
+                        } else {
+                            super::super::unparenthesized(given)
+                        };
                         self.effects
                             .notes
-                            .insert(place.range, Note::Call(base.range()));
+                            .insert(site.id(), Note::Call(base.range()));
                     }
                 }
-            } else if (destination.is_some() || callee.is_some())
-                && self
-                    .body
-                    .type_state(value)
-                    .answer()
-                    .is_ok_and(|ty| !self.copyable(ty))
-            {
-                let place = self.place(value);
-                if let Some(callee) = callee
-                    && place.is_some()
+            }
+            if copy || origin.gives() {
+                continue;
+            }
+            let site = if origin.chosen {
+                origin.site
+            } else {
+                super::super::unparenthesized(argument)
+            };
+            let written = if conditional && origin.chosen {
+                site.range()
+            } else {
+                argument.range()
+            };
+            if let Some(callee) = callee {
+                self.effects
+                    .dependencies
+                    .entry(args.id())
+                    .or_default()
+                    .push(Dependency {
+                        callee,
+                        argument: written.clone(),
+                    });
+            }
+            if let Some(destination) = destination.clone() {
+                let place = origin.access_place(site, &written);
+                let refusal = if let Some(place) = &place
+                    && !origin.formed_slice
                 {
-                    self.effects
-                        .dependencies
-                        .entry(args.id())
-                        .or_default()
-                        .push(Dependency {
-                            callee,
-                            argument: value.range(),
-                        });
-                }
-                if let Some(destination) = destination.clone() {
-                    self.effects.handover_sites.insert(value.id());
-                    self.effects
-                        .handovers
-                        .entry(args.id())
-                        .or_default()
-                        .push(Handover {
-                            site: value.id(),
-                            argument: value.range(),
-                            function: call.range().start..args.range().start,
-                            end: args.range().end,
-                            binding: place.as_ref().map(|place| place.variable.start),
-                            denial_at: place.as_ref().map_or_else(
-                                || arms::unparenthesized(value).range(),
-                                |place| place.range.clone(),
-                            ),
-                            place: place.map(|place| place.range),
-                            refusal: None,
-                            destination,
-                        });
-                    self.judged_arguments.insert(value.id());
-                }
+                    self.handover_refusal(&origin, place, ty)
+                } else {
+                    self.unnamed_take(&origin, &written, ty, Use::Take)
+                };
+                let spelling = place.as_ref().filter(|_| !origin.formed_slice).map(|_| {
+                    origin
+                        .arm_spelling
+                        .unwrap_or_else(|| self.text(&origin.written).to_owned())
+                });
+                self.effects.handover_sites.insert(site.id());
+                self.effects
+                    .handovers
+                    .entry(args.id())
+                    .or_default()
+                    .push(Handover {
+                        site: site.id(),
+                        argument: written,
+                        function: call.range().start..args.range().start,
+                        end: args.range().end,
+                        binding: place.as_ref().map(|place| place.variable.start),
+                        place: spelling,
+                        refusal,
+                        destination,
+                    });
             }
         }
     }
@@ -123,7 +152,7 @@ impl<'a> Lowering<'_, 'a, '_> {
             Use::Take if formal.is_some() => Some(Destination::Owned(formal?.range())),
             Use::Take if self.body.access.arguments.contains_key(&argument.id()) => {
                 let callable = self
-                    .place(base)
+                    .single_address(base)
                     .map_or_else(|| base.range(), |place| place.variable);
                 Some(Destination::Callable(callable))
             }
@@ -212,7 +241,7 @@ impl Handover {
         let text = source.text();
         let spelling = |range: &Range<u32>| &text[range.start as usize..range.end as usize];
         let callee = spelling(&self.function).trim_end();
-        let value = spelling(self.place.as_ref()?);
+        let value = self.place.as_deref()?;
         let mut error = Diagnostic::error(
             "M3108",
             format!("Cannot pass {value} to {callee} without move"),

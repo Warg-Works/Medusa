@@ -487,7 +487,8 @@ impl<'a> Postfix<'a> {
             if let Some(call) = &self.method_call {
                 body.access.methods.insert(part.id(), call.method.receiver);
             }
-        } else if part.kind() == NodeKind::Brackets {
+        }
+        if matches!(part.kind(), NodeKind::Brackets | NodeKind::Member) {
             let receiver = self
                 .ty
                 .map(TypeState::Known)

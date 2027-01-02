@@ -1,6 +1,9 @@
 //! Explain attempts to take lent storage or change a loop element without permission.
 
-use super::{Lowering, Place, Use, argument_value, arms, assignment, nodes};
+use super::{
+    Lowering, Note, Place, Use, argument_value, assignment, nodes,
+    origins::{Origin, Root},
+};
 use crate::{
     states::Site,
     types::{ValueType, builtin_name},
@@ -26,6 +29,16 @@ pub(super) enum ElementAccess {
     Key(&'static str),
 }
 
+/// The first restriction found when following a change back to its source.
+enum ChangeLimit<'a> {
+    Parameter(Place),
+    View(Option<Place>, ValueType),
+    Copied(Place, Node<'a>),
+    Key(Place, Node<'a>, &'static str),
+    LentStore(Place, Node<'a>),
+    Waits(&'static str),
+}
+
 impl ElementAccess {
     pub(super) fn is_lent(&self) -> bool {
         !matches!(self, Self::Copied)
@@ -40,12 +53,6 @@ pub(super) enum ChangeKind {
     Part,
 }
 
-impl ChangeKind {
-    pub(super) fn store(whole: bool) -> Self {
-        if whole { Self::WholeStore } else { Self::Part }
-    }
-}
-
 impl<'a, 'b> Lowering<'_, 'a, 'b> {
     pub(super) fn lending_assignment(&mut self, node: Node<'a>) {
         if let Some((target, operator, value)) = assignment(node) {
@@ -56,7 +63,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                     if target.kind() == NodeKind::Name && target.text() != "_" {
                         self.lending.assigned.insert(value.range(), target);
                     }
-                    if let Some(place) = self.place(target)
+                    if let Some(place) = self.single_address(target)
                         && place.name.ends_with("]")
                         && place.name.contains("[_]")
                     {
@@ -126,18 +133,31 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
     }
 
     pub(super) fn deny_take(&mut self, place: &Place, ty: ValueType, unpack: bool) -> bool {
-        let root = self.text(&place.variable);
-        let written = self.text(&place.range);
         if place.name.contains("[_]") {
             self.lending.indexed.push((place.clone(), ty));
             return true;
         }
+        if let Some(error) = self.named_take_refusal(place, ty, unpack) {
+            self.refuse(place.site, error);
+            return true;
+        }
+        false
+    }
+
+    fn named_take_refusal(
+        &mut self,
+        place: &Place,
+        ty: ValueType,
+        unpack: bool,
+    ) -> Option<Diagnostic> {
+        let root = self.text(&place.variable);
+        let written = self.text(&place.range);
         let part = unpack || place.name.contains(['.', '[']);
         let error = if let Some(&iterable) = self.body.access.iterations.get(&place.variable.start)
             && let Some((iterable, access)) = self.element_access(place.variable.start, iterable)
             && !matches!(access, ElementAccess::Copied)
         {
-            let owner = self.place(iterable);
+            let owner = self.single_address(iterable);
             let collection = owner
                 .as_ref()
                 .map_or(iterable.text(), |owner| self.text(&owner.variable));
@@ -228,10 +248,9 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 format!("Use owned {root} to take ownership from the caller.")
             })
         } else {
-            return false;
+            return None;
         };
-        self.effects.denied.insert(place.at().clone(), error);
-        true
+        Some(error)
     }
 
     pub(super) fn deny_indexed_call(&mut self, place: &Place) {
@@ -260,38 +279,13 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         {
             error = error.with_help(format!("Use for h in move {root} to call each one."));
         }
-        self.effects.denied.insert(place.at().clone(), error);
+        self.refuse(place.site, error);
     }
 
-    pub(super) fn deny_temporary_call(
-        &mut self,
-        args: Node<'a>,
-        at: Range<u32>,
-        collection: Range<u32>,
-    ) {
-        let owner = self.text(&collection).trim_end();
-        let value = self.text(&at).trim_end();
-        self.effects.postfix_denials.insert(
-            args.id(),
-            Diagnostic::error("M3107", format!("Cannot call {value} inside {owner}"))
-                .at(Span::new(self.body.source, at))
-                .with_related("collection", Span::new(self.body.source, collection))
-                .with_cause("The call uses the callable up, and indexing only lends it."),
-        );
-    }
-
-    pub(super) fn deny_change(&mut self, place: &Place, change: ChangeKind) {
-        let Some(&source) = self.body.access.iterations.get(&place.variable.start) else {
-            self.deny_parameter_change(place, !matches!(change, ChangeKind::Part));
-            return;
-        };
-        let Some((iterable, access)) = self.element_access(place.variable.start, source) else {
-            return;
-        };
+    fn loop_change(&mut self, place: &Place, iterable: Node<'a>, access: ElementAccess) {
         let root = self.text(&place.variable);
         let changed = self.text(&place.range);
         let error = match access {
-            ElementAccess::Copied if !matches!(change, ChangeKind::Part) => return,
             ElementAccess::Copied => {
                 let collection = iterable.text();
                 let list = self
@@ -299,13 +293,15 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                     .type_state(iterable)
                     .answer()
                     .is_ok_and(|ty| self.body.types.list_element(&ty).is_some());
-                let indexed = list && unparenthesized(source).kind() == NodeKind::Name;
+                let indexed = list && unparenthesized(iterable).kind() == NodeKind::Name;
                 let help = if indexed
-                    && let Some(mut owner) = self.unchangeable_iteration_owner(iterable)
+                    && let Some(mut owner) = self.single_address(iterable)
+                    && !self.may_change(&owner)
                 {
                     if self.parameter_word(&owner).is_some() {
                         owner.range = place.range.clone();
                         owner.arm = place.arm.clone();
+                        owner.site = place.site;
                         self.deny_parameter_change(&owner, false);
                         return;
                     }
@@ -341,7 +337,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             ElementAccess::Key(cause) => self
                 .loop_error(place, iterable, format!("Cannot change {root}"), cause)
                 .with_help("Store the changed value in a new local variable."),
-            ElementAccess::Lent if matches!(change, ChangeKind::WholeStore) => {
+            ElementAccess::Lent => {
                 let help = match self.lending.replacements.get(&place.range) {
                     Some(value) => {
                         let name = if value.text().ends_with(".strip()") {
@@ -361,42 +357,8 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 )
                 .with_help(help)
             }
-            ElementAccess::Lent => {
-                let Some(owner) = self.unchangeable_iteration_owner(source) else {
-                    return;
-                };
-                let collection = self.text(&owner.variable);
-                let report = self
-                    .error(
-                        "M3106",
-                        place,
-                        format!("Cannot change {collection} through {root}"),
-                    )
-                    .with_related(
-                        "parameter",
-                        Span::new(self.body.source, owner.variable.clone()),
-                    )
-                    .with_related(
-                        "loop variable",
-                        Span::new(self.body.source, place.variable.clone()),
-                    )
-                    .with_cause(format!(
-                        "Changing {root} would change the parameter {collection}."
-                    ));
-                if self.parameter_word(&owner).is_some() && !self.variadic_parameter(&owner) {
-                    report
-                        .with_help(format!(
-                            "Use write {collection} to change the caller's value."
-                        ))
-                        .with_help(format!(
-                            "Use owned {collection} to take the value from the caller."
-                        ))
-                } else {
-                    report.with_help("Store the changed value in a new local variable.")
-                }
-            }
         };
-        self.effects.denied.insert(place.at().clone(), error);
+        self.refuse(place.site, error);
     }
 
     pub(super) fn element_access(
@@ -404,9 +366,20 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         binding: u32,
         iterable: Node<'a>,
     ) -> Option<(Node<'a>, ElementAccess)> {
-        let iterable = self.lending_sources(iterable).into_iter().next()?;
         let types = self.body.types;
         let ty = self.body.type_state(iterable).answer().ok()?;
+        if types.has_head(&ty, "generator") {
+            return None;
+        }
+        let origin = self
+            .origins(iterable)
+            .into_iter()
+            .find(|origin| !origin.gives() || self.view_permission(ty).is_some())?;
+        let iterable = if origin.chosen {
+            origin.site
+        } else {
+            unparenthesized(iterable)
+        };
         let element = self
             .body
             .states
@@ -426,88 +399,238 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         Some((iterable, access))
     }
 
-    fn lending_sources(&self, iterable: Node<'a>) -> Vec<Node<'a>> {
-        arms::alternatives(iterable)
-            .unwrap_or_else(|| vec![unparenthesized(iterable)])
-            .into_iter()
-            .filter(|&source| {
-                let types = self.body.types;
-                let Ok(ty) = self.body.type_state(source).answer() else {
-                    return false;
-                };
-                if types.has_head(&ty, "slice") || types.has_head(&ty, "ref") {
-                    return true;
-                }
-                !types.has_head(&ty, "generator")
-                    && arms::moved(source).is_none()
-                    && (self.place(source).is_some() || self.indexed_iterable(source))
-            })
-            .collect()
-    }
-
-    fn indexed_iterable(&self, source: Node<'a>) -> bool {
-        if source.kind() != NodeKind::Chain {
-            return false;
-        }
-        let mut indexed = false;
-        for part in nodes(source).skip(1) {
-            match part.kind() {
-                NodeKind::Arguments => indexed = false,
-                NodeKind::Brackets
-                    if self
-                        .index_receiver(part)
-                        .is_some_and(|ty| !self.body.types.is_interned_tuple(&ty)) =>
+    pub(super) fn check_origin_change(
+        &mut self,
+        origin: &Origin<'a>,
+        place: Option<&Place>,
+        site: Node<'a>,
+        written: &Range<u32>,
+        change: ChangeKind,
+    ) {
+        let Some(limit) = self.change_limit(origin, change) else {
+            return;
+        };
+        match limit {
+            ChangeLimit::Parameter(mut owner) => {
+                owner.range = written.clone();
+                owner.site = site.id();
+                if let Some(place) = place
+                    && self
+                        .body
+                        .access
+                        .iterations
+                        .contains_key(&place.variable.start)
                 {
-                    indexed = true;
+                    self.loop_parameter_change(place, &owner, None);
+                } else {
+                    self.deny_parameter_change(&owner, !matches!(change, ChangeKind::Part));
                 }
-                _ => {}
             }
+            ChangeLimit::View(owner, ty) => {
+                if let Some(mut owner) = owner {
+                    if let Some(place) = place
+                        && owner.variable != place.variable
+                        && self
+                            .body
+                            .access
+                            .iterations
+                            .contains_key(&place.variable.start)
+                    {
+                        self.loop_parameter_change(place, &owner, Some(ty));
+                        return;
+                    }
+                    owner.range = written.clone();
+                    owner.site = site.id();
+                    let name = self.text(&owner.variable);
+                    let error = self
+                        .error("M3106", &owner, format!("Cannot change parameter {name}"))
+                        .with_related(
+                            "parameter",
+                            Span::new(self.body.source, owner.variable.clone()),
+                        );
+                    let (cause, help) = self.view_help(ty, Some(&owner));
+                    self.refuse(site.id(), error.with_cause(cause).with_help(help));
+                } else {
+                    let (cause, help) = self.view_help(ty, None);
+                    let error = Diagnostic::error(
+                        "M3106",
+                        format!(
+                            "Cannot change {} through a view that only reads",
+                            self.text(written)
+                        ),
+                    )
+                    .at(Span::new(self.body.source, written.clone()))
+                    .with_cause(cause)
+                    .with_help(help);
+                    self.refuse(site.id(), error);
+                }
+            }
+            ChangeLimit::Copied(mut owner, iterable) => {
+                owner.range = written.clone();
+                owner.site = site.id();
+                self.loop_change(&owner, iterable, ElementAccess::Copied);
+            }
+            ChangeLimit::LentStore(mut owner, iterable) => {
+                owner.range = written.clone();
+                owner.site = site.id();
+                self.loop_change(&owner, iterable, ElementAccess::Lent);
+            }
+            ChangeLimit::Key(mut owner, iterable, cause) => {
+                owner.range = written.clone();
+                owner.site = site.id();
+                self.loop_change(&owner, iterable, ElementAccess::Key(cause));
+            }
+            ChangeLimit::Waits(module) => self.effects.obstacles.push(crate::Undecided {
+                range: written.clone(),
+                module,
+            }),
         }
-        indexed
     }
 
-    fn unchangeable_iteration_owner(&mut self, iterable: Node<'a>) -> Option<Place> {
-        let mut work = self.lending_sources(iterable);
-        work.reverse();
-        while let Some(source) = work.pop() {
-            let Some(owner) = self.place(source) else {
-                continue;
+    fn change_limit(&mut self, origin: &Origin<'a>, change: ChangeKind) -> Option<ChangeLimit<'a>> {
+        let mut work = Vec::<(Origin<'a>, Option<ValueType>)>::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut current = Some((origin, change, None));
+        loop {
+            let owned;
+            let (origin, change, iterable_ty) = if let Some(next) = current.take() {
+                next
+            } else {
+                let (next, ty) = work.pop()?;
+                owned = next;
+                (&owned, ChangeKind::Part, ty)
             };
-            match self
-                .body
-                .access
-                .iterations
-                .get(&owner.variable.start)
-                .copied()
-            {
-                Some(outer)
-                    if self
-                        .element_access(owner.variable.start, outer)
-                        .is_some_and(|(_, access)| matches!(access, ElementAccess::Lent)) =>
+            let place = origin.place.as_ref();
+            let view_at_root = origin.view_at_root
+                || (origin.view.is_none() && place.is_some_and(|p| !p.name.contains(['.', '['])));
+            let view = origin.view.or_else(|| {
+                (!origin.formed_slice)
+                    .then(|| self.view_permission(iterable_ty?))
+                    .flatten()
+            });
+            if let Some((ty, false)) = view {
+                let root = place.filter(|_| view_at_root);
+                if let Some(root) = root
+                    && self.parameter_word(root).is_none()
+                    && !self
+                        .body
+                        .access
+                        .iterations
+                        .contains_key(&root.variable.start)
                 {
-                    work.extend(self.lending_sources(outer).into_iter().rev());
+                    return Some(ChangeLimit::Waits("M29"));
                 }
-                _ if !self.may_change_iteration_source(source, &owner) => return Some(owner),
-                _ => {}
+                return Some(ChangeLimit::View(
+                    root.filter(|p| self.parameter_word(p).is_some()).cloned(),
+                    ty,
+                ));
+            }
+            match origin.root {
+                Root::Waits(module) => return Some(ChangeLimit::Waits(module)),
+                Root::Fresh | Root::Moved(_) => continue,
+                Root::Extremum(_, args) => {
+                    let start = work.len();
+                    for input in nodes(args).filter_map(argument_value) {
+                        work.extend(self.origins(input).into_iter().map(|origin| (origin, None)));
+                    }
+                    work[start..].reverse();
+                    continue;
+                }
+                Root::Binding => {}
+            }
+            let Some(place) = place else { continue };
+            if let Some(&iterable) = self.body.access.iterations.get(&place.variable.start)
+                && let Some((source, access)) = self.element_access(place.variable.start, iterable)
+            {
+                match access {
+                    ElementAccess::Copied if matches!(change, ChangeKind::Part) => {
+                        return Some(ChangeLimit::Copied(place.clone(), source));
+                    }
+                    ElementAccess::Copied => {}
+                    ElementAccess::Key(cause) => {
+                        return Some(ChangeLimit::Key(place.clone(), source, cause));
+                    }
+                    ElementAccess::Lent if matches!(change, ChangeKind::WholeStore) => {
+                        return Some(ChangeLimit::LentStore(place.clone(), source));
+                    }
+                    ElementAccess::Lent => {
+                        if seen.insert(iterable.id()) {
+                            let ty = self.body.type_state(iterable).answer().ok();
+                            work.extend(
+                                self.origins(iterable)
+                                    .into_iter()
+                                    .rev()
+                                    .map(|origin| (origin, ty)),
+                            );
+                        }
+                    }
+                }
+            } else if !self.may_change(place)
+                && !(view_at_root && view.is_some() && self.parameter_word(place) == Some(None))
+                && self.parameter_word(place).is_some()
+            {
+                return Some(ChangeLimit::Parameter(place.clone()));
             }
         }
-        None
     }
 
-    fn may_change_iteration_source(&self, source: Node<'a>, owner: &Place) -> bool {
-        if self.variadic_parameter(owner) {
-            return false;
-        }
-        let types = self.body.types;
-        let view = self.body.type_state(source).answer().ok().and_then(|ty| {
-            ["slice", "ref"]
-                .iter()
-                .find_map(|head| types.applied_part(&ty, head, 0))
-        });
-        if let Some(item) = view {
-            types.without_write(item) != item && self.parameter_word(owner) != Some(Some("read"))
+    fn loop_parameter_change(&mut self, place: &Place, owner: &Place, ty: Option<ValueType>) {
+        let root = self.text(&place.variable);
+        let collection = self.text(&owner.variable);
+        let report = self
+            .error(
+                "M3106",
+                place,
+                format!("Cannot change {collection} through {root}"),
+            )
+            .with_related(
+                "parameter",
+                Span::new(self.body.source, owner.variable.clone()),
+            )
+            .with_related(
+                "loop variable",
+                Span::new(self.body.source, place.variable.clone()),
+            );
+        let error = if let Some(ty) = ty {
+            let (cause, help) = self.view_help(ty, Some(owner));
+            report.with_cause(cause).with_help(help)
         } else {
-            self.may_change(owner)
+            let report = report.with_cause(format!(
+                "Changing {root} would change the parameter {collection}."
+            ));
+            if self.variadic_parameter(owner) {
+                report.with_help("Store the changed value in a new local variable.")
+            } else {
+                report
+                    .with_help(format!(
+                        "Use write {collection} to change the caller's value."
+                    ))
+                    .with_help(format!(
+                        "Use owned {collection} to take the value from the caller."
+                    ))
+            }
+        };
+        self.refuse(place.site, error);
+    }
+
+    fn view_help(&self, ty: ValueType, owner: Option<&Place>) -> (String, String) {
+        let parameter = owner.and_then(|p| self.body.access.parameters.get(&p.variable.start));
+        let shown = parameter.and_then(|p| p.annotation).map_or_else(
+            || self.body.types.display(&ty).to_string(),
+            |ty| ty.text().to_owned(),
+        );
+        if let Some(parameter) = parameter {
+            let name = parameter.name.text();
+            let writable = shown.replacen('[', "[write ", 1);
+            (
+                format!("The type {shown} of {name} only allows reads."),
+                format!("Use {name}: {writable} to change the caller's values."),
+            )
+        } else {
+            (
+                format!("The type {shown} only allows reads."),
+                "Store the changed value in a new local variable.".to_owned(),
+            )
         }
     }
 
@@ -518,9 +641,6 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         iterable: Node<'a>,
     ) {
         let iterable = unparenthesized(iterable);
-        if !self.lending_sources(iterable).is_empty() {
-            return;
-        }
         let Ok(ty) = self.body.type_state(iterable).answer() else {
             return;
         };
@@ -533,19 +653,21 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         {
             return;
         }
-        let given = if iterable.kind() == NodeKind::Prefix
-            && super::tokens(iterable)
-                .next()
-                .is_some_and(|op| op.text() == "move")
+        let origins = self.origins(iterable);
+        if !generator && (self.view_permission(ty).is_some() || !origins.iter().all(Origin::gives))
         {
-            nodes(iterable).next()
-        } else if generator || self.place(iterable).is_none() {
-            Some(iterable)
+            return;
+        }
+        let addressed = if origins.len() == 1 {
+            match origins[0].root {
+                Root::Moved(value) => self.single_address(value),
+                Root::Binding if generator => self.single_address(iterable),
+                _ => None,
+            }
         } else {
             None
         };
-        let Some(given) = given else { return };
-        let rest = match self.place(given) {
+        let rest = match addressed {
             Some(place) => (place.variable, format!("{}[..]", place.name)),
             None if pattern.kind() == NodeKind::Name && pattern.text() != "_" => {
                 (pattern.range(), format!("{}[..]", pattern.text()))
@@ -649,12 +771,14 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             };
             error = error.with_help(change("owned", &purpose));
         }
-        self.effects.denied.insert(place.at().clone(), error);
+        self.refuse(place.site, error);
     }
 
     fn may_change(&self, place: &Place) -> bool {
-        self.parameter_word(place)
-            .is_none_or(|word| matches!(word, Some("write" | "owned" | "copy")))
+        !self.variadic_parameter(place)
+            && self
+                .parameter_word(place)
+                .is_none_or(|word| matches!(word, Some("write" | "owned" | "copy")))
             && !self
                 .body
                 .headers
@@ -679,32 +803,22 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             })
     }
 
-    pub(super) fn lending_extremum(
+    fn lending_extremum(
         &mut self,
-        node: Node<'a>,
         base: Node<'a>,
         args: Node<'a>,
-        role: Use,
-    ) {
-        if !matches!(role, Use::Take | Use::Move | Use::Unpack | Use::Handover) {
-            return;
-        }
-        let Ok(ty) = self.body.type_state(node).answer() else {
-            return;
-        };
-        if self.copyable(ty) {
-            return;
-        }
+        range: Range<u32>,
+        ty: ValueType,
+    ) -> Diagnostic {
         let source = self.body.source;
-        let range = node.range();
-        let call = node.text();
+        let call = self.text(&range);
         let mut error = Diagnostic::error("M3107", format!("Cannot move the result of {call}"))
             .at(Span::new(source, range.clone()))
             .with_cause(format!("{} lends the selected value.", base.text()));
         for arg in nodes(args).filter_map(argument_value) {
             let arg = unparenthesized(arg);
             let related = self
-                .place(arg)
+                .single_address(arg)
                 .filter(|place| !place.name.contains(['.', '[']))
                 .map_or_else(|| arg.range(), |place| place.variable);
             error = error.with_related("input", Span::new(source, related));
@@ -718,34 +832,52 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         } else {
             error.with_help("Read the value here instead of storing it.")
         };
-        self.effects.denied.insert(range, error);
+        error
     }
 
-    pub(super) fn deny_temporary_element(
+    pub(super) fn unnamed_take(
         &mut self,
-        node: Node<'a>,
-        collection: Range<u32>,
+        origin: &Origin<'a>,
+        range: &Range<u32>,
+        ty: ValueType,
         role: Use,
-    ) {
-        let Ok(ty) = self.body.type_state(node).answer() else {
-            return;
-        };
-        if !matches!(role, Use::Move)
-            && (!matches!(role, Use::Take | Use::Unpack | Use::Handover) || self.copyable(ty))
-        {
-            return;
+    ) -> Option<Diagnostic> {
+        if origin.formed_slice {
+            return None;
         }
+        if let Some((declaration, owner)) = &origin.destructor {
+            return Some(super::super::moves::destructor(
+                self.body.source,
+                range,
+                declaration,
+                owner,
+            ));
+        }
+        if let Root::Extremum(base, args) = origin.root {
+            return Some(self.lending_extremum(base, args, origin.written.clone(), ty));
+        }
+        let collection = origin.indexed.clone()?;
         let source = self.body.source;
-        let value = node.text();
+        let value = origin
+            .arm_spelling
+            .as_deref()
+            .unwrap_or_else(|| self.text(range));
         let owner = self.text(&collection).trim_end();
+        if matches!(role, Use::InvokeOnce(_)) {
+            return Some(
+                Diagnostic::error("M3107", format!("Cannot call {value} inside {owner}"))
+                    .at(Span::new(source, range.clone()))
+                    .with_related("collection", Span::new(source, collection))
+                    .with_cause("The call uses the callable up, and indexing only lends it."),
+            );
+        }
         let error = Diagnostic::error("M3107", format!("Cannot move {value} out of {owner}"))
-            .at(Span::new(source, node.range()))
+            .at(Span::new(source, range.clone()))
             .with_related("collection", Span::new(source, collection))
             .with_cause(format!(
                 "Indexing lends the element. It still belongs to {owner}."
             ));
-        let error = self.copy_help(error, value, ty, false);
-        self.effects.denied.insert(node.range(), error);
+        Some(self.copy_help(error, value, ty, false))
     }
 
     pub(super) fn finish_lending(&mut self) {
@@ -754,22 +886,12 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             if matches!(swapped, Some(None)) {
                 continue;
             }
-            let root = self.text(&place.variable);
             let taken = self.text(&place.range);
-            let name = self.place_spelling(&place);
-            let mut error = self
-                .error("M3107", &place, format!("Cannot move {name} out of {root}"))
-                .with_related(
-                    "collection",
-                    Span::new(self.body.source, place.variable.clone()),
-                )
-                .with_cause(format!(
-                    "Indexing lends the element. It still belongs to {root}."
-                ));
+            let mut error = self.indexed_error(&place);
             let target = self.lending.assigned.get(&place.range).copied();
             let change = target.and_then(|target| {
                 let binding = self
-                    .place(target)
+                    .single_address(target)
                     .map_or(target.range().start, |target| target.variable.start);
                 self.lending
                     .writes
@@ -798,8 +920,47 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             } else {
                 error.with_help("Read the value here instead of storing it.")
             };
-            self.effects.denied.insert(place.at().clone(), error);
+            self.refuse(place.site, error);
         }
+    }
+
+    pub(super) fn handover_refusal(
+        &mut self,
+        origin: &Origin<'a>,
+        place: &Place,
+        ty: ValueType,
+    ) -> Option<Diagnostic> {
+        if let Some(Note::Destructor { declaration, owner }) = &place.destructor {
+            let mut error =
+                super::super::moves::destructor(self.body.source, &place.range, declaration, owner);
+            if let Some(spelling) = &origin.arm_spelling {
+                error.message = format!("Cannot move {spelling} out of {}", self.text(owner));
+            }
+            return Some(error);
+        }
+        if place.name.contains("[_]") {
+            let value = self.place_spelling(place);
+            let error = self.indexed_error(place);
+            return Some(if self.supports_copy(ty) {
+                error.with_help(format!("Use {value}.copy() to keep an independent copy."))
+            } else {
+                error.with_help("Read the value here instead of storing it.")
+            });
+        }
+        self.named_take_refusal(place, ty, false)
+    }
+
+    fn indexed_error(&self, place: &Place) -> Diagnostic {
+        let root = self.text(&place.variable);
+        let name = self.place_spelling(place);
+        self.error("M3107", place, format!("Cannot move {name} out of {root}"))
+            .with_related(
+                "collection",
+                Span::new(self.body.source, place.variable.clone()),
+            )
+            .with_cause(format!(
+                "Indexing lends the element. It still belongs to {root}."
+            ))
     }
 
     pub(super) fn supports_copy(&mut self, ty: ValueType) -> bool {
