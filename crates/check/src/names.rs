@@ -1894,9 +1894,14 @@ impl<'a, 'b> Body<'a, 'b> {
                         .at(Span::new(self.source, name.range())),
                     );
                 }
-                self.declare(name, kind, ty);
+                let declared = self.declare(name, kind, ty);
                 if initializer.is_some() {
                     self.access.initialized.insert(name.range().start);
+                } else if declared {
+                    self.graph_entry(flow::GraphEntry::Uninitialized {
+                        block: self.block,
+                        name: name.range(),
+                    });
                 }
                 if let Some(binding) = self
                     .scopes

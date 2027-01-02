@@ -184,7 +184,7 @@ impl<'a> Path<'a> {
                 if parent.kind() == For {
                     self.end = self.end.map(|end| body.loop_header(end));
                 }
-                let (yes, no) = body.graph.branch(self.end.take(), truth, previous);
+                let (yes, no) = body.graph.loop_branch(self.end.take(), truth, previous);
                 body.join_implicit_edge(no);
                 yes
             }

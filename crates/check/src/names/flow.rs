@@ -30,13 +30,19 @@ pub(super) enum Exit {
     Branch {
         yes: BlockId,
         no: BlockId,
-        condition: Option<Range<u32>>,
+        condition: Option<BranchSite>,
     },
     #[allow(dead_code)]
     Return(Range<u32>),
     #[allow(dead_code)]
     Stop(Range<u32>),
     Fallthrough,
+}
+
+/// A choice made by a test or by a loop that can finish without another pass.
+pub(super) enum BranchSite {
+    Test(Range<u32>),
+    Loop(Range<u32>),
 }
 
 /// An operation recorded in evaluation order, with its source and binding identity.
@@ -67,6 +73,10 @@ pub(super) enum GraphEntry {
     },
     Leave(ScopeExit),
     Assignment(AssignmentMark),
+    Uninitialized {
+        block: BlockId,
+        name: Range<u32>,
+    },
     AfterCall {
         site: usize,
         block: BlockId,
@@ -405,6 +415,32 @@ impl Graph {
         truth: Option<bool>,
         condition: Option<Node<'_>>,
     ) -> (Option<BlockId>, Option<BlockId>) {
+        self.split(
+            from,
+            truth,
+            condition.map(|node| BranchSite::Test(node.range())),
+        )
+    }
+
+    pub(super) fn loop_branch(
+        &mut self,
+        from: Option<BlockId>,
+        truth: Option<bool>,
+        condition: Option<Node<'_>>,
+    ) -> (Option<BlockId>, Option<BlockId>) {
+        self.split(
+            from,
+            truth,
+            condition.map(|node| BranchSite::Loop(node.range())),
+        )
+    }
+
+    fn split(
+        &mut self,
+        from: Option<BlockId>,
+        truth: Option<bool>,
+        condition: Option<BranchSite>,
+    ) -> (Option<BlockId>, Option<BlockId>) {
         let Some(from) = from else {
             return (None, None);
         };
@@ -421,11 +457,7 @@ impl Graph {
         let no = self.target(from);
         self.incoming(from, yes);
         self.incoming(from, no);
-        self.blocks[from].exit = Exit::Branch {
-            yes,
-            no,
-            condition: condition.map(|node| node.range()),
-        };
+        self.blocks[from].exit = Exit::Branch { yes, no, condition };
         (Some(yes), Some(no))
     }
 
@@ -472,6 +504,7 @@ impl Graph {
                     entry @ (GraphEntry::Closure { .. }
                     | GraphEntry::Leave(_)
                     | GraphEntry::Assignment(_)
+                    | GraphEntry::Uninitialized { .. }
                     | GraphEntry::AfterCall { .. }
                     | GraphEntry::Access { .. }),
                 ) => {

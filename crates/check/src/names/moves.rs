@@ -1,8 +1,8 @@
-//! Find uses of moved bindings after their control-flow states have settled.
+//! Find reads of moved or uninitialized bindings after their flow states settle.
 
 use super::{
     access::{Access, Note},
-    flow::{BlockId, Exit, Graph, GraphEntry},
+    flow::{BlockId, BranchSite, Exit, Graph, GraphEntry},
 };
 use crate::Checked;
 use report::{Diagnostic, Source, Span};
@@ -39,10 +39,11 @@ pub(super) fn check(source: &Arc<Source>, checked: &mut Checked) {
     checked.diagnostics.extend(diagnostics);
 }
 
-/// Dense sets of possible live bindings and possible last moves.
+/// Dense sets of possible live bindings, missing initializations and last moves.
 #[derive(Clone, PartialEq, Eq)]
 struct State {
     live: Vec<u64>,
+    uninitialized: Vec<u64>,
     gone: Vec<u64>,
 }
 
@@ -50,6 +51,7 @@ impl State {
     fn entry(bindings: usize, moves: usize) -> Self {
         Self {
             live: vec![u64::MAX; bindings.div_ceil(64)],
+            uninitialized: vec![0; bindings.div_ceil(64)],
             gone: vec![0; moves.div_ceil(64)],
         }
     }
@@ -59,8 +61,15 @@ impl State {
         for (word, other) in self
             .live
             .iter_mut()
+            .chain(&mut self.uninitialized)
             .chain(&mut self.gone)
-            .zip(other.live.iter().chain(&other.gone))
+            .zip(
+                other
+                    .live
+                    .iter()
+                    .chain(&other.uninitialized)
+                    .chain(&other.gone),
+            )
         {
             changed |= *word | *other != *word;
             *word |= other;
@@ -91,6 +100,7 @@ struct Event<'a> {
 
 enum Action<'a> {
     Reset,
+    DeclareEmpty,
     Use(&'a Access, Option<&'a Note>, Option<usize>),
 }
 
@@ -98,7 +108,7 @@ enum Action<'a> {
 #[derive(Clone, Copy)]
 struct Incoming<'a> {
     from: BlockId,
-    branch: Option<(&'a Range<u32>, bool)>,
+    branch: Option<(&'a BranchSite, bool)>,
 }
 
 /// Block-local events and the states of exactly those blocks the entry can reach.
@@ -118,17 +128,19 @@ impl<'a> Moves<'a> {
         let mut counts = Vec::new();
         let mut places = Vec::new();
         for entry in &graph.operations {
-            if let GraphEntry::Access { access, .. } = entry
-                && access.kind == "move"
-                && whole(access)
-            {
-                let id = *ids.entry(access.variable.start).or_insert_with(|| {
-                    places.push(access.variable.clone());
-                    counts.push(0);
-                    counts.len() - 1
-                });
-                counts[id] += 1;
-            }
+            let (place, count) = match entry {
+                GraphEntry::Access { access, .. } if access.kind == "move" && whole(access) => {
+                    (&access.variable, 1)
+                }
+                GraphEntry::Uninitialized { name, .. } => (name, 0),
+                _ => continue,
+            };
+            let id = *ids.entry(place.start).or_insert_with(|| {
+                places.push(place.clone());
+                counts.push(0);
+                counts.len() - 1
+            });
+            counts[id] += count;
         }
         if counts.is_empty() {
             return None;
@@ -182,6 +194,11 @@ impl<'a> Moves<'a> {
                         }
                     }
                 }
+                GraphEntry::Uninitialized { block, name } => events[*block].push(Event {
+                    binding: ids[&name.start],
+                    order,
+                    action: Action::DeclareEmpty,
+                }),
                 _ => {}
             }
         }
@@ -206,8 +223,10 @@ impl<'a> Moves<'a> {
     fn apply(&self, event: &Event<'_>, state: &mut State) {
         let id = event.binding;
         match event.action {
-            Action::Reset => {
-                set(&mut state.live, id, true);
+            Action::Reset | Action::DeclareEmpty => {
+                let empty = matches!(event.action, Action::DeclareEmpty);
+                set(&mut state.live, id, !empty);
+                set(&mut state.uninitialized, id, empty);
                 for origin in self.origins[id].clone() {
                     set(&mut state.gone, origin, false);
                 }
@@ -275,7 +294,7 @@ impl<'a> Moves<'a> {
                         .clone()
                         .filter(|&id| contains(&state.gone, id))
                         .collect();
-                    if !gone.is_empty() {
+                    if !gone.is_empty() || contains(&state.uninitialized, event.binding) {
                         uses.push((event.order, block, at, live, gone));
                     }
                     if let Some(id) = origin {
@@ -287,54 +306,76 @@ impl<'a> Moves<'a> {
         }
         uses.sort_unstable_by_key(|&(order, ..)| order);
         let mut reported = vec![false; active.len()];
+        let mut reported_uninitialized = vec![false; self.origins.len()];
         for (_, block, at, maybe, mut gone) in uses {
-            gone.retain(|&id| !std::mem::replace(&mut reported[id], true));
-            if gone.is_empty() {
-                continue;
-            }
             let event = &self.events[block][at];
             let Action::Use(access, note, _) = event.action else {
                 unreachable!()
             };
-            let search = MoveSearch {
-                binding: event.binding,
-                origins: &gone,
-                active: &active,
-                maybe,
-            };
-            if let Some(witness) = self.witness(block, at, &search) {
+            if gone.is_empty() {
+                if !std::mem::replace(&mut reported_uninitialized[event.binding], true) {
+                    let branch = if maybe {
+                        self.trace(block, at, event.binding, |action| {
+                            matches!(action, Action::DeclareEmpty)
+                        })
+                        .and_then(|trace| trace.branch)
+                    } else {
+                        None
+                    };
+                    diagnostics.push(uninitialized(source, access, branch));
+                }
+                continue;
+            }
+            gone.retain(|&id| !std::mem::replace(&mut reported[id], true));
+            if gone.is_empty() {
+                continue;
+            }
+            if let Some(trace) = self.trace(block, at, event.binding, |action| {
+                matches!(action, Action::Use(_, _, Some(id))
+                    if active[*id] && gone.binary_search(id).is_ok())
+            }) && let Action::Use(moved, move_note, _) = trace.event.action
+            {
+                let witness = Witness {
+                    access: moved,
+                    note: move_note,
+                    earlier: trace.earlier,
+                    branch: if maybe && !trace.earlier {
+                        trace.branch.or_else(|| self.branch_into(trace.block))
+                    } else {
+                        None
+                    },
+                };
                 let name = spelling(source, &self.places[event.binding]);
                 diagnostics.push(witness.diagnostic(source, access, note, name, maybe));
             }
         }
     }
 
-    fn witness(&self, block: BlockId, at: usize, search: &MoveSearch<'_>) -> Option<Witness<'a>> {
+    fn trace(
+        &self,
+        block: BlockId,
+        at: usize,
+        binding: usize,
+        reaches: impl Fn(&Action<'a>) -> bool,
+    ) -> Option<Trace<'_, 'a>> {
         let mut seen = vec![false; self.exits.len()];
         let mut work = VecDeque::from([(block, at, false, None)]);
         'path: while let Some((block, before, earlier, branch)) = work.pop_front() {
             for event in self.events[block][..before]
                 .iter()
                 .rev()
-                .filter(|event| event.binding == search.binding)
+                .filter(|event| event.binding == binding)
             {
-                match event.action {
-                    Action::Reset => continue 'path,
-                    Action::Use(access, note, Some(id))
-                        if search.active[id] && search.origins.binary_search(&id).is_ok() =>
-                    {
-                        return Some(Witness {
-                            access,
-                            note,
-                            earlier,
-                            branch: if search.maybe && !earlier {
-                                branch.or_else(|| self.branch_into(block))
-                            } else {
-                                None
-                            },
-                        });
-                    }
-                    Action::Use(..) => {}
+                if reaches(&event.action) {
+                    return Some(Trace {
+                        block,
+                        event,
+                        earlier,
+                        branch,
+                    });
+                }
+                if matches!(event.action, Action::Reset | Action::DeclareEmpty) {
+                    continue 'path;
                 }
             }
             for edge in &self.incoming[block] {
@@ -353,7 +394,7 @@ impl<'a> Moves<'a> {
         None
     }
 
-    fn branch_into(&self, mut block: BlockId) -> Option<(&'a Range<u32>, bool)> {
+    fn branch_into(&self, mut block: BlockId) -> Option<(&'a BranchSite, bool)> {
         // Walk a straight arm back to the branch that entered it, not through a join.
         while let [edge] = self.incoming[block].as_slice() {
             if self.back_edges.contains(&edge.from) {
@@ -368,19 +409,29 @@ impl<'a> Moves<'a> {
     }
 }
 
-/// The moves that were possible at the failing use and have not been reported yet.
-struct MoveSearch<'a> {
-    binding: usize,
-    origins: &'a [usize],
-    active: &'a [bool],
-    maybe: bool,
+/// A shortest backward path to an event that explains the missing value.
+struct Trace<'trace, 'a> {
+    block: BlockId,
+    event: &'trace Event<'a>,
+    earlier: bool,
+    branch: Option<(&'a BranchSite, bool)>,
 }
 
 fn whole(access: &Access) -> bool {
     access.range.len() == access.variable.len()
 }
 
-fn edges(exit: &Exit) -> impl Iterator<Item = (BlockId, Option<(&Range<u32>, bool)>)> {
+fn binding_use(access: &Access) -> Range<u32> {
+    access.range.start..access.range.start + (access.variable.end - access.variable.start)
+}
+
+fn condition_range(site: &BranchSite) -> &Range<u32> {
+    match site {
+        BranchSite::Test(range) | BranchSite::Loop(range) => range,
+    }
+}
+
+fn edges(exit: &Exit) -> impl Iterator<Item = (BlockId, Option<(&BranchSite, bool)>)> {
     match exit {
         Exit::Jump(to) => [Some((*to, None)), None],
         Exit::Branch { yes, no, condition } => [
@@ -398,7 +449,7 @@ struct Witness<'a> {
     access: &'a Access,
     note: Option<&'a Note>,
     earlier: bool,
-    branch: Option<(&'a Range<u32>, bool)>,
+    branch: Option<(&'a BranchSite, bool)>,
 }
 
 impl Witness<'_> {
@@ -416,9 +467,8 @@ impl Witness<'_> {
         } else {
             format!("Cannot use {name} after it was moved")
         };
-        let at = access.range.start;
         let mut diagnostic = Diagnostic::error("M3101", message)
-            .at(Span::new(source, at..at + name.len() as u32))
+            .at(Span::new(source, binding_use(access)))
             .with_related("moved", Span::new(source, self.access.range.clone()));
         let cause = if self.earlier {
             if let Some(Note::CopyInto {
@@ -435,7 +485,8 @@ impl Witness<'_> {
         } else if maybe {
             if let Some((condition, truth)) = self.branch {
                 let label = if truth { "when true" } else { "when false" };
-                diagnostic = diagnostic.with_related(label, Span::new(source, condition.clone()));
+                diagnostic = diagnostic
+                    .with_related(label, Span::new(source, condition_range(condition).clone()));
             }
             format!("This branch moves {name}.")
         } else if let (Some(Note::Call(callee)), Some(Note::Target { statement, value })) =
@@ -473,6 +524,39 @@ impl Witness<'_> {
             _ if self.earlier => format!("Give {name} a new value before the next pass."),
             _ => format!("Move {name} after its last use."),
         }
+    }
+}
+
+fn uninitialized(
+    source: &Arc<Source>,
+    access: &Access,
+    branch: Option<(&BranchSite, bool)>,
+) -> Diagnostic {
+    let name = spelling(source, &access.variable);
+    let diagnostic =
+        Diagnostic::error("M3105", format!("Cannot read {name} before it has a value"))
+            .at(Span::new(source, binding_use(access)))
+            .with_related("declared", Span::new(source, access.variable.clone()));
+    match branch {
+        Some((BranchSite::Loop(range), false)) => diagnostic
+            .with_related("loop skipped", Span::new(source, range.clone()))
+            .with_cause("The loop may run zero times.")
+            .with_help(format!("Give {name} a value before the loop.")),
+        Some((BranchSite::Test(range), truth)) => {
+            let label = if truth { "when true" } else { "when false" };
+            let condition = spelling(source, range);
+            diagnostic
+                .with_related(label, Span::new(source, range.clone()))
+                .with_cause(format!(
+                    "When {condition} is {truth}, {name} never gets a value."
+                ))
+                .with_help(format!(
+                    "Give {name} a value in an else branch or before the if."
+                ))
+        }
+        _ => diagnostic
+            .with_cause(format!("The declaration gives {name} a type but no value."))
+            .with_help(format!("Assign a value to {name} before reading it.")),
     }
 }
 
