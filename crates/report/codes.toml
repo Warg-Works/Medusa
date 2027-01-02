@@ -208,6 +208,30 @@ example = "int is a type, not a value"
 meaning = "A function, constant, variable, or module is used where a type name is required."
 example = "f is a function, not a type"
 
+[M3101]
+meaning = "A value is used after it was moved."
+example = "Cannot use name after it was moved"
+
+[M3105]
+meaning = "A variable is read before it has a value on every path."
+example = "Cannot read count before it has a value"
+
+[M3106]
+meaning = "A parameter or a lent value is changed without permission."
+example = "Cannot change parameter count"
+
+[M3107]
+meaning = "A lent value is taken, or a lent loop variable is replaced."
+example = "Cannot move names[0] out of names"
+
+[M3108]
+meaning = "A value is handed to a function that takes it over, without move."
+example = "Cannot pass word to keep without move"
+
+[M3110]
+meaning = "A function can end while a write parameter has no value."
+example = "Cannot leave write parameter items without a value"
+
 [M6001]
 meaning = "The native library and compiler disagree on a required version."
 example = "The native library has LLVM 22.1, but Medusa needs LLVM 23.1."
