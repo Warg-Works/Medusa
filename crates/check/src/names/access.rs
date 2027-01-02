@@ -3,6 +3,7 @@
 use super::{
     Body, argument_value, child,
     context::{assignment, function_values},
+    declaration_name,
     indexing::as_range,
     methods, nodes,
     readiness::Dependency,
@@ -106,7 +107,16 @@ pub(super) struct Facts<'a> {
     pub(super) indices: HashMap<usize, TypeState>,
     pub(super) callees: HashMap<usize, u32>,
     pub(super) iterations: HashMap<u32, Node<'a>>,
-    pub(super) parameters: HashMap<u32, Option<Token<'a>>>,
+    parameters: HashMap<u32, ParameterAccess<'a>>,
+}
+
+/// The declared permission and type at the parameter's original binding.
+#[derive(Clone, Copy)]
+struct ParameterAccess<'a> {
+    function: Option<Token<'a>>,
+    word: Option<&'a str>,
+    ty: Option<ValueType>,
+    variadic: bool,
 }
 
 /// Accesses indexed by their existing graph operations, not by source order.
@@ -164,6 +174,25 @@ impl Place {
 }
 
 impl<'a> Body<'a, '_> {
+    pub(super) fn record_parameter(
+        &mut self,
+        function: Node<'a>,
+        name: Token<'a>,
+        word: Option<Token<'a>>,
+        ty: Option<ValueType>,
+        variadic: bool,
+    ) {
+        self.access
+            .parameters
+            .entry(name.range().start)
+            .or_insert(ParameterAccess {
+                function: declaration_name(function),
+                word: word.map(Token::text),
+                ty,
+                variadic,
+            });
+    }
+
     pub(super) fn publish_accesses(&mut self, declaration: Node<'a>, first: usize) {
         let mut effects = Effects {
             initialized: std::mem::take(&mut self.access.initialized),
@@ -459,7 +488,10 @@ impl<'a> Lowering<'_, 'a, '_> {
                 "read"
             }
             Use::Read => "read",
-            Use::Change => "change",
+            Use::Change => {
+                self.deny_change(&place, false);
+                "change"
+            }
             Use::Copy => "copy",
             Use::Move => "move",
             Use::Iterate => {

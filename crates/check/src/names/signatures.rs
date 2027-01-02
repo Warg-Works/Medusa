@@ -210,7 +210,7 @@ fn callable_type(
 }
 
 impl<'a> Body<'a, '_> {
-    pub(super) fn declare_parameters(&mut self, signature: &Signature<'a>) {
+    pub(super) fn declare_parameters(&mut self, function: Node<'a>, signature: &Signature<'a>) {
         let mut optional = None;
         for parameter in &signature.parameters {
             let name = parameter.name;
@@ -239,9 +239,13 @@ impl<'a> Body<'a, '_> {
                 _ => parameter.ty,
             };
             if self.declare(name, BindingKind::Fixed, ty) {
-                self.access
-                    .parameters
-                    .insert(name.range().start, parameter.access);
+                self.record_parameter(
+                    function,
+                    name,
+                    parameter.access,
+                    ty,
+                    parameter.passing == Passing::Variadic,
+                );
             }
             if parameter.failed_type
                 && let Some(binding) = self.declared_here(name)

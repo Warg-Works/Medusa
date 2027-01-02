@@ -154,8 +154,8 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 .with_cause("A constant must keep its value.");
             self.copy_help(error, taken, ty, unpack)
         } else if let Some(access) = self.body.access.parameters.get(&place.variable.start)
-            && access.is_none_or(|word| word.text() != "owned" && word.text() != "copy")
-            && (part || access.is_some_and(|word| word.text() == "read"))
+            && !matches!(access.word, Some("owned" | "copy"))
+            && (part || access.word == Some("read"))
         {
             let error = if part {
                 self.error(
@@ -193,6 +193,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
 
     pub(super) fn deny_change(&mut self, place: &Place, whole: bool) {
         let Some(&iterable) = self.body.access.iterations.get(&place.variable.start) else {
+            self.deny_parameter_change(place, whole);
             return;
         };
         let Some((iterable, access)) = self.element_access(place, iterable) else {
@@ -351,7 +352,86 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             .access
             .parameters
             .get(&place.variable.start)
-            .map(|word| word.map(|word| word.text()))
+            .map(|parameter| parameter.word)
+    }
+
+    fn deny_parameter_change(&mut self, place: &Place, whole: bool) {
+        let Some(parameter) = self
+            .body
+            .access
+            .parameters
+            .get(&place.variable.start)
+            .copied()
+        else {
+            return;
+        };
+        let ty = parameter.ty;
+        let types = self.body.types;
+        if !parameter.variadic
+            && (matches!(parameter.word, Some("write" | "copy" | "owned"))
+                || (parameter.word.is_none()
+                    && !whole
+                    && place.name.contains("[_]")
+                    && ty
+                        .and_then(|ty| types.applied_part(&ty, "slice", 0))
+                        .is_some_and(|item| types.without_write(item) != item)))
+        {
+            return;
+        }
+        let name = self.text(&place.variable);
+        let function = parameter
+            .function
+            .map_or("the closure", |function| function.text());
+        let mut error = self
+            .error("M3106", place, format!("Cannot change parameter {name}"))
+            .with_related(
+                "parameter",
+                Span::new(self.body.source, place.variable.clone()),
+            );
+        if parameter.variadic {
+            error = error
+                .with_cause(format!("Variadic parameter {name} is read-only."))
+                .with_help("Store the result in a new local variable.");
+        } else {
+            let read = parameter.word == Some("read");
+            if read {
+                error = error.with_cause(format!(
+                    "The parameter read {name} allows reads but not changes."
+                ));
+            } else {
+                error = error.with_cause(format!(
+                    "The declaration does not say how {function} may change {name}."
+                ));
+            }
+            if whole
+                && let Some(value) = self.lending.replacements.get(&place.range)
+                && value.text() == format!("{name}.strip()")
+            {
+                error =
+                    error.with_help(format!("Use a new name, as in trimmed = {}.", value.text()));
+            }
+            let change = |word, purpose| {
+                if read {
+                    format!("Replace read {name} with {word} {name} to {purpose}.")
+                } else {
+                    format!("Use {word} {name} to {purpose}.")
+                }
+            };
+            error = error.with_help(change("write", "change the caller's value"));
+            let copy = ty.is_some_and(|ty| self.copyable(ty));
+            if copy {
+                error = error.with_help(change("copy", "change only a local copy"));
+            }
+            let purpose = if copy {
+                format!("give {function} its own value")
+            } else if ty.is_some_and(|ty| types.has_head(&ty, "list")) {
+                "take ownership of the caller's list".to_owned()
+            } else {
+                "take ownership of the caller's value".to_owned()
+            };
+            error = error.with_help(change("owned", &purpose));
+        }
+        self.effects.denied.insert(place.range.clone(), error);
     }
 
     fn may_change(&self, place: &Place) -> bool {

@@ -1255,7 +1255,7 @@ impl<'a, 'b> Body<'a, 'b> {
         if matches!(node.kind(), Function | Closure) {
             if node.kind() == Function {
                 if let Some(signature) = self.signatures.get(&node.id()) {
-                    self.declare_parameters(signature);
+                    self.declare_parameters(node, signature);
                     return;
                 }
                 if let Some(signature) =
@@ -1263,7 +1263,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         self.local(name).is_some()
                     })
                 {
-                    self.declare_parameters(&signature);
+                    self.declare_parameters(node, &signature);
                     return;
                 }
             }
@@ -1283,6 +1283,11 @@ impl<'a, 'b> Body<'a, 'b> {
                         let ty = nodes(parameter)
                             .find(|node| node.kind() != Attribute)
                             .and_then(|annotation| self.types.annotation(annotation));
+                        let word = words(parameter)
+                            .next()
+                            .filter(|word| word.text() != name.text());
+                        let variadic = tokens(parameter).any(|token| token.text() == "*");
+                        self.record_parameter(node, name, word, ty, variadic);
                         // For closures and recovered headers, keep the first binding.
                         let scope = self.scopes.last_mut().expect("function scope");
                         scope.entry(name.text()).or_insert(Binding {
