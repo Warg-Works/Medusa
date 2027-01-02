@@ -41,19 +41,22 @@ fn function(lines: &str) -> String {
     source
 }
 
-/// The type at the first place of each «empty dictionary».
-fn literal_is(lines: &str, ty: &str) {
+/// The type of each `{}` at its own place, in the order of the source.
+fn literals_are(lines: &str, types: &[&str]) {
     let source = function(lines);
     let found = fine(&source);
-    let at = source.find("{}").unwrap();
-    assert!(
-        found
-            .operations()
-            .iter()
-            .any(|o| { o.range.start as usize == at && o.ty.as_deref() == Some(ty) }),
-        "no {ty} at the literal: {:?}\n{source}",
-        found.operations()
-    );
+    let places: Vec<_> = source.match_indices("{}").map(|(at, _)| at).collect();
+    assert_eq!(places.len(), types.len(), "{source}");
+    for (at, ty) in places.into_iter().zip(types) {
+        assert!(
+            found
+                .operations()
+                .iter()
+                .any(|o| { o.range.start as usize == at && o.ty.as_deref() == Some(*ty) }),
+            "no {ty} at the literal at {at}: {:?}\n{source}",
+            found.operations()
+        );
+    }
 }
 
 #[test]
@@ -79,17 +82,30 @@ fn a_written_place_gives_the_dictionary_its_type() {
 
 #[test]
 fn an_argument_a_result_and_an_item_give_it_their_type() {
-    for lines in [
-        "use_it({})",
-        "use_it(d={})",
-        "xs: list[dict[str, int]] = [{}, {}]\nxs.append({})\nxs[0] = {}\n_ = xs[0][\"a\"] + 1",
-        "t: tuple[int, dict[str, int]] = (1, {})\n_ = t",
-        "n: dict[str, dict[str, int]] = {}\nn[\"a\"] = {}\nn[\"a\"][\"b\"] = 1",
-        "c: dict[str, int] = {}\nc[\"a\"] = 1\nc = {}\n_ = c",
-        "c: bool = True\nd: dict[str, int] = {} if c else {\"a\": 1}\n_ = d",
-        "c: dict[str, int] = ({})\n_ = c",
+    let inner = "dict[str, i64]";
+    for (lines, types) in [
+        ("use_it({})", &[inner][..]),
+        ("use_it(d={})", &[inner]),
+        (
+            "xs: list[dict[str, int]] = [{}, {}]\nxs.append({})\nxs[0] = {}\n_ = xs[0][\"a\"] + 1",
+            &[inner; 4],
+        ),
+        ("t: tuple[int, dict[str, int]] = (1, {})\n_ = t", &[inner]),
+        (
+            "n: dict[str, dict[str, int]] = {}\nn[\"a\"] = {}\nn[\"a\"][\"b\"] = 1",
+            &["dict[str, dict[str, i64]]", inner],
+        ),
+        (
+            "c: dict[str, int] = {}\nc[\"a\"] = 1\nc = {}\n_ = c",
+            &[inner; 2],
+        ),
+        (
+            "c: bool = True\nd: dict[str, int] = {} if c else {\"a\": 1}\n_ = d",
+            &[inner],
+        ),
+        ("c: dict[str, int] = ({})\n_ = c", &[inner]),
     ] {
-        literal_is(lines, "dict[str, i64]");
+        literals_are(lines, types);
     }
     fine("fn f() -> dict[str, int]:\n    return {}\n");
     fine("fn f() -> dict[str, int] = {}\n");
