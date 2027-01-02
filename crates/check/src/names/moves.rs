@@ -14,7 +14,9 @@ use std::{
 };
 
 pub(super) mod cleanup;
+mod deciding;
 mod selection;
+use deciding::{Deciding, Reason};
 
 pub(super) fn check(source: &Arc<Source>, checked: &mut Checked) {
     let mut diagnostics = Vec::new();
@@ -257,9 +259,8 @@ enum Effect {
 
 /// An incoming edge, with the reason it was taken when that has source text.
 #[derive(Clone, Copy)]
-struct Incoming<'a> {
+struct Incoming {
     from: BlockId,
-    branch: Option<(&'a BranchSite, bool)>,
 }
 
 /// Only prefixes and subtrees of a projected place can share its move facts.
@@ -273,7 +274,7 @@ struct Neighbors {
 /// Block-local events and the states of exactly those blocks the entry can reach.
 struct Moves<'a> {
     exits: Vec<&'a Exit>,
-    incoming: Vec<Vec<Incoming<'a>>>,
+    incoming: Vec<Vec<Incoming>>,
     events: Vec<Vec<Event<'a>>>,
     origins: Vec<Range<usize>>,
     origin_accesses: Vec<Option<&'a Access>>,
@@ -508,8 +509,8 @@ impl<'a> Moves<'a> {
         }
         let mut incoming = vec![Vec::new(); exits.len()];
         for (from, exit) in exits.iter().enumerate() {
-            for (to, branch) in edges(exit) {
-                incoming[to].push(Incoming { from, branch });
+            for (to, _) in edges(exit) {
+                incoming[to].push(Incoming { from });
             }
         }
         let entries = vec![None; exits.len()];
@@ -749,14 +750,10 @@ impl<'a> Moves<'a> {
             };
             if gone.is_empty() {
                 if empty && !std::mem::replace(&mut reported_uninitialized[event.binding], true) {
-                    let branch = if maybe {
-                        self.trace(block, at, event.binding, |action| {
-                            matches!(action, Action::DeclareEmpty)
-                        })
-                        .and_then(|trace| trace.branch)
-                    } else {
-                        None
-                    };
+                    let branch = maybe
+                        .then(|| self.deciding_condition(block, at, None))
+                        .flatten()
+                        .map(|why| (why.site, why.truth));
                     diagnostics.push(uninitialized(source, access, branch));
                 } else if !empty && let Some(Note::Destructor { declaration, owner }) = note {
                     diagnostics.push(destructor(source, &access.range, declaration, owner));
@@ -770,14 +767,14 @@ impl<'a> Moves<'a> {
             if let Some(trace) = self.trace(block, at, event.binding, |action| {
                 matches!(action, Action::Use(_, _, Effect::Move(id))
                     if active[*id] && gone.binary_search(id).is_ok())
-            }) && let Action::Use(moved, move_note, _) = trace.event.action
+            }) && let Action::Use(moved, move_note, Effect::Move(origin)) = trace.event.action
             {
                 let witness = Witness {
                     access: moved,
                     note: move_note,
                     earlier: trace.earlier,
                     branch: if maybe && !trace.earlier {
-                        trace.branch.or_else(|| self.branch_into(trace.block))
+                        self.deciding_condition(block, at, Some(origin))
                     } else {
                         None
                     },
@@ -852,20 +849,15 @@ impl<'a> Moves<'a> {
         reaches: impl Fn(&Action<'a>) -> bool,
     ) -> Option<Trace<'_, 'a>> {
         let mut seen = vec![false; self.exits.len()];
-        let mut work = VecDeque::from([(block, at, false, None)]);
-        'path: while let Some((block, before, earlier, branch)) = work.pop_front() {
+        let mut work = VecDeque::from([(block, at, false)]);
+        'path: while let Some((block, before, earlier)) = work.pop_front() {
             for event in self.events[block][..before]
                 .iter()
                 .rev()
                 .filter(|event| event.binding == binding)
             {
                 if reaches(&event.action) {
-                    return Some(Trace {
-                        block,
-                        event,
-                        earlier,
-                        branch,
-                    });
+                    return Some(Trace { event, earlier });
                 }
                 if matches!(event.action, Action::Reset | Action::DeclareEmpty) {
                     continue 'path;
@@ -879,24 +871,9 @@ impl<'a> Moves<'a> {
                         edge.from,
                         self.events[edge.from].len(),
                         earlier || self.back_edges.contains(&edge.from),
-                        branch.or(edge.branch),
                     ));
                 }
             }
-        }
-        None
-    }
-
-    fn branch_into(&self, mut block: BlockId) -> Option<(&'a BranchSite, bool)> {
-        // Walk a straight arm back to the branch that entered it, not through a join.
-        while let [edge] = self.incoming[block].as_slice() {
-            if self.back_edges.contains(&edge.from) {
-                return None;
-            }
-            if edge.branch.is_some() {
-                return edge.branch;
-            }
-            block = edge.from;
         }
         None
     }
@@ -904,10 +881,8 @@ impl<'a> Moves<'a> {
 
 /// A shortest backward path to an event that explains the missing value.
 struct Trace<'trace, 'a> {
-    block: BlockId,
     event: &'trace Event<'a>,
     earlier: bool,
-    branch: Option<(&'a BranchSite, bool)>,
 }
 
 fn tracks_move(access: &Access, note: Option<&Note>) -> bool {
@@ -951,7 +926,7 @@ struct Witness<'a> {
     access: &'a Access,
     note: Option<&'a Note>,
     earlier: bool,
-    branch: Option<(&'a BranchSite, bool)>,
+    branch: Option<Deciding<'a>>,
 }
 
 impl Witness<'_> {
@@ -1003,10 +978,23 @@ impl Witness<'_> {
                 format!("An earlier pass through the loop moved {name}.")
             }
         } else if maybe {
-            if let Some((condition, truth)) = self.branch {
-                let label = if truth { "when true" } else { "when false" };
-                diagnostic = diagnostic
-                    .with_related(label, Span::new(source, condition_range(condition).clone()));
+            if let Some(branch) = &self.branch {
+                let label = if branch.truth {
+                    "when true"
+                } else {
+                    "when false"
+                };
+                let range = condition_range(branch.site);
+                diagnostic = diagnostic.with_related(label, Span::new(source, range.clone()));
+                if matches!(branch.reason, Reason::Supply) {
+                    let condition = spelling(source, range);
+                    let truth = branch.truth;
+                    return diagnostic
+                        .with_cause(format!(
+                            "When {condition} is {truth}, {name} gets no new value."
+                        ))
+                        .with_help(format!("Give {name} a new value on every path."));
+                }
             }
             format!("This branch moves {moved}.")
         } else if different_part && under(self.access.projection(), access.projection()) {
