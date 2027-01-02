@@ -11,12 +11,7 @@ use super::{
     readiness::Dependency,
     tokens, words,
 };
-use crate::{
-    Undecided,
-    scalar::Known,
-    states::TypeState,
-    types::{RuleParts, ValueType, builtin_name, scalar_type},
-};
+use crate::{Undecided, scalar::Known, states::TypeState, types::ValueType};
 use std::fmt::Write;
 use std::{
     collections::{HashMap, HashSet},
@@ -26,8 +21,10 @@ use std::{
 use syntax::{Element, Node, NodeKind, Token};
 
 mod arms;
+mod copying;
 pub(super) mod handover;
 mod lending;
+pub(super) use copying::check_copy_contracts;
 
 /// One use of a storage place and the declaration that owns its identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1197,49 +1194,7 @@ impl<'a> Lowering<'_, 'a, '_> {
     }
 
     fn copyable(&mut self, ty: ValueType) -> bool {
-        if let Some(&answer) = self.copies.get(&ty) {
-            return answer;
-        }
-        let mut work = vec![ty];
-        let mut seen = HashSet::new();
-        while let Some(part) = work.pop() {
-            if !seen.insert(part) {
-                continue;
-            }
-            let types = self.body.types;
-            if scalar_type(builtin_name(&part))
-                || matches!(part, ValueType::BOOL | ValueType::UNIT)
-                || ["slice", "ref"].iter().any(|head| {
-                    types
-                        .applied_part(&part, head, 0)
-                        .is_some_and(|item| types.without_write(item) == item)
-                })
-            {
-                continue;
-            }
-            if let Some(base) = types.distinct_base(&part) {
-                work.push(base);
-            } else if let Some(parts) = self.copy_parts(part) {
-                work.extend(parts);
-            } else {
-                self.copies.insert(ty, false);
-                return false;
-            }
-        }
-        self.copies.insert(ty, true);
-        true
-    }
-
-    fn copy_parts(&self, ty: ValueType) -> Option<Vec<ValueType>> {
-        let types = self.body.types;
-        match types.rule_parts(&ty) {
-            RuleParts::Option(item) => return Some(vec![item]),
-            RuleParts::Union(items) => return Some(items),
-            RuleParts::Plain | RuleParts::Dyn(_) => {}
-        }
-        types
-            .tuple_parts(&ty)
-            .or_else(|| self.body.records.copy_fields(&ty))
+        copying::copyable(self.body.types, self.body.records, &mut self.copies, ty)
     }
 }
 

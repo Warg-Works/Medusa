@@ -232,6 +232,10 @@ example = "Cannot pass word to keep without move"
 meaning = "A function can end while a write parameter has no value."
 example = "Cannot leave write parameter items without a value"
 
+[M3112]
+meaning = "A copy parameter asks for a value of a type that moves."
+example = "Cannot copy parameter name of type str"
+
 [M3113]
 meaning = "A function that takes ownership only by inference is used as a value."
 example = "Cannot use keep as a value without owned name"

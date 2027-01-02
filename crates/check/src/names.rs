@@ -322,6 +322,14 @@ pub(super) fn check(
                 .with_help("Report it with this line and your version of Medusa.")
         }));
     if ownership {
+        access::check_copy_contracts(
+            source,
+            root,
+            &types,
+            &records,
+            syntax_errors,
+            &mut checked.diagnostics,
+        );
         readiness::resolve(checked, syntax_errors);
         moves::check(source, checked);
     }

@@ -80,6 +80,7 @@ that explains it. All errors of a file are reported together.
 | `M3107` | A value that is only lent is taken, as in `first = names[0]` | Take a copy with `.copy()` |
 | `M3108` | A value is handed to a function that keeps it, without `move` | Write `move` in front of the argument |
 | `M3110` | A function can end while a `write` parameter has no value | Give the parameter a new value on every way out |
+| `M3112` | A `copy` parameter has a type that moves | Use `read` to borrow the value or `owned` to take it over |
 | `M3113` | A function used as a value takes ownership without declaring it | Declare the parameter `owned`, so calls through the value know to take ownership |
 | `M8005` | A construct of a later release | The cause names the milestone |
 | `M9002` | Medusa could not check a value | Report the marked line and your Medusa version |
