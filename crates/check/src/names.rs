@@ -252,7 +252,7 @@ pub(super) fn check(
                     });
                 let unresolved = body.inference.publish(source, body.checked);
                 #[cfg(feature = "testing")]
-                body.fault.apply(&mut body.states);
+                body.fault.apply(&mut body.states, &mut body.inference);
                 body.states.gaps(
                     &body.inference,
                     body_has_error || unresolved,

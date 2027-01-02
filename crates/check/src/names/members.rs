@@ -44,12 +44,6 @@ struct Member<'a> {
 }
 
 impl<'a> Records<'a> {
-    fn has_member_name(&self, name: &str) -> bool {
-        self.0
-            .values()
-            .any(|record| record.fields.contains_key(name))
-    }
-
     pub(super) fn has_type(&self, ty: &ValueType) -> bool {
         self.0.contains_key(ty)
     }
@@ -603,12 +597,9 @@ impl<'a> Postfix<'a> {
                 .then(|| words(link.part).next())
                 .flatten()
         });
+        // Reject a missing member of a known form, not of an item without any type yet.
         if let Some(input) = receiver
-            && let Some(shape) = body.inference.partial_type(input).or_else(|| {
-                (body.inference.element_owner(input).is_some()
-                    && member.is_some_and(|member| !body.may_have_member(member.text())))
-                .then(|| body.types.open_part())
-            })
+            && let Some(shape) = body.inference.partial_type(input)
             && (member.is_some_and(|member| !library_has_member(body.types, &shape, member.text()))
                 || member.is_none() && link.part.kind() == NodeKind::Arguments)
         {
@@ -1235,37 +1226,6 @@ impl<'a> Body<'a, '_> {
                     && matches!(self.type_state(index), TypeState::Known(ty) if integer_layout(&ty).is_some())
             })
             && indices.next().is_none()
-    }
-
-    /// A projected element can still be any available type, but its member must exist.
-    fn may_have_member(&self, member: &str) -> bool {
-        self.records.has_member_name(member)
-            || self.headers.values().any(|header| header.later.is_some())
-            || list_write(member)
-            || [
-                "str",
-                "list",
-                "dict",
-                "set",
-                "tuple",
-                "buffer",
-                "slice",
-                "option",
-                "result",
-                "shared",
-                "tensor",
-                "ptr",
-                "atomic",
-                "mutex",
-                "rwlock",
-                "cell",
-                "uninit_buffer",
-            ]
-            .into_iter()
-            .any(|family| {
-                library_members(family)
-                    .is_some_and(|names| names.split_ascii_whitespace().any(|name| name == member))
-            })
     }
 
     fn defer_callable(&mut self, chain: Node<'a>, receiver: &ValueType) -> bool {
