@@ -15,6 +15,7 @@ use std::{
 
 pub(super) mod cleanup;
 mod deciding;
+mod order;
 mod selection;
 use deciding::{Deciding, Reason};
 
@@ -178,7 +179,9 @@ struct State {
     gone: Vec<u64>,
     // Replacements change the current type without changing cleanup order.
     births: Vec<u64>,
+    // The sites that may have given a binding its place in the order of clean-up.
     first_births: Vec<u64>,
+    order: Vec<u64>,
 }
 
 impl State {
@@ -189,6 +192,7 @@ impl State {
             gone: vec![0; moves.div_ceil(64)],
             births: Vec::new(),
             first_births: Vec::new(),
+            order: Vec::new(),
         }
     }
 
@@ -201,6 +205,7 @@ impl State {
             .chain(&mut self.gone)
             .chain(&mut self.births)
             .chain(&mut self.first_births)
+            .chain(&mut self.order)
             .zip(
                 other
                     .live
@@ -208,7 +213,8 @@ impl State {
                     .chain(&other.uninitialized)
                     .chain(&other.gone)
                     .chain(&other.births)
-                    .chain(&other.first_births),
+                    .chain(&other.first_births)
+                    .chain(&other.order),
             )
         {
             changed |= *word | *other != *word;
@@ -290,6 +296,7 @@ struct Moves<'a> {
     ids: HashMap<u32, usize>,
     slots: HashMap<(usize, &'a str), usize>,
     birth_ranges: Vec<Range<usize>>,
+    order: order::Layout,
 }
 
 impl<'a> Moves<'a> {
@@ -369,10 +376,17 @@ impl<'a> Moves<'a> {
                 }
             }
         }
+        let order = cleanup.map_or_else(order::Layout::default, |cleanup| {
+            let mut followed = vec![false; ids.len()];
+            for &at in cleanup.ranges.keys() {
+                followed[ids[&at]] = cleanup.may_move_place(at);
+            }
+            order::Layout::new(followed.into_iter())
+        });
         let exits: Vec<_> = graph.exits().collect();
         let mut events: Vec<_> = (0..exits.len()).map(|_| Vec::new()).collect();
         let mut selections = HashMap::new();
-        for (order, entry) in graph.operations.iter().enumerate() {
+        for (at, entry) in graph.operations.iter().enumerate() {
             match entry {
                 GraphEntry::Select { site, block } => {
                     selections.insert(*site, *block);
@@ -397,7 +411,7 @@ impl<'a> Moves<'a> {
                     });
                     let action = if access.kind == "assign" && path.is_empty() {
                         if let Some(cleanup) = cleanup {
-                            Action::Initialize(cleanup.at_operation.get(&order).copied(), access)
+                            Action::Initialize(cleanup.at_operation.get(&at).copied(), access)
                         } else {
                             Action::Reset
                         }
@@ -418,7 +432,7 @@ impl<'a> Moves<'a> {
                     events[*block].push(Event {
                         binding,
                         place,
-                        order,
+                        order: at,
                         action,
                         selection: selection.and_then(|site| selections.get(&site).copied()),
                     });
@@ -428,7 +442,7 @@ impl<'a> Moves<'a> {
                         events[exit.block].push(Event {
                             binding: 0,
                             place: 0,
-                            order,
+                            order: at,
                             action: Action::Leave(exit),
                             selection: None,
                         });
@@ -440,7 +454,7 @@ impl<'a> Moves<'a> {
                             events[exit.block].push(Event {
                                 binding,
                                 place: 0,
-                                order,
+                                order: at,
                                 action: if cleanup.is_some() {
                                     Action::DeclareEmpty
                                 } else {
@@ -454,7 +468,7 @@ impl<'a> Moves<'a> {
                 GraphEntry::Uninitialized { block, name } => events[*block].push(Event {
                     binding: ids[&name.start],
                     place: 0,
-                    order,
+                    order: at,
                     action: Action::DeclareEmpty,
                     selection: None,
                 }),
@@ -464,7 +478,7 @@ impl<'a> Moves<'a> {
                     choices,
                 } => {
                     let steps = &mut events[*block];
-                    let first = steps.partition_point(|event| event.order < order - accesses);
+                    let first = steps.partition_point(|event| event.order < at - accesses);
                     if steps[first..]
                         .iter()
                         .any(|event| matches!(event.action, Action::Use(_, _, Effect::Move(_))))
@@ -473,7 +487,7 @@ impl<'a> Moves<'a> {
                         steps.push(Event {
                             binding: 0,
                             place: 0,
-                            order,
+                            order: at,
                             action: Action::CallChoice {
                                 first,
                                 skip_possible,
@@ -540,6 +554,7 @@ impl<'a> Moves<'a> {
                 HashMap::new()
             },
             birth_ranges,
+            order,
         })
     }
 
@@ -592,25 +607,17 @@ impl<'a> Moves<'a> {
             Action::Reset => self.reset(id, state, false),
             Action::DeclareEmpty => {
                 self.reset(id, state, true);
-                if let Some(range) = self.birth_ranges.get(id) {
-                    for birth in range.clone() {
-                        set(&mut state.first_births, birth, false);
-                    }
+                if self.cleanup.is_some() {
+                    self.lose_place(id, state);
                 }
             }
-            Action::Initialize(birth, _) => {
-                let first = contains(&state.uninitialized, id);
-                self.reset(id, state, birth.is_none());
-                if let Some(birth) = birth {
-                    set(&mut state.births, birth, true);
-                    if first {
-                        set(&mut state.first_births, birth, true);
-                    }
-                }
-            }
-            Action::Use(_, _, Effect::Move(origin)) if contains(&state.live, event.place) => {
+            Action::Initialize(birth, _) => self.initialize(id, birth, state),
+            Action::Use(access, _, Effect::Move(origin)) if contains(&state.live, event.place) => {
                 for place in self.overlapping(id, event.place) {
                     set(&mut state.live, place, false);
+                }
+                if self.cleanup.is_some() && access.projection().is_empty() {
+                    self.lose_place(id, state);
                 }
                 // A path on which the place was already gone keeps its original move.
                 set(&mut state.gone, origin, true);
@@ -673,13 +680,18 @@ impl<'a> Moves<'a> {
         if let Some(cleanup) = self.cleanup {
             entry.births.resize(cleanup.births.len().div_ceil(64), 0);
             entry.first_births.resize(entry.births.len(), 0);
-            for &at in cleanup.ranges.keys() {
+            entry.order = self.order.empty();
+            // The parameters have their values in the order in which they are written.
+            let mut bindings: Vec<_> = cleanup.ranges.keys().copied().collect();
+            bindings.sort_unstable();
+            for at in bindings {
                 let binding = self.ids[&at];
                 let birth = cleanup.parameters.get(&at).copied();
                 self.reset(binding, &mut entry, birth.is_none());
                 if let Some(birth) = birth {
                     set(&mut entry.births, birth, true);
                     set(&mut entry.first_births, birth, true);
+                    self.order.appear(&mut entry.order, binding);
                 }
             }
         }
