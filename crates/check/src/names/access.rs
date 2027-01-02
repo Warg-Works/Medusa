@@ -1,8 +1,12 @@
 //! Classify what each typed expression does to storage, at its graph position.
 
 use super::{
-    Body, argument_value, child, context::function_values, indexing::as_range, methods, nodes,
-    readiness::Dependency, tokens, words,
+    Body, argument_value, child,
+    context::{assignment, function_values},
+    indexing::as_range,
+    methods, nodes,
+    readiness::Dependency,
+    tokens, words,
 };
 use crate::{
     Undecided,
@@ -23,6 +27,21 @@ pub struct Access {
     pub variable: Range<u32>,
     pub place: String,
     pub kind: &'static str,
+}
+
+/// Source facts for explaining where a move happened and how to avoid it.
+pub(super) enum Note {
+    Generator,
+    ExplicitCopy,
+    CopyInto {
+        statement: Range<u32>,
+        local: Option<Range<u32>>,
+    },
+    Call(Range<u32>),
+    Target {
+        statement: Range<u32>,
+        value: Range<u32>,
+    },
 }
 
 /// What the enclosing form does with a value; an address alone does not read it.
@@ -79,6 +98,7 @@ pub(super) struct Effects {
     pub(super) calls: HashMap<usize, Access>,
     pub(super) dependencies: HashMap<usize, Vec<Dependency>>,
     pub(super) obstacles: Vec<Undecided>,
+    pub(super) notes: HashMap<Range<u32>, Note>,
 }
 
 /// A source address from a declaration to a field, tuple part or collection item.
@@ -166,6 +186,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                 }
                 Chain => self.chain(node, role, &mut work),
                 Assignment => {
+                    self.assignment_notes(node);
                     let mut target = true;
                     let mut use_target = Demand::Address { store: true };
                     let start = work.len();
@@ -380,13 +401,89 @@ impl<'a> Lowering<'_, 'a, '_> {
                 }
             }
         };
+        if kind == "move"
+            && let Ok(ty) = self.body.type_state(node).answer()
+        {
+            let note = if self.body.types.has_head(&ty, "generator") {
+                Some(Note::Generator)
+            } else if matches!(role, Use::Move) && self.copyable(ty) {
+                Some(Note::ExplicitCopy)
+            } else {
+                None
+            };
+            if let Some(note) = note {
+                self.effects.notes.insert(place.range.clone(), note);
+            }
+        }
         self.effects.values.insert(node.id(), place.access(kind));
+    }
+
+    fn assignment_notes(&mut self, node: Node<'a>) {
+        let Some((target, operator, value)) = assignment(node) else {
+            return;
+        };
+        if operator.text() != "=" {
+            return;
+        }
+        let local = if target.kind() == NodeKind::Name && target.text() != "_" {
+            Some(target.range())
+        } else {
+            if let Some(place) = self.place(target) {
+                self.effects.notes.insert(
+                    place.range,
+                    Note::Target {
+                        statement: target.range(),
+                        value: value.range(),
+                    },
+                );
+            }
+            None
+        };
+        if let Some(local) = local {
+            self.copy_note(value, node.range(), Some(local));
+        }
+        let mut target = target;
+        while target.kind() == NodeKind::Paren {
+            let Some(inner) = nodes(target).next() else {
+                return;
+            };
+            target = inner;
+        }
+        if let Some(index) = nodes(target)
+            .last()
+            .filter(|part| part.kind() == NodeKind::Brackets)
+            && self
+                .index_receiver(index)
+                .is_some_and(|ty| self.body.types.dictionary_parts(&ty).is_some())
+            && let Some(key) = nodes(index).next()
+        {
+            self.copy_note(key, node.range(), None);
+        }
+    }
+
+    fn copy_note(&mut self, value: Node<'a>, statement: Range<u32>, local: Option<Range<u32>>) {
+        if let Some(place) = self.place(value)
+            && let Ok(ty) = self.body.type_state(value).answer()
+            && (self.body.types.same(ty, ValueType::STR)
+                || self
+                    .body
+                    .types
+                    .list_element(&ty)
+                    .is_some_and(|item| self.copyable(item)))
+        {
+            self.effects
+                .notes
+                .insert(place.range, Note::CopyInto { statement, local });
+        }
     }
 
     fn chain(&mut self, node: Node<'a>, role: Use, work: &mut Vec<(Node<'a>, Use)>) {
         let mut parts = nodes(node);
         let Some(base) = parts.next() else { return };
         let mut place = self.place(base);
+        let prelude = base.kind() == NodeKind::Name
+            && !self.body.access.names.contains_key(&base.id())
+            && !self.body.headers.contains_key(base.text());
         work.push((
             base,
             if place.is_some() {
@@ -439,13 +536,13 @@ impl<'a> Lowering<'_, 'a, '_> {
                             .arguments
                             .get(&argument.id())
                             .copied()
-                            .unwrap_or(
-                                if constructor || (place.is_none() && base.text() == "drop") {
-                                    Use::Take
-                                } else {
-                                    Use::Read
-                                },
-                            );
+                            .unwrap_or(if constructor || (prelude && base.text() == "drop") {
+                                Use::Take
+                            } else if prelude && matches!(base.text(), "sum" | "min" | "max") {
+                                Use::Iterate
+                            } else {
+                                Use::Read
+                            });
                         if matches!(role, Use::Inferred)
                             && let Some(&callee) = self.body.access.callees.get(&part.id())
                             && self.place(argument).is_some()
@@ -463,6 +560,23 @@ impl<'a> Lowering<'_, 'a, '_> {
                                     callee,
                                     argument: argument.range(),
                                 });
+                        }
+                        let mut moved = argument;
+                        while moved.kind() == NodeKind::Paren
+                            && let Some(inner) = nodes(moved).next()
+                        {
+                            moved = inner;
+                        }
+                        if moved.kind() == NodeKind::Prefix
+                            && tokens(moved)
+                                .next()
+                                .is_some_and(|token| token.text() == "move")
+                            && let Some(place) =
+                                nodes(moved).next().and_then(|node| self.place(node))
+                        {
+                            self.effects
+                                .notes
+                                .insert(place.range, Note::Call(base.range()));
                         }
                         work.push((argument, role));
                     }

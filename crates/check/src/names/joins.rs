@@ -214,7 +214,7 @@ impl<'a> Body<'a, '_> {
             self.graph.stop(end, node);
             return;
         };
-        if !self.graph.jump(end, header) {
+        if !self.graph.jump_back(end, header) {
             return;
         }
         // The first undo entry is the type at the header. Unchanged slots

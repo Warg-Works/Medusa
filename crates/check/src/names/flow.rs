@@ -2,7 +2,7 @@
 
 use super::{
     Body,
-    access::{Access, Effects},
+    access::{Access, Effects, Note},
     child,
     context::function_values,
     declaration_name, nodes,
@@ -25,11 +25,16 @@ use syntax::{Node, NodeKind};
 pub(super) type BlockId = usize;
 
 /// A block's successors or the reason control leaves it.
-#[allow(dead_code)]
-enum Exit {
+pub(super) enum Exit {
     Jump(BlockId),
-    Branch { yes: BlockId, no: BlockId },
+    Branch {
+        yes: BlockId,
+        no: BlockId,
+        condition: Option<Range<u32>>,
+    },
+    #[allow(dead_code)]
     Return(Range<u32>),
+    #[allow(dead_code)]
     Stop(Range<u32>),
     Fallthrough,
 }
@@ -60,25 +65,32 @@ pub(super) enum GraphEntry {
         block: BlockId,
         body: usize,
     },
-    #[allow(dead_code)]
     Leave(ScopeExit),
+    Assignment(AssignmentMark),
     AfterCall {
         site: usize,
         block: BlockId,
     },
     Access {
         access: Access,
-        #[allow(dead_code)]
         block: BlockId,
+        note: Option<Note>,
     },
 }
 
+/// The type walk needs the address first; execution needs the value first.
+pub(super) enum AssignmentMark {
+    Address,
+    Value,
+    End,
+}
+
 /// An edge's cleanup point, before the flow leaves these bindings behind.
-#[allow(dead_code)]
 pub(super) struct ScopeExit {
-    block: BlockId,
+    pub(super) block: BlockId,
+    #[allow(dead_code)]
     range: Range<u32>,
-    bindings: Vec<Range<u32>>,
+    pub(super) bindings: Vec<Range<u32>>,
 }
 
 /// Operations whose types, uses or run-time checks matter to later analyses.
@@ -103,11 +115,13 @@ struct Block {
 /// The retained graph of a checked body. It owns spans, not syntax borrows.
 pub(crate) struct Graph {
     blocks: Vec<Block>,
-    operations: Vec<GraphEntry>,
+    pub(super) operations: Vec<GraphEntry>,
     pub(super) inline: bool,
     pub(super) function: Option<u32>,
     pub(super) readiness: Readiness,
     captures: Vec<Access>,
+    runtime_jumps: Vec<(BlockId, BlockId)>,
+    pub(super) back_edges: HashSet<BlockId>,
 }
 
 impl Graph {
@@ -175,7 +189,8 @@ impl Graph {
     }
 
     pub(super) fn attach_accesses(&mut self, effects: &mut Effects, source: &str) {
-        for entry in std::mem::take(&mut self.operations) {
+        let entries = self.runtime_order();
+        for entry in entries {
             let attached = match &entry {
                 GraphEntry::Recorded(op) => {
                     let id = match op.site {
@@ -217,9 +232,39 @@ impl Graph {
             };
             self.operations.push(entry);
             if let Some((access, block)) = attached {
-                self.operations.push(GraphEntry::Access { access, block });
+                let note = effects.notes.remove(&access.range);
+                self.operations.push(GraphEntry::Access {
+                    access,
+                    block,
+                    note,
+                });
             }
         }
+    }
+
+    fn runtime_order(&mut self) -> Vec<GraphEntry> {
+        for (from, to) in self.runtime_jumps.drain(..) {
+            self.blocks[from].exit = Exit::Jump(to);
+        }
+        let mut frames = Vec::new();
+        let mut ordered = Vec::with_capacity(self.operations.len());
+        for entry in std::mem::take(&mut self.operations) {
+            match entry {
+                GraphEntry::Assignment(AssignmentMark::Address) => {
+                    frames.push((ordered.len(), Vec::new()));
+                }
+                GraphEntry::Assignment(AssignmentMark::Value) => {
+                    let (start, address) = frames.last_mut().expect("start of assignment");
+                    *address = ordered.split_off(*start);
+                }
+                GraphEntry::Assignment(AssignmentMark::End) => {
+                    let (_, address) = frames.pop().expect("assignment with an address");
+                    ordered.extend(address);
+                }
+                entry => ordered.push(entry),
+            }
+        }
+        ordered
     }
 
     pub(super) fn capture_reads(&mut self, range: &Range<u32>, prior: &[(Range<u32>, Self)]) {
@@ -271,6 +316,7 @@ impl Graph {
                     self.operations.push(GraphEntry::Access {
                         access: access.clone(),
                         block,
+                        note: None,
                     });
                 }
             }
@@ -291,7 +337,13 @@ impl Graph {
             function: None,
             readiness: Readiness::default(),
             captures: Vec::new(),
+            runtime_jumps: Vec::new(),
+            back_edges: HashSet::new(),
         }
+    }
+
+    pub(super) fn exits(&self) -> impl ExactSizeIterator<Item = &Exit> {
+        self.blocks.iter().map(|block| &block.exit)
     }
 
     fn block(&mut self, component: BlockId, entered: bool) -> BlockId {
@@ -338,10 +390,20 @@ impl Graph {
         accepted
     }
 
+    pub(super) fn jump_back(&mut self, from: BlockId, to: BlockId) -> bool {
+        self.back_edges.insert(from);
+        self.jump(from, to)
+    }
+
+    pub(super) fn runtime_jump(&mut self, from: BlockId, to: BlockId) {
+        self.runtime_jumps.push((from, to));
+    }
+
     pub(super) fn branch(
         &mut self,
         from: Option<BlockId>,
         truth: Option<bool>,
+        condition: Option<Node<'_>>,
     ) -> (Option<BlockId>, Option<BlockId>) {
         let Some(from) = from else {
             return (None, None);
@@ -359,7 +421,11 @@ impl Graph {
         let no = self.target(from);
         self.incoming(from, yes);
         self.incoming(from, no);
-        self.blocks[from].exit = Exit::Branch { yes, no };
+        self.blocks[from].exit = Exit::Branch {
+            yes,
+            no,
+            condition: condition.map(|node| node.range()),
+        };
         (Some(yes), Some(no))
     }
 
@@ -405,6 +471,7 @@ impl Graph {
                 Some(
                     entry @ (GraphEntry::Closure { .. }
                     | GraphEntry::Leave(_)
+                    | GraphEntry::Assignment(_)
                     | GraphEntry::AfterCall { .. }
                     | GraphEntry::Access { .. }),
                 ) => {

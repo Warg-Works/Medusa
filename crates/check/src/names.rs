@@ -34,6 +34,7 @@ mod joins;
 mod literals;
 mod members;
 mod methods;
+mod moves;
 mod multiple;
 mod readiness;
 mod rules;
@@ -317,6 +318,7 @@ pub(super) fn check(
         }));
     if ownership {
         readiness::resolve(checked, syntax_errors);
+        moves::check(source, checked);
     }
     checked.types = types.into_table();
 }
@@ -950,6 +952,14 @@ impl<'a, 'b> Body<'a, 'b> {
                             Closure => None,
                             _ => levels.last().and_then(|frame| frame.function),
                         };
+                        let path = values::Path::new(
+                            node,
+                            entry,
+                            self,
+                            match_suite,
+                            guard_miss,
+                            multiple.is_none(),
+                        );
                         levels.push(Frame {
                             node,
                             children: evaluation_children(
@@ -978,7 +988,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             comprehension,
                             multiple,
                             place_only,
-                            path: values::Path::new(node, entry, self, match_suite, guard_miss),
+                            path,
                         });
                     }
                 }
