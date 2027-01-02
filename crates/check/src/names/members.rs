@@ -425,10 +425,18 @@ impl<'a> Postfix<'a> {
 
     fn constant_list_write(&self, body: &Body<'a, '_>) -> Option<super::writes::ConstantPlace<'a>> {
         let place = self.constant?;
-        let receiver = self.receiver_shape(body)?;
-        let method = methods::lookup(body.types, receiver, self.member?.text())?;
-        (body.types.list_element(&receiver).is_some() && method.receiver == methods::Access::Write)
-            .then_some(place)
+        let name = self.member?.text();
+        let receiver = self.receiver_shape(body);
+        if let Some(ty) = receiver.filter(|ty| !body.types.same(*ty, body.types.open_part())) {
+            body.types.list_element(&ty)?;
+        } else {
+            // An indexed element of an open constant list may not have a type yet.
+            self.pending?;
+            if !body.inference.is_open_list(place.pending?) {
+                return None;
+            }
+        }
+        (methods::list_method(name)?.receiver == methods::Access::Write).then_some(place)
     }
 
     fn receiver_shape(&self, body: &Body<'a, '_>) -> Option<ValueType> {

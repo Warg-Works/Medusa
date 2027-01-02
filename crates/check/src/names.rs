@@ -466,6 +466,7 @@ struct Frame<'a, 'b, I> {
     match_subject: Option<Node<'a>>,
     comprehension: Option<collections::Comprehension<'a>>,
     multiple: Option<multiple::Multiple<'a>>,
+    place_only: bool,
     path: values::Path<'a>,
 }
 
@@ -553,9 +554,9 @@ impl<'a, 'b> Body<'a, 'b> {
     fn check_uses(&mut self, declaration: Node<'a>) {
         use NodeKind::*;
         let mut levels: Vec<Frame<'a, 'b, _>> = Vec::new();
-        let mut next = Some((declaration, None::<context::Expected>, 0));
+        let mut next = Some((declaration, None::<context::Expected>, 0, false));
         loop {
-            if let Some((node, expected, entry)) = next.take() {
+            if let Some((node, expected, entry, place_only)) = next.take() {
                 self.block = entry;
                 if let Some(parent) = levels.last() {
                     let enclosing = levels.iter().rev().nth(1).map(|frame| frame.node);
@@ -591,6 +592,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 match node.kind() {
                     Name => {
                         let name = node.text();
+                        let mut identity = None;
                         if self.reject_non_value_use(node, levels.last().map(|frame| frame.node))
                             || (self.local(name).is_none()
                                 && !self.headers.contains_key(name)
@@ -598,6 +600,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         {
                             // Its own diagnostic is the answer for this occurrence.
                         } else if let Some(binding) = self.local(name) {
+                            identity = binding.origin;
                             let known = binding.known;
                             let origin = binding.type_origin.or(binding.origin);
                             let state = binding.state.clone();
@@ -636,6 +639,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                 self.read_callable(node, levels.last().map(|frame| frame.node));
                             }
                         } else if let Some(header) = self.headers.get(name) {
+                            identity = Some(header.first);
                             let known = header.known;
                             self.origins.insert(node.id(), header.first);
                             let signature = self.named_signature(node);
@@ -695,9 +699,10 @@ impl<'a, 'b> Body<'a, 'b> {
                             );
                         }
                         self.states.expect(node);
-                        let binding = self.origins.get(&node.id()).map(|name| name.range().start);
                         self.observe_expression(node);
-                        self.evaluate(node, binding);
+                        if !place_only {
+                            self.evaluate(node, identity.map(|name| name.range().start));
+                        }
                         if let Some(parent) = levels.last_mut() {
                             parent.path.completed(self, parent.node, node, Some(entry));
                         }
@@ -953,6 +958,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             match_subject,
                             comprehension,
                             multiple,
+                            place_only,
                             path: values::Path::new(node, entry, self, match_suite, guard_miss),
                         });
                     }
@@ -966,9 +972,7 @@ impl<'a, 'b> Body<'a, 'b> {
             if frame.pattern.as_ref().is_some_and(|pattern| pattern.ready) {
                 let pattern = frame.pattern.take().expect("a pending loop pattern");
                 let iterable = pattern.iterable;
-                if let Some(block) = frame.path.end {
-                    self.block = block;
-                }
+                self.block = frame.path.end.unwrap_or_else(|| self.graph.detached());
                 let inputs = self.open_inputs([iterable]);
                 let item = if frame.node.kind() == NodeKind::For
                     && let Some(input) = self.inference_input(iterable)
@@ -1018,7 +1022,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 && let Some(place) = multiple.next_place(self, frame.path.end)
             {
                 let entry = frame.path.enter(self, frame.node, place);
-                next = Some((place, None, entry));
+                next = Some((place, None, entry, true));
                 continue;
             }
             match child {
@@ -1049,7 +1053,15 @@ impl<'a, 'b> Body<'a, 'b> {
                         .or_else(|| frame.call.as_mut().and_then(|call| call.context(node)))
                         .or_else(|| self.fixed_assignment_context(frame.node, node));
                     let entry = frame.path.enter(self, frame.node, node);
-                    next = Some((node, expected, entry));
+                    if frame.node.kind() == For && node.kind() == Suite {
+                        self.initialize_iteration(entry);
+                    }
+                    let place_only = frame.place_only && frame.node.kind() == Paren
+                        || frame.node.kind() == Assignment
+                            && context::assignment(frame.node).is_some_and(|(target, op, _)| {
+                                op.text() == "=" && target.id() == node.id()
+                            });
+                    next = Some((node, expected, entry, place_only));
                 }
                 Some(_) => {}
                 None => {
@@ -1117,8 +1129,33 @@ impl<'a, 'b> Body<'a, 'b> {
                                 reachable,
                                 frame.comprehension,
                             );
+                            if kind != Loop
+                                && value_expression(frame.node)
+                                && !frame.place_only
+                                && frame.outer_graph.is_none()
+                            {
+                                self.evaluate(frame.node, None);
+                            }
                         }
                         self.save_callable_expression(frame.node);
+                    }
+                    if frame.scope
+                        && let Some(block) = end
+                    {
+                        let for_suite = kind == Suite
+                            && levels
+                                .last()
+                                .is_some_and(|parent| parent.node.kind() == For);
+                        let count = 1 + usize::from(for_suite);
+                        let range = frame.node.range();
+                        let at = if kind == Function {
+                            context::function_values(frame.node)
+                                .1
+                                .map_or(range.end..range.end, |value| value.range())
+                        } else {
+                            range.end..range.end
+                        };
+                        self.leave_scopes(block, at, self.scopes.len() - count);
                     }
                     end = end.and_then(|block| self.finish_edge(frame.node, frame.function, block));
                     if end.is_none() && frame.outer_graph.is_none() {
@@ -1137,11 +1174,21 @@ impl<'a, 'b> Body<'a, 'b> {
                     }
                     self.settle_open_types();
                     if let Some(outer) = frame.outer_graph {
-                        let graph = std::mem::replace(&mut self.graph, outer.graph);
+                        let mut graph = std::mem::replace(&mut self.graph, outer.graph);
+                        let inline = value_expression(frame.node);
+                        graph.inline = inline;
+                        let body = self.checked.bodies.len();
                         self.checked.bodies.push((frame.node.range(), graph));
                         self.block = outer.block;
                         self.first_join = outer.first_join;
                         self.first_scope = outer.first_scope;
+                        if inline {
+                            self.graph_entry(flow::GraphEntry::Closure {
+                                block: outer.block,
+                                body,
+                            });
+                            self.evaluate(frame.node, None);
+                        }
                         end = Some(outer.block);
                     }
                     if let Some(parent) = levels.last_mut() {
@@ -1836,7 +1883,6 @@ impl<'a, 'b> Body<'a, 'b> {
             self.states.set(node, TypeState::Never);
             if value_expression(node) {
                 self.states.expect(node);
-                self.evaluate(node, None);
             }
             return;
         }
@@ -2001,9 +2047,6 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         if value_expression(node) {
             self.states.expect(node);
-            if node.kind() != NodeKind::Loop {
-                self.evaluate(node, None);
-            }
         } else if matches!(self.states.at(node), TypeState::Missing) {
             self.states.set(node, TypeState::NoValue);
         }

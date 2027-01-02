@@ -118,6 +118,14 @@ pub(super) fn lookup(types: &TypeNames<'_>, ty: ValueType, name: &str) -> Option
     } else {
         return None;
     };
+    family_method(family, name)
+}
+
+pub(super) fn list_method(name: &str) -> Option<Method> {
+    family_method("list", name)
+}
+
+fn family_method(family: &str, name: &str) -> Option<Method> {
     use Access::{Read, Write};
     use Ty::*;
     Some(match (family, name) {
@@ -204,6 +212,10 @@ impl Method {
 impl<'a> Call<'a> {
     /// A valid insertion into an open list gives its item type in evaluation order.
     pub(super) fn supply_evidence(&self, body: &mut Body<'a, '_>, receiver: Pending) {
+        if let Some(module) = self.method.later {
+            body.inference.list_may_need(receiver, module);
+            return;
+        }
         for &(parameter, value) in &self.arguments {
             if parameter.access != Access::Owned {
                 continue;

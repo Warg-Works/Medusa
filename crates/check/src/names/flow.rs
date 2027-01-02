@@ -43,6 +43,22 @@ pub(super) enum OperationType {
 pub(super) enum GraphEntry {
     Recorded(Operation),
     Waiting(Pending),
+    /// The closure value is made here; the body has independent control flow.
+    Closure {
+        #[allow(dead_code)]
+        block: BlockId,
+        body: usize,
+    },
+    #[allow(dead_code)]
+    Leave(ScopeExit),
+}
+
+/// An edge's cleanup point, before the flow leaves these bindings behind.
+#[allow(dead_code)]
+pub(super) struct ScopeExit {
+    block: BlockId,
+    range: Range<u32>,
+    bindings: Vec<Range<u32>>,
 }
 
 /// Operations whose types, uses or run-time checks matter to later analyses.
@@ -68,6 +84,7 @@ struct Block {
 pub(crate) struct Graph {
     blocks: Vec<Block>,
     operations: Vec<GraphEntry>,
+    pub(super) inline: bool,
 }
 
 impl Graph {
@@ -75,28 +92,41 @@ impl Graph {
         !self.operations.is_empty()
     }
 
-    pub(crate) fn recorded<'g>(&'g self, types: &'g Table) -> impl Iterator<Item = Recorded> + 'g {
-        self.operations.iter().filter_map(move |entry| {
-            let GraphEntry::Recorded(operation) = entry else {
-                return None;
-            };
-            let OperationType::Resolved(ty) = &operation.ty else {
-                return None;
-            };
-            Some(Recorded {
-                range: operation.source.clone(),
-                kind: match operation.kind {
-                    OperationKind::Evaluate => "evaluate",
-                    OperationKind::Declare => "declare",
-                    OperationKind::Assign => "assign",
-                    OperationKind::Retype => "retype",
-                    OperationKind::Write => "write",
-                    OperationKind::Guard => "guard",
-                },
-                id: ty.map(|ty| types.canonical(ty)),
-                ty: ty.map(|ty| types.display(ty).to_string()),
-            })
-        })
+    pub(crate) fn recorded(bodies: &[(Range<u32>, Self)], types: &Table) -> Vec<Recorded> {
+        let mut recorded = Vec::new();
+        for (_, root) in bodies.iter().filter(|(_, graph)| !graph.inline) {
+            let mut frames = vec![root.operations.iter()];
+            while let Some(entries) = frames.last_mut() {
+                match entries.next() {
+                    Some(GraphEntry::Closure { body, .. }) => {
+                        frames.push(bodies[*body].1.operations.iter());
+                    }
+                    Some(GraphEntry::Recorded(operation)) => {
+                        let OperationType::Resolved(ty) = operation.ty else {
+                            continue;
+                        };
+                        recorded.push(Recorded {
+                            range: operation.source.clone(),
+                            kind: match operation.kind {
+                                OperationKind::Evaluate => "evaluate",
+                                OperationKind::Declare => "declare",
+                                OperationKind::Assign => "assign",
+                                OperationKind::Retype => "retype",
+                                OperationKind::Write => "write",
+                                OperationKind::Guard => "guard",
+                            },
+                            id: ty.map(|ty| types.canonical(ty)),
+                            ty: ty.map(|ty| types.display(ty).to_string()),
+                        });
+                    }
+                    Some(GraphEntry::Waiting(_) | GraphEntry::Leave(_)) => {}
+                    None => {
+                        frames.pop();
+                    }
+                }
+            }
+        }
+        recorded
     }
     pub(super) fn new() -> Self {
         Self {
@@ -107,6 +137,7 @@ impl Graph {
                 exit: Exit::Fallthrough,
             }],
             operations: Vec::new(),
+            inline: false,
         }
     }
 
@@ -218,6 +249,9 @@ impl Graph {
                         frames.push(entries.into_iter());
                     }
                 }
+                Some(entry @ (GraphEntry::Closure { .. } | GraphEntry::Leave(_))) => {
+                    self.operations.push(entry);
+                }
                 None => {
                     frames.pop();
                 }
@@ -257,11 +291,13 @@ impl<'a> Body<'a, '_> {
                 {
                     self.check_return(function, node, nodes(node).next(), false);
                 }
+                self.leave_scopes(block, node.range(), self.first_scope);
                 self.graph.returned(block, node);
                 None
             }
             Break | Continue => {
                 if let Some(index) = self.loop_index(self.first_join) {
+                    self.leave_scopes(block, node.range(), self.loop_scope_depth(index));
                     self.save_loop_edge(index, node, block);
                 } else {
                     self.graph.stop(block, node);
@@ -306,6 +342,42 @@ impl<'a> Body<'a, '_> {
         match self.late_slot {
             Some(slot) => self.late_operations.entry(slot).or_default().push(entry),
             None => self.graph.operations.push(entry),
+        }
+    }
+
+    pub(super) fn initialize_iteration(&mut self, block: BlockId) {
+        let scope = self.scopes.last().expect("for scope");
+        let mut names: Vec<_> = scope
+            .values()
+            .filter_map(|binding| binding.origin)
+            .collect();
+        names.sort_unstable_by_key(|name| name.range().start);
+        self.block = block;
+        for name in names {
+            let range = name.range();
+            self.operation(
+                OperationKind::Assign,
+                range.clone(),
+                Some(range.start),
+                OperationType::At(Site::Binding(range.start)),
+            );
+        }
+    }
+
+    pub(super) fn leave_scopes(&mut self, block: BlockId, range: Range<u32>, depth: usize) {
+        let mut bindings: Vec<_> = self.scopes[depth..]
+            .iter()
+            .flat_map(|scope| scope.values())
+            .filter(|binding| binding.kind != super::BindingKind::TypeParameter)
+            .filter_map(|binding| Some(binding.origin?.range()))
+            .collect();
+        if !bindings.is_empty() {
+            bindings.sort_unstable_by_key(|name| name.start);
+            self.graph_entry(GraphEntry::Leave(ScopeExit {
+                block,
+                range,
+                bindings,
+            }));
         }
     }
 

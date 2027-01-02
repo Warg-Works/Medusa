@@ -66,10 +66,7 @@ impl Checked {
 
     /// Return operations in graph order across the checked bodies.
     pub fn operations(&self) -> Vec<Recorded> {
-        self.bodies
-            .iter()
-            .flat_map(|(_, graph)| graph.recorded(&self.types))
-            .collect()
+        names::Graph::recorded(&self.bodies, &self.types)
     }
 
     /// Return the canonical type of the name or literal covering this byte.

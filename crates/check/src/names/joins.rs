@@ -167,6 +167,10 @@ impl<'a> Body<'a, '_> {
             .find(|&index| self.joins[index].loop_edges.is_some())
     }
 
+    pub(super) fn loop_scope_depth(&self, index: usize) -> usize {
+        self.joins[index].scope_count
+    }
+
     pub(super) fn loop_carries_callable(&self, scope: usize) -> bool {
         self.joins[self.first_join..]
             .iter()
