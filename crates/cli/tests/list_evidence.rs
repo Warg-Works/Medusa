@@ -10,7 +10,7 @@ use occurrences::types;
 use places::{later, undecided};
 use semantics::{Example, accepts};
 
-const DECLARATIONS: &str = "record P:\n    xs: list[int]\n\nenum E:\n    A\n    B(xs: list[int])\n\nfn id[T](x: T) -> T = x\nfn g[T](a: list[T]) -> int = 1\nfn h(a: list[int]) -> int = 1\nfn h(a: str) -> int = 2\n";
+const DECLARATIONS: &str = "record P:\n    xs: list[int]\n\nenum E:\n    A\n    B(xs: list[int])\n\nfn id[T](x: T) -> T = x\nfn g[T](a: list[T]) -> int = 1\nfn h(a: list[int]) -> int = 1\nfn h(a: str) -> int = 2\nfn less(a: int, b: int) -> bool = a < b\n";
 
 fn body(lines: &str) -> String {
     let mut source = format!("{DECLARATIONS}fn f():\n");
@@ -80,8 +80,9 @@ fn undecided_list(lines: &str, modules: &[&str]) {
 #[test]
 fn an_undecided_use_is_no_missing_evidence() {
     undecided_list("x.append(id(3))", &["M7"]);
-    undecided_list("x.extend([1])", &["M8", "M11"]);
-    undecided_list("x.insert(0, 1)", &["M8", "M11"]);
+    undecided_list("x.extend(id([1]))", &["M7"]);
+    undecided_list("x.insert(0, id(3))", &["M7"]);
+    undecided_list("x.sort_by(less)", &["M10"]);
     undecided_list("_ = P(x)", &["M6"]);
     undecided_list("_ = g(x)", &["M7"]);
     undecided_list("_ = h(x)", &["M10"]);
@@ -99,6 +100,8 @@ fn typed_evidence_wins_wherever_it_stands() {
         "x = []\nx.append(id(3))\nx.append(\"a\")\n«n»: int = x[0]",
         "x = []\nx.append(\"a\")\nx.append(id(3))\n«n»: int = x[0]",
         "x = []\n_ = P(x)\nx.append(\"a\")\n«n»: int = x[0]",
+        "x = []\nx.append(id(3))\nx.extend([\"a\"])\n«n»: int = x[0]",
+        "x = []\nx.append(id(3))\nx.insert(0, \"a\")\n«n»: int = x[0]",
     ] {
         let found = at(&body(lines), &["M2030"]);
         assert!(found[0].words().contains("str"), "{}", found[0].words());

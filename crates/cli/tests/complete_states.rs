@@ -64,7 +64,9 @@ fn what_follows_from_an_undecided_value_is_listed_too() {
         "M7",
     );
     later(&format!("{ID}fn f():\n    _ = «id(3).name»\n"), "M7");
-    later("fn f(text: str):\n    _ = «text.split(\",\")[0]»\n", "M8");
+    later("fn f(xs: list[float]):\n    _ = «mean(xs) + 1.0»\n", "M8");
+    later("fn f(s: set[int]):\n    _ = «s.union(s).copy()»\n", "M11");
+    nothing("fn f(text: str):\n    _ = text.split(\",\")[0]\n");
 }
 
 #[test]

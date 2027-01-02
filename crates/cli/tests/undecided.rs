@@ -88,11 +88,10 @@ fn a_generic_call_waits_for_generics() {
 }
 
 #[test]
-fn a_method_of_a_text_waits_for_the_library() {
-    later(
-        "fn f(text: str):\n    «text.split(\",\")»\n",
-        &["M8", "M11"],
-    );
+fn a_form_of_the_library_waits_until_it_has_its_type() {
+    nothing("fn f(text: str):\n    text.split(\",\")\n");
+    later("fn f(d: dict[str, int]):\n    «d.keys()»\n", &["M11"]);
+    later("fn f(xs: list[float]):\n    «mean(xs)»\n", &["M8"]);
 }
 
 #[test]
