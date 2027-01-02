@@ -14,6 +14,14 @@ use std::{
 };
 use syntax::{Node, NodeKind};
 
+/// Whether an access copies, moves, or needs a later module to decide.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Copying {
+    Copy,
+    Move,
+    Wait(&'static str),
+}
+
 pub(in crate::names) fn check_copy_contracts(
     source: &Arc<Source>,
     root: Node<'_>,
@@ -70,7 +78,7 @@ pub(in crate::names) fn check_copy_contracts(
                             || types.failed_type_name(part.text())
                     })
                     && let Some(ty) = types.annotation(ty_node)
-                    && !copyable(types, records, &mut cache, ty)
+                    && copying(types, records, &mut cache, ty) == Copying::Move
                 {
                     let written = ty_node.text();
                     let label = name.map_or_else(
@@ -105,17 +113,18 @@ pub(in crate::names) fn check_copy_contracts(
     }
 }
 
-pub(super) fn copyable(
+pub(super) fn copying(
     types: &TypeNames<'_>,
     records: &Records<'_>,
-    cache: &mut HashMap<ValueType, bool>,
+    cache: &mut HashMap<ValueType, Copying>,
     ty: ValueType,
-) -> bool {
+) -> Copying {
     if let Some(&answer) = cache.get(&ty) {
         return answer;
     }
     let mut work = vec![ty];
     let mut seen = HashSet::new();
+    let mut answer = Copying::Copy;
     while let Some(part) = work.pop() {
         if !seen.insert(part) {
             continue;
@@ -134,6 +143,26 @@ pub(super) fn copyable(
             work.push(base);
             continue;
         }
+        let waits = if types.is_enum(&part) {
+            Some("M6")
+        } else {
+            types.generic_nominal_head(&part).and_then(|head| {
+                let base = types.named(&head);
+                if types.is_enum(&base) {
+                    Some("M6")
+                } else {
+                    records.is_record(&base).then_some("M7")
+                }
+            })
+        };
+        if let Some(module) = waits {
+            // A later part may still force the whole value to move.
+            answer = Copying::Wait(match answer {
+                Copying::Wait(earlier) => earlier.min(module),
+                _ => module,
+            });
+            continue;
+        }
         match types.rule_parts(&part) {
             RuleParts::Option(item) => work.push(item),
             RuleParts::Union(items) => work.extend(items),
@@ -144,12 +173,12 @@ pub(super) fn copyable(
                 {
                     work.extend(parts);
                 } else {
-                    cache.insert(ty, false);
-                    return false;
+                    cache.insert(ty, Copying::Move);
+                    return Copying::Move;
                 }
             }
         }
     }
-    cache.insert(ty, true);
-    true
+    cache.insert(ty, answer);
+    answer
 }

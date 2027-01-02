@@ -1,6 +1,6 @@
 //! Tie a missing `move` to its matched parameter or field and offer a source edit.
 
-use super::{Dependency, Lowering, Note, Root, Use};
+use super::{Copying, Dependency, Lowering, Note, Root, Use};
 use crate::names::flow::{Exit, Graph, GraphEntry};
 use report::{Diagnostic, Edit, Source, Span};
 use std::{
@@ -57,7 +57,8 @@ impl<'a> Lowering<'_, 'a, '_> {
         let Ok(ty) = self.body.type_state(argument).answer() else {
             return;
         };
-        let copy = self.copyable(ty);
+        let copying = self.copying(ty);
+        let copy = copying == Copying::Copy;
         if !copy {
             self.judged_arguments.insert(argument.id());
         }
@@ -80,7 +81,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                     }
                 }
             }
-            if copy || origin.gives() {
+            if copy {
                 continue;
             }
             let site = if origin.chosen {
@@ -93,6 +94,16 @@ impl<'a> Lowering<'_, 'a, '_> {
             } else {
                 argument.range()
             };
+            if destination.is_some()
+                && !matches!(role, Use::Inferred)
+                && let Copying::Wait(module) = copying
+            {
+                self.waiting_take(site, written, module);
+                continue;
+            }
+            if origin.gives() {
+                continue;
+            }
             self.effects.handover_sites.insert(site.id());
             if let Some(callee) = callee {
                 self.effects

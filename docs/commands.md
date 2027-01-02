@@ -151,9 +151,16 @@ fn main():
   changes the value of the caller, `copy` changes a local copy of a number or
   `bool`, and `owned` takes the value over. Without `write`, `add_score` is
   refused with `M3106`.
+- **Function values and closures.** A named function may infer that it takes a
+  parameter. To use that function as a value, declare the parameter `owned`
+  explicitly (`M3113`). A closure must declare `owned` on a parameter it takes.
 - **Loops.** `for row in rows` lends each row: `row.append(0)` changes `rows`,
   but `row` cannot be moved elsewhere. `for row in move rows` hands each row
   over.
+- **Slices.** An inline slice such as `xs[0 to 2]` has the permissions of `xs`.
+  A declared `slice[T]` only allows reads. Use `slice[write T]` to permit
+  changes through the view, as long as the storage it comes from also allows
+  changes.
 
 A function with a name or type error gets no ownership messages. Correct that
 error first, and more messages can appear.
@@ -176,6 +183,11 @@ Parts of the language are not checked yet, and `check` says nothing about them:
   holds for a function that hands a value, without `move`, to a parameter of
   such a function that has no `write`, `copy` or `owned`. `check` does not name
   the functions that it left out.
+- Ownership in a function that binds an owning value in a `match` pattern,
+  changes through a slice held in a local variable, or takes a value whose
+  copyability is not decided yet (such as an enum or a generic record).
+  Reading a value whose copyability is undecided does not by itself leave
+  the function unchecked.
 
 ## `build` and `run`
 

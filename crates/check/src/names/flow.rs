@@ -258,6 +258,11 @@ impl Graph {
                         Some(Site::Expression(id)) => Some(id),
                         _ => None,
                     };
+                    if let Some(wait) = id.and_then(|id| effects.waiting_takes.remove(&id))
+                        && self.reachable(op.block)
+                    {
+                        self.readiness.leave_out(wait);
+                    }
                     let denial_site = id.or_else(|| {
                         matches!(op.kind, OperationKind::Assign | OperationKind::Retype)
                             .then(|| effects.denied_bindings.remove(&op.source.start))

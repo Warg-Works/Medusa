@@ -46,6 +46,10 @@ impl<'a> Records<'a> {
         self.0.contains_key(ty)
     }
 
+    pub(super) fn is_record(&self, ty: &ValueType) -> bool {
+        self.0.get(ty).is_some_and(|record| !record.component)
+    }
+
     pub(super) fn destructor(&self, ty: ValueType) -> Option<Range<u32>> {
         self.0.get(&ty)?.destructor.clone()
     }

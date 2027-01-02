@@ -24,6 +24,7 @@ mod copying;
 pub(super) mod handover;
 mod lending;
 mod origins;
+use copying::Copying;
 pub(super) use copying::check_copy_contracts;
 use lending::ChangeKind;
 use origins::{Origin, Root};
@@ -162,6 +163,7 @@ pub(super) struct Effects {
     pub(super) change_sources: HashMap<usize, Vec<u32>>,
     pub(super) value_references: HashMap<usize, ValueReference>,
     pub(super) obstacles: Vec<Undecided>,
+    pub(super) waiting_takes: HashMap<usize, Undecided>,
     pub(super) notes: HashMap<usize, Note>,
     pub(super) denied: HashMap<usize, Vec<report::Diagnostic>>,
     pub(super) denied_bindings: HashMap<u32, usize>,
@@ -294,7 +296,7 @@ impl<'a> Body<'a, '_> {
 struct Lowering<'walk, 'a, 'b> {
     body: &'walk Body<'a, 'b>,
     effects: &'walk mut Effects,
-    copies: HashMap<ValueType, bool>,
+    copies: HashMap<ValueType, Copying>,
     lending: lending::Lending<'a>,
     judged_arguments: HashSet<usize>,
     directly_called: HashSet<usize>,
@@ -355,7 +357,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                     continue;
                 }
                 let kind = if ty == ValueType::NEVER
-                    || self.copyable(ty)
+                    || self.copying(ty) != Copying::Move
                     || ["slice", "ref"]
                         .iter()
                         .any(|head| types.has_head(&ty, head))
@@ -731,12 +733,14 @@ impl<'a> Lowering<'_, 'a, '_> {
                 .into_iter()
                 .enumerate()
                 .map(|(index, ty)| {
-                    let kind = if self.copyable(ty) {
-                        "copy"
-                    } else if self.deny_take(&place, ty, true) {
-                        "read"
-                    } else {
-                        "move"
+                    let kind = match self.copying(ty) {
+                        Copying::Copy => "copy",
+                        Copying::Wait(module) => {
+                            self.waiting_take(node, place.at().clone(), module);
+                            "read"
+                        }
+                        Copying::Move if self.deny_take(&place, ty, true) => "read",
+                        Copying::Move => "move",
                     };
                     Access {
                         range: place.at().clone(),
@@ -1120,6 +1124,13 @@ impl<'a> Lowering<'_, 'a, '_> {
         for origin in origins {
             let at = if origin.chosen { origin.site } else { node };
             let place = origin.access_place(at, &written);
+            if matches!(role, Use::Take | Use::Unpack | Use::Move)
+                && let Some(ty) = ty
+                && let Copying::Wait(module) = self.copying(ty)
+            {
+                self.waiting_take(at, written.clone(), module);
+                continue;
+            }
             if matches!(
                 role,
                 Use::Change | Use::Update | Use::Address { store: true }
@@ -1266,7 +1277,19 @@ impl<'a> Lowering<'_, 'a, '_> {
     }
 
     fn copyable(&mut self, ty: ValueType) -> bool {
-        copying::copyable(self.body.types, self.body.records, &mut self.copies, ty)
+        self.copying(ty) == Copying::Copy
+    }
+
+    fn copying(&mut self, ty: ValueType) -> Copying {
+        copying::copying(self.body.types, self.body.records, &mut self.copies, ty)
+    }
+
+    fn waiting_take(&mut self, site: Node<'_>, range: Range<u32>, module: &'static str) {
+        self.effects
+            .waiting_takes
+            .entry(site.id())
+            .and_modify(|reason| reason.module = reason.module.min(module))
+            .or_insert(Undecided { range, module });
     }
 }
 
