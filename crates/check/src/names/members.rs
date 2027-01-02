@@ -24,6 +24,7 @@ struct Record<'a> {
     bases: Vec<ValueType>,
     selective: bool,
     component: bool,
+    destructor: Option<Range<u32>>,
 }
 
 /// Only an unambiguous inherited field can be checked before M6.
@@ -43,6 +44,10 @@ struct Member<'a> {
 impl<'a> Records<'a> {
     pub(super) fn has_type(&self, ty: &ValueType) -> bool {
         self.0.contains_key(ty)
+    }
+
+    pub(super) fn destructor(&self, ty: ValueType) -> Option<Range<u32>> {
+        self.0.get(&ty)?.destructor.clone()
     }
 
     pub(super) fn copy_fields(&self, ty: &ValueType) -> Option<Vec<ValueType>> {
@@ -144,6 +149,7 @@ impl<'a> Records<'a> {
                 continue;
             }
             let mut fields = HashMap::new();
+            let mut destructor = None;
             let mut selective = false;
             let bases = if record.kind() == NodeKind::Record {
                 nodes(record)
@@ -210,6 +216,13 @@ impl<'a> Records<'a> {
                     }
                     Some(member) if member.kind() == NodeKind::Function => {
                         if let Some(name) = declaration_name(member) {
+                            if record.kind() == NodeKind::Component
+                                && name.text() == "drop"
+                                && let Some(keyword) =
+                                    words(member).find(|word| word.text() == "fn")
+                            {
+                                destructor = Some(keyword.range().start..name.range().end);
+                            }
                             fields.entry(name.text()).or_insert(Member {
                                 ty: None,
                                 name,
@@ -235,6 +248,7 @@ impl<'a> Records<'a> {
                     bases,
                     selective,
                     component: record.kind() == NodeKind::Component,
+                    destructor,
                 },
             );
         }

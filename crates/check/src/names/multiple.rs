@@ -146,6 +146,13 @@ impl<'a> Multiple<'a> {
         self.values[0].range().start
     }
 
+    pub(super) fn unpacked_value(&self) -> Option<usize> {
+        let [value] = self.values.as_slice() else {
+            return None;
+        };
+        (self.targets.len() > 1 || grouped(self.targets[0])).then_some(value.id())
+    }
+
     pub(super) fn context(&self, body: &Body<'a, '_>, value: Node<'a>) -> Option<Expected> {
         if self.values.len() != self.targets.len() {
             return None;

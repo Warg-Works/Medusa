@@ -48,9 +48,9 @@ struct State {
 }
 
 impl State {
-    fn entry(bindings: usize, moves: usize) -> Self {
+    fn entry(bindings: usize, places: usize, moves: usize) -> Self {
         Self {
-            live: vec![u64::MAX; bindings.div_ceil(64)],
+            live: vec![u64::MAX; places.div_ceil(64)],
             uninitialized: vec![0; bindings.div_ceil(64)],
             gone: vec![0; moves.div_ceil(64)],
         }
@@ -94,6 +94,7 @@ fn set(bits: &mut [u64], id: usize, on: bool) {
 /// The storage effect at one position in a block, with the order used for messages.
 struct Event<'a> {
     binding: usize,
+    place: usize,
     order: usize,
     action: Action<'a>,
 }
@@ -101,7 +102,15 @@ struct Event<'a> {
 enum Action<'a> {
     Reset,
     DeclareEmpty,
-    Use(&'a Access, Option<&'a Note>, Option<usize>),
+    Use(&'a Access, Option<&'a Note>, Effect),
+}
+
+/// Evaluation may leave a place alone, take it, or replace its contents.
+#[derive(Clone, Copy)]
+enum Effect {
+    Read,
+    Move(usize),
+    Store,
 }
 
 /// An incoming edge, with the reason it was taken when that has source text.
@@ -117,7 +126,9 @@ struct Moves<'a> {
     incoming: Vec<Vec<Incoming<'a>>>,
     events: Vec<Vec<Event<'a>>>,
     origins: Vec<Range<usize>>,
-    places: Vec<Range<u32>>,
+    origin_places: Vec<usize>,
+    paths: Vec<&'a str>,
+    places: Vec<Vec<usize>>,
     entries: Vec<Option<State>>,
     back_edges: &'a std::collections::HashSet<BlockId>,
 }
@@ -126,17 +137,16 @@ impl<'a> Moves<'a> {
     fn new(graph: &'a Graph) -> Option<Self> {
         let mut ids = HashMap::new();
         let mut counts = Vec::new();
-        let mut places = Vec::new();
         for entry in &graph.operations {
             let (place, count) = match entry {
-                GraphEntry::Access { access, .. } if access.kind == "move" && whole(access) => {
-                    (&access.variable, 1)
-                }
+                GraphEntry::Access { access, note, .. } if access.kind == "move" => (
+                    &access.variable,
+                    usize::from(tracks_move(access, note.as_ref())),
+                ),
                 GraphEntry::Uninitialized { name, .. } => (name, 0),
                 _ => continue,
             };
             let id = *ids.entry(place.start).or_insert_with(|| {
-                places.push(place.clone());
                 counts.push(0);
                 counts.len() - 1
             });
@@ -155,6 +165,10 @@ impl<'a> Moves<'a> {
             })
             .collect();
         let mut next: Vec<_> = origins.iter().map(|range| range.start).collect();
+        let mut origin_places = vec![0; origins.last().map_or(0, |range| range.end)];
+        let mut paths = Vec::new();
+        let mut slots = HashMap::new();
+        let mut places = vec![Vec::new(); ids.len()];
         let exits: Vec<_> = graph.exits().collect();
         let mut events: Vec<_> = (0..exits.len()).map(|_| Vec::new()).collect();
         for (order, entry) in graph.operations.iter().enumerate() {
@@ -163,22 +177,36 @@ impl<'a> Moves<'a> {
                     access,
                     block,
                     note,
+                    store,
                 } => {
                     let Some(&binding) = ids.get(&access.variable.start) else {
                         continue;
                     };
-                    let action = if access.kind == "assign" && whole(access) {
+                    let path = access.projection();
+                    let place = *slots.entry((binding, path)).or_insert_with(|| {
+                        let id = paths.len();
+                        paths.push(path);
+                        places[binding].push(id);
+                        id
+                    });
+                    let action = if access.kind == "assign" && path.is_empty() {
                         Action::Reset
                     } else {
-                        let origin = (access.kind == "move" && whole(access)).then(|| {
+                        let effect = if tracks_move(access, note.as_ref()) {
                             let origin = next[binding];
                             next[binding] += 1;
-                            origin
-                        });
-                        Action::Use(access, note.as_ref(), origin)
+                            origin_places[origin] = place;
+                            Effect::Move(origin)
+                        } else if *store {
+                            Effect::Store
+                        } else {
+                            Effect::Read
+                        };
+                        Action::Use(access, note.as_ref(), effect)
                     };
                     events[*block].push(Event {
                         binding,
+                        place,
                         order,
                         action,
                     });
@@ -188,6 +216,7 @@ impl<'a> Moves<'a> {
                         if let Some(&binding) = ids.get(&place.start) {
                             events[exit.block].push(Event {
                                 binding,
+                                place: 0,
                                 order,
                                 action: Action::Reset,
                             });
@@ -196,6 +225,7 @@ impl<'a> Moves<'a> {
                 }
                 GraphEntry::Uninitialized { block, name } => events[*block].push(Event {
                     binding: ids[&name.start],
+                    place: 0,
                     order,
                     action: Action::DeclareEmpty,
                 }),
@@ -214,6 +244,8 @@ impl<'a> Moves<'a> {
             incoming,
             events,
             origins,
+            origin_places,
+            paths,
             places,
             entries,
             back_edges: &graph.back_edges,
@@ -225,16 +257,44 @@ impl<'a> Moves<'a> {
         match event.action {
             Action::Reset | Action::DeclareEmpty => {
                 let empty = matches!(event.action, Action::DeclareEmpty);
-                set(&mut state.live, id, !empty);
+                for &place in &self.places[id] {
+                    set(&mut state.live, place, !empty);
+                }
                 set(&mut state.uninitialized, id, empty);
                 for origin in self.origins[id].clone() {
                     set(&mut state.gone, origin, false);
                 }
             }
-            Action::Use(_, _, Some(origin)) if contains(&state.live, id) => {
-                set(&mut state.live, id, false);
+            Action::Use(_, _, Effect::Move(origin)) if contains(&state.live, event.place) => {
+                let path = self.paths[event.place];
+                for &place in &self.places[id] {
+                    if overlap(path, self.paths[place]) {
+                        set(&mut state.live, place, false);
+                    }
+                }
                 // A path on which the place was already gone keeps its original move.
                 set(&mut state.gone, origin, true);
+            }
+            Action::Use(_, _, Effect::Store) => {
+                let path = self.paths[event.place];
+                for origin in self.origins[id].clone() {
+                    if under(self.paths[self.origin_places[origin]], path) {
+                        set(&mut state.gone, origin, false);
+                    }
+                }
+                if !contains(&state.uninitialized, id) {
+                    for &place in &self.places[id] {
+                        let restored = self.paths[place];
+                        if overlap(restored, path)
+                            && !self.origins[id].clone().any(|origin| {
+                                contains(&state.gone, origin)
+                                    && overlap(restored, self.paths[self.origin_places[origin]])
+                            })
+                        {
+                            set(&mut state.live, place, true);
+                        }
+                    }
+                }
             }
             Action::Use(..) => {}
         }
@@ -259,7 +319,7 @@ impl<'a> Moves<'a> {
         let mut work = BinaryHeap::from([Reverse((0, 0))]);
         let mut queued = vec![false; self.exits.len()];
         let count = self.origins.last().map_or(0, |range| range.end);
-        self.entries[0] = Some(State::entry(self.origins.len(), count));
+        self.entries[0] = Some(State::entry(self.origins.len(), self.paths.len(), count));
         while let Some(Reverse((_, block))) = work.pop() {
             queued[block] = false;
             let mut out = self.entries[block].as_ref().expect("reached block").clone();
@@ -288,16 +348,26 @@ impl<'a> Moves<'a> {
                 continue;
             };
             for (at, event) in self.events[block].iter().enumerate() {
-                if let Action::Use(.., origin) = event.action {
-                    let live = contains(&state.live, event.binding);
+                if let Action::Use(_, note, effect) = event.action {
+                    let live = contains(&state.live, event.place);
+                    let path = self.paths[event.place];
                     let gone: Vec<_> = self.origins[event.binding]
                         .clone()
-                        .filter(|&id| contains(&state.gone, id))
+                        .filter(|&id| {
+                            let moved = self.paths[self.origin_places[id]];
+                            contains(&state.gone, id)
+                                && if matches!(effect, Effect::Store) {
+                                    moved != path && under(path, moved)
+                                } else {
+                                    overlap(moved, path)
+                                }
+                        })
                         .collect();
-                    if !gone.is_empty() || contains(&state.uninitialized, event.binding) {
-                        uses.push((event.order, block, at, live, gone));
+                    let empty = contains(&state.uninitialized, event.binding);
+                    if !gone.is_empty() || empty || matches!(note, Some(Note::Destructor { .. })) {
+                        uses.push((event.order, block, at, live, empty, gone));
                     }
-                    if let Some(id) = origin {
+                    if let Effect::Move(id) = effect {
                         active[id] = live;
                     }
                 }
@@ -307,13 +377,13 @@ impl<'a> Moves<'a> {
         uses.sort_unstable_by_key(|&(order, ..)| order);
         let mut reported = vec![false; active.len()];
         let mut reported_uninitialized = vec![false; self.origins.len()];
-        for (_, block, at, maybe, mut gone) in uses {
+        for (_, block, at, maybe, empty, mut gone) in uses {
             let event = &self.events[block][at];
             let Action::Use(access, note, _) = event.action else {
                 unreachable!()
             };
             if gone.is_empty() {
-                if !std::mem::replace(&mut reported_uninitialized[event.binding], true) {
+                if empty && !std::mem::replace(&mut reported_uninitialized[event.binding], true) {
                     let branch = if maybe {
                         self.trace(block, at, event.binding, |action| {
                             matches!(action, Action::DeclareEmpty)
@@ -323,6 +393,8 @@ impl<'a> Moves<'a> {
                         None
                     };
                     diagnostics.push(uninitialized(source, access, branch));
+                } else if !empty && let Some(Note::Destructor { declaration, owner }) = note {
+                    diagnostics.push(destructor(source, access, declaration, owner));
                 }
                 continue;
             }
@@ -331,7 +403,7 @@ impl<'a> Moves<'a> {
                 continue;
             }
             if let Some(trace) = self.trace(block, at, event.binding, |action| {
-                matches!(action, Action::Use(_, _, Some(id))
+                matches!(action, Action::Use(_, _, Effect::Move(id))
                     if active[*id] && gone.binary_search(id).is_ok())
             }) && let Action::Use(moved, move_note, _) = trace.event.action
             {
@@ -345,8 +417,7 @@ impl<'a> Moves<'a> {
                         None
                     },
                 };
-                let name = spelling(source, &self.places[event.binding]);
-                diagnostics.push(witness.diagnostic(source, access, note, name, maybe));
+                diagnostics.push(witness.diagnostic(source, access, note, maybe));
             }
         }
     }
@@ -417,8 +488,21 @@ struct Trace<'trace, 'a> {
     branch: Option<(&'a BranchSite, bool)>,
 }
 
-fn whole(access: &Access) -> bool {
-    access.range.len() == access.variable.len()
+fn tracks_move(access: &Access, note: Option<&Note>) -> bool {
+    let path = access.projection();
+    access.kind == "move"
+        && !path.contains("[_]")
+        && (!path.is_empty() || access.range.len() == access.variable.len())
+        && !matches!(note, Some(Note::Destructor { .. }))
+}
+
+fn under(path: &str, parent: &str) -> bool {
+    path.strip_prefix(parent)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+fn overlap(left: &str, right: &str) -> bool {
+    under(left, right) || under(right, left)
 }
 
 fn binding_use(access: &Access) -> Range<u32> {
@@ -458,17 +542,31 @@ impl Witness<'_> {
         source: &Arc<Source>,
         access: &Access,
         note: Option<&Note>,
-        name: &str,
         maybe: bool,
     ) -> Diagnostic {
         let maybe = maybe && !self.earlier;
-        let message = if maybe {
+        let partial = !self.access.projection().is_empty();
+        let at = if partial {
+            access.range.clone()
+        } else {
+            binding_use(access)
+        };
+        let name = if partial {
+            place_spelling(source, access)
+        } else {
+            spelling(source, &at)
+        };
+        let moved = place_spelling(source, self.access);
+        let different_part = partial && self.access.projection() != access.projection();
+        let message = if different_part {
+            format!("Cannot use {name} after {moved} was moved")
+        } else if maybe && !partial {
             format!("Cannot use {name} because it may have been moved")
         } else {
             format!("Cannot use {name} after it was moved")
         };
         let mut diagnostic = Diagnostic::error("M3101", message)
-            .at(Span::new(source, binding_use(access)))
+            .at(Span::new(source, at))
             .with_related("moved", Span::new(source, self.access.range.clone()));
         let cause = if self.earlier {
             if let Some(Note::CopyInto {
@@ -488,7 +586,14 @@ impl Witness<'_> {
                 diagnostic = diagnostic
                     .with_related(label, Span::new(source, condition_range(condition).clone()));
             }
-            format!("This branch moves {name}.")
+            format!("This branch moves {moved}.")
+        } else if different_part && under(self.access.projection(), access.projection()) {
+            let parts = if name.contains('[') || moved.ends_with(']') {
+                "parts"
+            } else {
+                "fields"
+            };
+            format!("Using {name} requires all its {parts}.")
         } else if let (Some(Note::Call(callee)), Some(Note::Target { statement, value })) =
             (self.note, note)
             && value.contains(&self.access.range.start)
@@ -499,11 +604,11 @@ impl Witness<'_> {
                 spelling(source, statement)
             )
         } else {
-            format!("The earlier use moves {name}.")
+            format!("The earlier use moves {moved}.")
         };
         diagnostic
             .with_cause(cause)
-            .with_help(self.help(source, name))
+            .with_help(self.help(source, moved))
     }
 
     fn help(&self, source: &Source, name: &str) -> String {
@@ -525,6 +630,34 @@ impl Witness<'_> {
             _ => format!("Move {name} after its last use."),
         }
     }
+}
+
+fn place_spelling<'a>(source: &'a Source, access: &'a Access) -> &'a str {
+    if access.projection().is_empty() {
+        spelling(source, &binding_use(access))
+    } else if access.range.len() == access.variable.len() {
+        // Unpacking reads several parts at the one written tuple place.
+        &access.place
+    } else {
+        spelling(source, &access.range)
+    }
+}
+
+fn destructor(
+    source: &Arc<Source>,
+    access: &Access,
+    declaration: &Range<u32>,
+    owner: &Range<u32>,
+) -> Diagnostic {
+    let place = spelling(source, &access.range);
+    let owner = spelling(source, owner);
+    Diagnostic::error("M3107", format!("Cannot move {place} out of {owner}"))
+        .at(Span::new(source, access.range.clone()))
+        .with_related("destructor", Span::new(source, declaration.clone()))
+        .with_cause("The destructor needs the whole value.")
+        .with_help(format!(
+            "Leave {place} in {owner}, or move the whole value."
+        ))
 }
 
 fn uninitialized(

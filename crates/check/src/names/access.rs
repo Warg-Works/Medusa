@@ -14,6 +14,7 @@ use crate::{
     states::TypeState,
     types::{RuleParts, ValueType, builtin_name, scalar_type},
 };
+use std::fmt::Write;
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
@@ -29,6 +30,14 @@ pub struct Access {
     pub kind: &'static str,
 }
 
+impl Access {
+    pub(super) fn projection(&self) -> &str {
+        self.place
+            .find(['.', '['])
+            .map_or("", |at| &self.place[at..])
+    }
+}
+
 /// Source facts for explaining where a move happened and how to avoid it.
 pub(super) enum Note {
     Generator,
@@ -42,6 +51,10 @@ pub(super) enum Note {
         statement: Range<u32>,
         value: Range<u32>,
     },
+    Destructor {
+        declaration: Range<u32>,
+        owner: Range<u32>,
+    },
 }
 
 /// What the enclosing form does with a value; an address alone does not read it.
@@ -49,6 +62,7 @@ pub(super) enum Note {
 pub(super) enum Use {
     Read,
     Take,
+    Unpack,
     Move,
     Copy,
     Change,
@@ -94,7 +108,8 @@ pub(super) struct Facts<'a> {
 pub(super) struct Effects {
     pub(super) initialized: HashSet<u32>,
     pub(super) values: HashMap<usize, Access>,
-    pub(super) writes: HashMap<usize, Access>,
+    pub(super) unpacked: HashMap<usize, Vec<Access>>,
+    pub(super) writes: HashMap<usize, (Access, bool)>,
     pub(super) calls: HashMap<usize, Access>,
     pub(super) dependencies: HashMap<usize, Vec<Dependency>>,
     pub(super) obstacles: Vec<Undecided>,
@@ -106,6 +121,8 @@ struct Place {
     range: Range<u32>,
     variable: Range<u32>,
     name: String,
+    ty: Option<ValueType>,
+    destructor: Option<Note>,
 }
 
 impl Place {
@@ -123,6 +140,17 @@ impl Place {
             variable: self.variable,
             place: self.name,
             kind,
+        }
+    }
+
+    fn before_projection(&mut self, body: &Body<'_, '_>) {
+        if self.destructor.is_none()
+            && let Some(declaration) = self.ty.and_then(|ty| body.records.destructor(ty))
+        {
+            self.destructor = Some(Note::Destructor {
+                declaration,
+                owner: self.range.clone(),
+            });
         }
     }
 }
@@ -187,6 +215,8 @@ impl<'a> Lowering<'_, 'a, '_> {
                 Chain => self.chain(node, role, &mut work),
                 Assignment => {
                     self.assignment_notes(node);
+                    let unpacked = super::multiple::Multiple::read(node)
+                        .and_then(|multiple| multiple.unpacked_value());
                     let mut target = true;
                     let mut use_target = Demand::Address { store: true };
                     let start = work.len();
@@ -207,6 +237,8 @@ impl<'a> Lowering<'_, 'a, '_> {
                                     use_target
                                 } else if matches!(use_target, Demand::Update) {
                                     Demand::Read
+                                } else if unpacked == Some(part.id()) {
+                                    Demand::Unpack
                                 } else {
                                     Demand::Take
                                 },
@@ -276,7 +308,10 @@ impl<'a> Lowering<'_, 'a, '_> {
                         && let Some(place) = self.place(node)
                     {
                         let kind = place.write_kind(role);
-                        self.effects.writes.insert(node.id(), place.access(kind));
+                        self.effects.writes.insert(
+                            node.id(),
+                            (place.access(kind), matches!(role, Demand::Address { .. })),
+                        );
                     }
                     all(role);
                 }
@@ -346,27 +381,51 @@ impl<'a> Lowering<'_, 'a, '_> {
             range: node.range(),
             variable,
             name: node.text().to_owned(),
+            ty: self.body.type_state(node).answer().ok(),
+            destructor: None,
         })
     }
 
-    fn value(&mut self, node: Node<'a>, place: Place, role: Use) {
+    fn value(&mut self, node: Node<'a>, mut place: Place, role: Use) {
+        if matches!(role, Use::Unpack)
+            && place.destructor.is_none()
+            && let Some(parts) = place.ty.and_then(|ty| self.body.types.tuple_parts(&ty))
+        {
+            let accesses = parts
+                .into_iter()
+                .enumerate()
+                .map(|(index, ty)| Access {
+                    range: place.range.clone(),
+                    variable: place.variable.clone(),
+                    place: format!("{}[{index}]", place.name),
+                    kind: if self.copyable(ty) { "copy" } else { "move" },
+                })
+                .collect();
+            self.effects.unpacked.insert(node.id(), accesses);
+            return;
+        }
         let kind = match role {
             Use::Address { store } => {
                 if store {
                     let kind = place.write_kind(role);
-                    self.effects.writes.insert(node.id(), place.access(kind));
+                    self.effects
+                        .writes
+                        .insert(node.id(), (place.access(kind), true));
                 }
                 return;
             }
             Use::Update => {
                 self.effects.writes.insert(
                     node.id(),
-                    Access {
-                        range: place.range.clone(),
-                        variable: place.variable.clone(),
-                        place: place.name.clone(),
-                        kind: "change",
-                    },
+                    (
+                        Access {
+                            range: place.range.clone(),
+                            variable: place.variable.clone(),
+                            place: place.name.clone(),
+                            kind: "change",
+                        },
+                        false,
+                    ),
                 );
                 "read"
             }
@@ -386,7 +445,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                     "read"
                 }
             }
-            Use::Take | Use::Inferred => {
+            Use::Take | Use::Unpack | Use::Inferred => {
                 if self
                     .body
                     .type_state(node)
@@ -394,7 +453,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                     .is_ok_and(|ty| self.copyable(ty))
                 {
                     "copy"
-                } else if matches!(role, Use::Take) {
+                } else if matches!(role, Use::Take | Use::Unpack) {
                     "move"
                 } else {
                     "read"
@@ -404,7 +463,9 @@ impl<'a> Lowering<'_, 'a, '_> {
         if kind == "move"
             && let Ok(ty) = self.body.type_state(node).answer()
         {
-            let note = if self.body.types.has_head(&ty, "generator") {
+            let note = if place.destructor.is_some() {
+                place.destructor.take()
+            } else if self.body.types.has_head(&ty, "generator") {
                 Some(Note::Generator)
             } else if matches!(role, Use::Move) && self.copyable(ty) {
                 Some(Note::ExplicitCopy)
@@ -507,11 +568,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                         .is_some_and(|next| self.body.access.methods.contains_key(&next.id())) => {}
                 NodeKind::Member => {
                     if let Some(place) = &mut place {
-                        if let Some(field) = words(part).next() {
-                            place.name.push('.');
-                            place.name.push_str(field.text());
-                            place.range.end = part.range().end;
-                        }
+                        self.field(place, part);
                     }
                 }
                 NodeKind::Brackets => {
@@ -621,9 +678,7 @@ impl<'a> Lowering<'_, 'a, '_> {
         let mut place = self.name(node)?;
         for part in suffixes.into_iter().rev() {
             if part.kind() == NodeKind::Member {
-                place.name.push('.');
-                place.name.push_str(words(part).next()?.text());
-                place.range.end = part.range().end;
+                self.field(&mut place, part);
             } else {
                 self.index(&mut place, part);
             }
@@ -642,20 +697,37 @@ impl<'a> Lowering<'_, 'a, '_> {
     }
 
     fn index(&self, place: &mut Place, brackets: Node<'a>) {
-        if self
-            .index_receiver(brackets)
-            .is_some_and(|ty| self.body.types.is_interned_tuple(&ty))
+        place.before_projection(self.body);
+        let ty = self.index_receiver(brackets);
+        if ty.is_some_and(|ty| self.body.types.is_interned_tuple(&ty))
             && let Some(Known::Integer(index)) = nodes(brackets)
                 .next()
                 .and_then(|value| self.body.known_value(value))
         {
-            use std::fmt::Write;
             let sign = if index.negative { "-" } else { "" };
             let _ = write!(place.name, "[{sign}{}]", index.magnitude);
+            place.ty = ty.and_then(|ty| {
+                usize::try_from(index.magnitude)
+                    .ok()
+                    .and_then(|index| self.body.types.tuple_parts(&ty)?.get(index).copied())
+            });
         } else if !nodes(brackets).any(|index| as_range(index).is_some()) {
             place.name.push_str("[_]");
+            place.ty = None;
         }
         place.range.end = brackets.range().end;
+    }
+
+    fn field(&self, place: &mut Place, member: Node<'a>) {
+        if let Some(field) = words(member).next() {
+            place.before_projection(self.body);
+            place.ty = place
+                .ty
+                .and_then(|ty| self.body.place_field_type(&ty, field.text()));
+            place.name.push('.');
+            place.name.push_str(field.text());
+            place.range.end = member.range().end;
+        }
     }
 
     fn copyable(&mut self, ty: ValueType) -> bool {

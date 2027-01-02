@@ -85,6 +85,7 @@ pub(super) enum GraphEntry {
         access: Access,
         block: BlockId,
         note: Option<Note>,
+        store: bool,
     },
 }
 
@@ -201,6 +202,7 @@ impl Graph {
     pub(super) fn attach_accesses(&mut self, effects: &mut Effects, source: &str) {
         let entries = self.runtime_order();
         for entry in entries {
+            let mut unpacked = None;
             let attached = match &entry {
                 GraphEntry::Recorded(op) => {
                     let id = match op.site {
@@ -208,7 +210,13 @@ impl Graph {
                         _ => None,
                     };
                     let found = match op.kind {
-                        OperationKind::Evaluate => id.and_then(|id| effects.values.remove(&id)),
+                        OperationKind::Evaluate => {
+                            unpacked = id
+                                .and_then(|id| effects.unpacked.remove(&id))
+                                .map(|parts| (parts, op.block));
+                            id.and_then(|id| effects.values.remove(&id))
+                                .map(|access| (access, false))
+                        }
                         OperationKind::Write => id.and_then(|id| effects.writes.remove(&id)),
                         OperationKind::Declare
                             if !effects.initialized.contains(&op.source.start) =>
@@ -220,34 +228,50 @@ impl Graph {
                             op.binding.and_then(|start| {
                                 let end = start + (range.end - range.start);
                                 let name = source.get(start as usize..end as usize)?;
-                                Some(Access {
-                                    range,
-                                    variable: start..end,
-                                    place: name.to_owned(),
-                                    kind: "assign",
-                                })
+                                Some((
+                                    Access {
+                                        range,
+                                        variable: start..end,
+                                        place: name.to_owned(),
+                                        kind: "assign",
+                                    },
+                                    true,
+                                ))
                             })
                         }
                         OperationKind::Guard => None,
                     };
-                    found.map(|access| (access, op.block))
+                    found.map(|(access, store)| (access, op.block, store))
                 }
                 GraphEntry::AfterCall { site, block } => {
                     if let Some(dependencies) = effects.dependencies.remove(site) {
                         self.readiness.calls.extend(dependencies);
                     }
-                    effects.calls.remove(site).map(|access| (access, *block))
+                    effects
+                        .calls
+                        .remove(site)
+                        .map(|access| (access, *block, false))
                 }
                 _ => None,
             };
             self.operations.push(entry);
-            if let Some((access, block)) = attached {
+            if let Some((access, block, store)) = attached {
                 let note = effects.notes.remove(&access.range);
                 self.operations.push(GraphEntry::Access {
                     access,
                     block,
                     note,
+                    store,
                 });
+            }
+            if let Some((parts, block)) = unpacked {
+                self.operations
+                    .extend(parts.into_iter().map(|access| GraphEntry::Access {
+                        access,
+                        block,
+                        store: false,
+                        note: None,
+                    }));
             }
         }
     }
@@ -327,6 +351,7 @@ impl Graph {
                         access: access.clone(),
                         block,
                         note: None,
+                        store: false,
                     });
                 }
             }
