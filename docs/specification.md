@@ -519,6 +519,7 @@ Decisions from D-33 on stand in files of their own:
 - [D-44](specification/decisions/D-44.md): A comprehension is a loop, and its item may never run
 - [D-45](specification/decisions/D-45.md): The first evidence decides an open item type, also through a value that passes the items on
 - [D-46](specification/decisions/D-46.md): A type that is found holds as if it were written, and only a use that allows one type decides it
+- [D-47](specification/decisions/D-47.md): A use decides each empty list inside a value on its own
 
 ### D-1 Infer routine facts, keep properties optional
 
@@ -1032,3 +1033,4 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2027-01-01 | Added D-44: a comprehension is a loop, so the code behind it is reachable even when its item never completes, and such an item gives no element type (1.16). | The third review of M26: a missing `return` behind such a comprehension passed |
 | 2027-01-01 | Added D-45: when two uses of an open list disagree, the first one decides, also through a loop variable, a slice, a copy or a plain comprehension (2.10). | Two tests of M27 blamed different lines of the same program |
 | 2027-01-01 | Added D-46: a type that is found holds as if it were written, and only a use that allows exactly one type decides it (2.10). | The quality check and the review of M27: right programs were refused because of `a == 1` or `k: int? = a` |
+| 2027-01-01 | Added D-47: a use decides each empty list inside a value on its own, also inside a tuple, and the key of a dictionary decides (2.10). | The second review of M27: a list of tuples with one empty list inside was refused |
