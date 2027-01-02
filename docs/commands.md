@@ -62,7 +62,7 @@ that explains it. All errors of a file are reported together.
 | Code | Meaning | What helps |
 |---|---|---|
 | `M2002` | A name that nothing declares | Correct the spelling or declare it |
-| `M2007` | A type cannot be inferred, as for `values = []` or a comprehension whose item never produces a value | Annotate it: `values: list[i32] = []` |
+| `M2007` | No use determines a missing collection item type, as with an unused empty list or a comprehension whose item never produces a value | Give the collection a type, as in `values: list[i32] = []` |
 | `M2011` | Combining two number types could lose precision | Convert one explicitly, such as `f64(a)` |
 | `M2018` | A value cannot be indexed or iterated, or an index, range bound, or step is invalid | Check the collection type, index, bounds, or step at the marked place |
 | `M2021` | The name or value is not callable | Check what the name refers to and whether the type has a constructor |
@@ -89,9 +89,21 @@ fn f() -> i32:
     return values[0]
 ```
 
-An empty list is different. A later line can say what goes into it, as in
-`x = []` followed by `x.append(1)`. When two lines disagree, the first one
-decides and the other is reported.
+### Empty collections
+
+A later use can determine the item type of an empty list. For example,
+`x = []` followed by `x.append(1)` gives `x` the type `list[int]`. A place
+with one accepted type can also determine it: `k: int = x[0]` does, but
+`k: int? = x[0]` and `x[0] == 1` do not. Using a value as a list index does
+not give that value a type; using it as a dictionary key can, if the
+dictionary's key type is known.
+
+A use can reach an empty list inside another value. In
+`[("a", ["x"]), ("b", [])]`, the first row gives the second row's list the
+type `list[str]`. The first use in evaluation order that supplies a type wins,
+even if its type is found later. The type applies from the literal onward.
+When a use disagrees, the diagnostic points back to what supplied the type.
+See [inference](specification/types.md#210-inference) for which uses count.
 
 ### What passes without a check
 
