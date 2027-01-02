@@ -16,7 +16,7 @@ The source type determines assignment. Later uses cannot change it.
 | Strong or weak shared handle | Retain one handle of the same kind (3.7). |
 | Other values, including owning strings, lists, tensors and exclusive references | Move the value. Reject use of the source until reinitialized. |
 
-A refinement follows its base. A copyable aggregate requires proof that all fields are copyable and no custom cleanup runs. `move` explicitly transfers ownership. `.copy()` requests independent contents when supported. The compiler cannot resolve access conflicts by inserting copies, allocations, reference counting, locks or synchronization.
+A refinement follows its base. A copyable aggregate requires proof that all fields are copyable and no custom cleanup runs. `move` explicitly transfers ownership. `.copy()` requests independent contents when supported. The compiler cannot resolve access conflicts by inserting copies, allocations, reference counting, locks or synchronization. Check ownership of a function when its types are settled ([D-50](decisions/D-50.md)).
 
 ```medusa
 weights = tensor.zeros[f32]((64, 10))
@@ -35,11 +35,11 @@ Check every access contract against all reachable uses of the parameter.
 | `copy x: T` | Supply a copyable value. Changes to the local copy stay local. |
 | `owned x: T` | Supply a value by assignment (3.1). A move transfers ownership. |
 
-Never infer `write` for a parameter. Reject a body that modifies an unannotated parameter. Suggest `write` to change the caller's value, `copy` to change a local copy or `owned` to take the value over. For other unannotated parameters, infer `owned` if the body stores or returns the owner (3.1), `copy` for copyable inputs and `read` otherwise.
+Never infer `write` for a parameter. Reject a body that modifies an unannotated parameter. Suggest `write` to change the caller's value, `copy` to change a local copy or `owned` to take the value over. For other unannotated parameters, infer `owned` if the body stores or returns the whole owner (3.1), `copy` for copyable inputs and `read` otherwise. Taking only a part of such a parameter is rejected at that place ([D-49](decisions/D-49.md)).
 
 On a `public` declaration, an unannotated parameter is `copy` for a known copyable type and `read` otherwise. Mark `owned` explicitly. An internal declaration counts as `public` here and in OOP.6 if a public import, delegate or trait implementation exports it. Changing a body can then never change exported access.
 
-Bodyless trait methods use the same defaults as `public` declarations. An implementation takes its access from the trait (OOP.11), or the least access if it serves several traits. Container arithmetic reads operands. Compound assignment writes its destination. Element insertion follows 3.1.
+Bodyless trait methods use the same defaults as `public` declarations. An implementation takes its access from the trait (OOP.11), or the least access if it serves several traits. Container arithmetic reads operands. Compound assignment writes its destination. Element insertion follows 3.1, so it needs no marker, and `d[key] = value` takes the key as well.
 
 At an owning call, mark an existing move-only argument or receiver explicitly, as in `consume(move data)` or `(move model).into_weights()`. Fresh temporaries require no marker. Borrowing at calls is implicit. Reject conflicting accesses among arguments, the receiver and live loans. Protect each loan through its last use (3.4).
 
@@ -109,7 +109,7 @@ parallel:
 
 Track initialization per field (2.11). After `weights = move model.weights`, disjoint fields remain usable. Restore missing fields before whole-value use. A method may use the remainder only if its field contract proves independence. An opaque method needs the entire value.
 
-Reject partial moves that bypass custom destruction, move pinned data or break coupled invariants. A consuming decomposition must discharge every ownership obligation. Extract indexed elements through removal or replacement.
+Reject partial moves that bypass custom destruction, move pinned data or break coupled invariants. A consuming decomposition must discharge every ownership obligation. Extract indexed elements through removal or replacement. A `for` loop or a comprehension over an existing collection or a view lends each element that is not copyable. Over a fresh or explicitly moved collection it hands each element over. Reject a change to a part of a copied element, since the collection would keep the old value ([D-48](decisions/D-48.md)).
 
 #### 3.7 Shared ownership
 

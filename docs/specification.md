@@ -520,6 +520,9 @@ Decisions from D-33 on stand in files of their own:
 - [D-45](specification/decisions/D-45.md): The first evidence decides an open item type, also through a value that passes the items on
 - [D-46](specification/decisions/D-46.md): A type that is found holds as if it were written, and only a use that allows one type decides it
 - [D-47](specification/decisions/D-47.md): A use decides each empty list inside a value on its own
+- [D-48](specification/decisions/D-48.md): A loop lends its elements, unless it was given the collection
+- [D-49](specification/decisions/D-49.md): A call that takes a value over says `move`, an insertion does not
+- [D-50](specification/decisions/D-50.md): Ownership is checked when the types of a function are settled
 
 ### D-1 Infer routine facts, keep properties optional
 
@@ -1034,3 +1037,4 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2027-01-01 | Added D-45: when two uses of an open list disagree, the first one decides, also through a loop variable, a slice, a copy or a plain comprehension (2.10). | Two tests of M27 blamed different lines of the same program |
 | 2027-01-01 | Added D-46: a type that is found holds as if it were written, and only a use that allows exactly one type decides it (2.10). | The quality check and the review of M27: right programs were refused because of `a == 1` or `k: int? = a` |
 | 2027-01-01 | Added D-47: a use decides each empty list inside a value on its own, also inside a tuple, and the key of a dictionary decides (2.10). | The second review of M27: a list of tuples with one empty list inside was refused |
+| 2027-01-01 | Added D-48 to D-50: what a loop does with elements that move, where `move` has to stand, and that ownership is checked after the types (3.1, 3.2, 3.6). | Planning of the ownership checker: 3.2 and 3.6 left these open |
