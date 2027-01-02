@@ -156,17 +156,24 @@ struct Incoming<'a> {
     branch: Option<(&'a BranchSite, bool)>,
 }
 
+/// Only prefixes and subtrees of a projected place can share its move facts.
+#[derive(Default)]
+struct Neighbors {
+    parents: Vec<usize>,
+    children: [Range<usize>; 2],
+    moves: Vec<usize>,
+}
+
 /// Block-local events and the states of exactly those blocks the entry can reach.
 struct Moves<'a> {
     exits: Vec<&'a Exit>,
     incoming: Vec<Vec<Incoming<'a>>>,
     events: Vec<Vec<Event<'a>>>,
     origins: Vec<Range<usize>>,
-    origin_places: Vec<usize>,
     origin_accesses: Vec<Option<&'a Access>>,
     write_parameters: Vec<(usize, &'a Contract)>,
-    paths: Vec<&'a str>,
     places: Vec<Vec<usize>>,
+    neighbors: Vec<Neighbors>,
     entries: Vec<Option<State>>,
     back_edges: &'a std::collections::HashSet<BlockId>,
 }
@@ -286,6 +293,31 @@ impl<'a> Moves<'a> {
                 _ => {}
             }
         }
+        let mut neighbors: Vec<_> = paths.iter().map(|_| Neighbors::default()).collect();
+        for (binding, places) in places.iter_mut().enumerate() {
+            if places.len() < 2 {
+                continue;
+            }
+            places.sort_unstable_by_key(|&place| paths[place]);
+            for &place in &*places {
+                let path = paths[place];
+                let adjacent = &mut neighbors[place];
+                adjacent.parents.extend(
+                    path.match_indices(['.', '['])
+                        .filter_map(|(end, _)| slots.get(&(binding, &path[..end])).copied()),
+                );
+                for (child, delimiter) in adjacent.children.iter_mut().zip(['.', '[']) {
+                    let prefix = format!("{path}{delimiter}");
+                    let start = places.partition_point(|&id| paths[id] < prefix.as_str());
+                    let count =
+                        places[start..].partition_point(|&id| paths[id].starts_with(&prefix));
+                    *child = start..start + count;
+                }
+            }
+        }
+        for (origin, place) in origin_places.into_iter().enumerate() {
+            neighbors[place].moves.push(origin);
+        }
         let mut incoming = vec![Vec::new(); exits.len()];
         for (from, exit) in exits.iter().enumerate() {
             for (to, branch) in edges(exit) {
@@ -298,14 +330,31 @@ impl<'a> Moves<'a> {
             incoming,
             events,
             origins,
-            origin_places,
             origin_accesses,
             write_parameters,
-            paths,
             places,
+            neighbors,
             entries,
             back_edges: &graph.back_edges,
         })
+    }
+
+    fn within(&self, binding: usize, place: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::once(place).chain(
+            self.neighbors[place]
+                .children
+                .iter()
+                .flat_map(move |range| self.places[binding][range.clone()].iter().copied()),
+        )
+    }
+
+    fn overlapping(&self, binding: usize, place: usize) -> impl Iterator<Item = usize> + '_ {
+        self.within(binding, place)
+            .chain(self.neighbors[place].parents.iter().copied())
+    }
+
+    fn moves_in(&self, places: impl Iterator<Item = usize>) -> impl Iterator<Item = usize> {
+        places.flat_map(move |place| self.neighbors[place].moves.iter().copied())
     }
 
     fn apply(&self, event: &Event<'_>, state: &mut State) {
@@ -322,30 +371,22 @@ impl<'a> Moves<'a> {
                 }
             }
             Action::Use(_, _, Effect::Move(origin)) if contains(&state.live, event.place) => {
-                let path = self.paths[event.place];
-                for &place in &self.places[id] {
-                    if overlap(path, self.paths[place]) {
-                        set(&mut state.live, place, false);
-                    }
+                for place in self.overlapping(id, event.place) {
+                    set(&mut state.live, place, false);
                 }
                 // A path on which the place was already gone keeps its original move.
                 set(&mut state.gone, origin, true);
             }
             Action::Use(_, _, Effect::Store) => {
-                let path = self.paths[event.place];
-                for origin in self.origins[id].clone() {
-                    if under(self.paths[self.origin_places[origin]], path) {
-                        set(&mut state.gone, origin, false);
-                    }
+                for origin in self.moves_in(self.within(id, event.place)) {
+                    set(&mut state.gone, origin, false);
                 }
                 if !contains(&state.uninitialized, id) {
-                    for &place in &self.places[id] {
-                        let restored = self.paths[place];
-                        if overlap(restored, path)
-                            && !self.origins[id].clone().any(|origin| {
-                                contains(&state.gone, origin)
-                                    && overlap(restored, self.paths[self.origin_places[origin]])
-                            })
+                    for place in self.overlapping(id, event.place) {
+                        if !contains(&state.live, place)
+                            && !self
+                                .moves_in(self.overlapping(id, place))
+                                .any(|origin| contains(&state.gone, origin))
                         {
                             set(&mut state.live, place, true);
                         }
@@ -375,7 +416,11 @@ impl<'a> Moves<'a> {
         let mut work = BinaryHeap::from([Reverse((0, 0))]);
         let mut queued = vec![false; self.exits.len()];
         let count = self.origins.last().map_or(0, |range| range.end);
-        self.entries[0] = Some(State::entry(self.origins.len(), self.paths.len(), count));
+        self.entries[0] = Some(State::entry(
+            self.origins.len(),
+            self.neighbors.len(),
+            count,
+        ));
         while let Some(Reverse((_, block))) = work.pop() {
             queued[block] = false;
             let mut out = self.entries[block].as_ref().expect("reached block").clone();
@@ -407,21 +452,19 @@ impl<'a> Moves<'a> {
             for (at, event) in self.events[block].iter().enumerate() {
                 if let Action::Use(_, note, effect) = event.action {
                     let live = contains(&state.live, event.place);
-                    let path = self.paths[event.place];
-                    let gone: Vec<_> = self.origins[event.binding]
-                        .clone()
-                        .filter(|&id| {
-                            let moved = self.paths[self.origin_places[id]];
-                            contains(&state.gone, id)
-                                && if matches!(effect, Effect::Store) {
-                                    moved != path && under(path, moved)
-                                } else {
-                                    overlap(moved, path)
-                                }
-                        })
-                        .collect();
+                    let present = |id: &usize| contains(&state.gone, *id);
+                    let mut gone: Vec<_> = if matches!(effect, Effect::Store) {
+                        self.moves_in(self.neighbors[event.place].parents.iter().copied())
+                            .filter(present)
+                            .collect()
+                    } else {
+                        self.moves_in(self.overlapping(event.binding, event.place))
+                            .filter(present)
+                            .collect()
+                    };
                     let empty = contains(&state.uninitialized, event.binding);
                     if !gone.is_empty() || empty || matches!(note, Some(Note::Destructor { .. })) {
+                        gone.sort_unstable();
                         uses.push((event.order, block, at, live, empty, gone));
                     }
                     if let Effect::Move(id) = effect {
@@ -598,10 +641,6 @@ fn tracks_move(access: &Access, note: Option<&Note>) -> bool {
 fn under(path: &str, parent: &str) -> bool {
     path.strip_prefix(parent)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
-}
-
-fn overlap(left: &str, right: &str) -> bool {
-    under(left, right) || under(right, left)
 }
 
 fn binding_use(access: &Access) -> Range<u32> {
