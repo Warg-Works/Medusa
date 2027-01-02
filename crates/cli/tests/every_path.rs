@@ -308,7 +308,8 @@ impl Walk {
                     wrong.moved |= state.moved & mask != 0;
                     wrong.never |= state.never & mask != 0;
                 }
-                if touch.how == Use::Take {
+                // A take that is refused takes nothing: the parts that are left stay usable (3.6).
+                if touch.how == Use::Take && state.moved & mask == 0 {
                     // Whether a take of a value that never was makes it a moved one is open,
                     // and a loop would show the difference.
                     self.open |= self.loops > 0 && state.never & mask != 0;
