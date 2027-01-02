@@ -213,6 +213,7 @@ impl Graph {
     pub(super) fn attach_accesses(&mut self, effects: &mut Effects, source: &str) {
         let entries = self.runtime_order();
         let mut reachable_selections = HashSet::new();
+        let mut reachable_arguments = HashSet::new();
         for entry in entries {
             let mut unpacked = None;
             let mut selected = None;
@@ -243,6 +244,12 @@ impl Graph {
                     };
                     let found = match op.kind {
                         OperationKind::Evaluate => {
+                            if let Some(site) = id
+                                && effects.handover_sites.remove(&site)
+                                && self.reachable(op.block)
+                            {
+                                reachable_arguments.insert(site);
+                            }
                             if let Some(site) = id
                                 && effects.selections.remove(&site)
                                 && self.reachable(op.block)
@@ -306,7 +313,11 @@ impl Graph {
                     if let Some(handovers) = effects.handovers.remove(site)
                         && self.reachable(*block)
                     {
-                        self.handovers.extend(handovers);
+                        self.handovers.extend(
+                            handovers
+                                .into_iter()
+                                .filter(|call| reachable_arguments.contains(&call.site)),
+                        );
                     }
                     effects
                         .postfix

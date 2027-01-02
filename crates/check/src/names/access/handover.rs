@@ -12,10 +12,14 @@ use syntax::{Node, Token};
 
 /// A potentially owning call at a reachable evaluation point.
 pub(in crate::names) struct Handover {
-    pub(super) argument: Range<u32>,
+    pub(in crate::names) site: usize,
+    pub(in crate::names) argument: Range<u32>,
     pub(super) function: Range<u32>,
     pub(super) end: u32,
-    pub(super) place: Range<u32>,
+    pub(super) place: Option<Range<u32>>,
+    pub(in crate::names) binding: Option<u32>,
+    pub(super) denial_at: Range<u32>,
+    pub(super) refusal: Option<Diagnostic>,
     pub(super) destination: Destination,
 }
 
@@ -58,14 +62,16 @@ impl<'a> Lowering<'_, 'a, '_> {
                     }
                 }
             } else if (destination.is_some() || callee.is_some())
-                && let Some(place) = self.place(value)
                 && self
                     .body
                     .type_state(value)
                     .answer()
                     .is_ok_and(|ty| !self.copyable(ty))
             {
-                if let Some(callee) = callee {
+                let place = self.place(value);
+                if let Some(callee) = callee
+                    && place.is_some()
+                {
                     self.effects
                         .dependencies
                         .entry(args.id())
@@ -76,19 +82,26 @@ impl<'a> Lowering<'_, 'a, '_> {
                         });
                 }
                 if let Some(destination) = destination.clone() {
+                    self.effects.handover_sites.insert(value.id());
                     self.effects
                         .handovers
                         .entry(args.id())
                         .or_default()
                         .push(Handover {
+                            site: value.id(),
                             argument: value.range(),
                             function: call.range().start..args.range().start,
                             end: args.range().end,
-                            place: place.range,
+                            binding: place.as_ref().map(|place| place.variable.start),
+                            denial_at: place.as_ref().map_or_else(
+                                || arms::unparenthesized(value).range(),
+                                |place| place.range.clone(),
+                            ),
+                            place: place.map(|place| place.range),
+                            refusal: None,
                             destination,
                         });
-                    // An argument without the required word does not consume its place.
-                    self.refused_arguments.insert(value.id());
+                    self.judged_arguments.insert(value.id());
                 }
             }
         }
@@ -163,24 +176,51 @@ pub(in crate::names) fn inferred(graph: &Graph, takes: &mut HashMap<u32, Take>) 
 }
 
 impl Handover {
-    pub(in crate::names) fn diagnostic(
+    pub(in crate::names) fn owning(&self, inferred: &HashMap<u32, Take>) -> bool {
+        match &self.destination {
+            Destination::Inferred(parameter) => inferred.contains_key(&parameter.start),
+            _ => true,
+        }
+    }
+
+    pub(in crate::names) fn takes_capture(
         &self,
+        body: &Range<u32>,
+        inferred: &HashMap<u32, Take>,
+    ) -> bool {
+        self.refusal.is_none()
+            && self.binding.is_some_and(|name| !body.contains(&name))
+            && self.owning(inferred)
+    }
+
+    pub(in crate::names) fn diagnostic(
+        &mut self,
         source: &Arc<Source>,
         inferred: &HashMap<u32, Take>,
     ) -> Option<Diagnostic> {
+        let inferred_take = match &self.destination {
+            Destination::Inferred(parameter) => Some(inferred.get(&parameter.start)?),
+            _ => None,
+        };
+        if let Some(refusal) = self.refusal.take() {
+            return Some(if let Some(take) = inferred_take {
+                refusal.with_related("takes ownership", Span::new(source, take.at.clone()))
+            } else {
+                refusal
+            });
+        }
         let text = source.text();
         let spelling = |range: &Range<u32>| &text[range.start as usize..range.end as usize];
         let callee = spelling(&self.function).trim_end();
-        let value = spelling(&self.place);
+        let value = spelling(self.place.as_ref()?);
         let mut error = Diagnostic::error(
             "M3108",
             format!("Cannot pass {value} to {callee} without move"),
         )
         .at(Span::new(source, self.argument.clone()));
         let related = |label, at: &Range<u32>| (label, Span::new(source, at.clone()));
-        let cause = match &self.destination {
-            Destination::Inferred(parameter) => {
-                let take = inferred.get(&parameter.start)?;
+        let cause = match (&self.destination, inferred_take) {
+            (Destination::Inferred(parameter), Some(take)) => {
                 let name = spelling(parameter);
                 error = error
                     .with_related("parameter", Span::new(source, parameter.clone()))
@@ -188,7 +228,7 @@ impl Handover {
                 let verb = if take.returned { "returns" } else { "stores" };
                 format!("The function takes ownership of {name} because it {verb} it.")
             }
-            Destination::Owned(parameter) => {
+            (Destination::Owned(parameter), _) => {
                 let (label, at) = related("parameter", parameter);
                 error = error.with_related(label, at);
                 format!(
@@ -196,16 +236,17 @@ impl Handover {
                     spelling(parameter)
                 )
             }
-            Destination::Field(field) => {
+            (Destination::Field(field), _) => {
                 let (label, at) = related("field", field);
                 error = error.with_related(label, at);
                 format!("The record stores the argument in {}.", spelling(field))
             }
-            Destination::Callable(callable) => {
+            (Destination::Callable(callable), _) => {
                 let (label, at) = related("callable", callable);
                 error = error.with_related(label, at);
                 "The callable type says that it takes ownership of this argument.".to_owned()
             }
+            (Destination::Inferred(_), None) => return None,
         };
         let at = self.argument.start;
         let corrected = format!(

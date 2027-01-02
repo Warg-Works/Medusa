@@ -77,6 +77,7 @@ pub(super) enum Use {
     Change,
     Iterate,
     Inferred,
+    Handover,
     Address { store: bool },
     Update,
 }
@@ -156,6 +157,7 @@ pub(super) struct Effects {
     pub(super) denied: HashMap<Range<u32>, report::Diagnostic>,
     parameters: HashMap<u32, Vec<Contract>>,
     pub(super) handovers: HashMap<usize, Vec<handover::Handover>>,
+    pub(super) handover_sites: HashSet<usize>,
     pub(super) lent: HashSet<u32>,
     pub(super) remainders: HashMap<u32, (Range<u32>, String)>,
 }
@@ -247,7 +249,7 @@ impl<'a> Body<'a, '_> {
             effects: &mut effects,
             copies: HashMap::new(),
             lending: lending::Lending::default(),
-            refused_arguments: HashSet::new(),
+            judged_arguments: HashSet::new(),
         };
         lowering.lower(declaration);
         lowering.cleanup_types(first, &mut types);
@@ -283,7 +285,7 @@ struct Lowering<'walk, 'a, 'b> {
     effects: &'walk mut Effects,
     copies: HashMap<ValueType, bool>,
     lending: lending::Lending<'a>,
-    refused_arguments: HashSet<usize>,
+    judged_arguments: HashSet<usize>,
 }
 
 impl<'a> Lowering<'_, 'a, '_> {
@@ -374,8 +376,8 @@ impl<'a> Lowering<'_, 'a, '_> {
         use NodeKind::*;
         let mut work = vec![(root, Demand::Read)];
         while let Some((node, role)) = work.pop() {
-            let role = if self.refused_arguments.remove(&node.id()) {
-                Demand::Read
+            let role = if self.judged_arguments.remove(&node.id()) {
+                Demand::Handover
             } else {
                 role
             };
@@ -535,6 +537,9 @@ impl<'a> Lowering<'_, 'a, '_> {
             }
         }
         self.finish_lending();
+        for call in self.effects.handovers.values_mut().flatten() {
+            call.refusal = self.effects.denied.remove(&call.denial_at);
+        }
     }
 
     fn match_owners(&mut self, node: Node<'a>) {
@@ -684,8 +689,28 @@ impl<'a> Lowering<'_, 'a, '_> {
             }
             Use::Read => "read",
             Use::Change => {
-                self.deny_change(&place, false);
+                self.deny_change(&place, !place.name.contains(['.', '[']));
                 "change"
+            }
+            Use::Handover => {
+                if let Some(ty) = ty
+                    && !self.copyable(ty)
+                {
+                    if let Some(Note::Destructor { declaration, owner }) = &place.destructor {
+                        self.effects.denied.insert(
+                            place.at().clone(),
+                            super::moves::destructor(
+                                self.body.source,
+                                &place.range,
+                                declaration,
+                                owner,
+                            ),
+                        );
+                    } else {
+                        self.deny_take(&place, ty, false);
+                    }
+                }
+                "read"
             }
             Use::Copy => "copy",
             Use::Move => "move",

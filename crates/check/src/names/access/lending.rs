@@ -584,7 +584,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         args: Node<'a>,
         role: Use,
     ) {
-        if !matches!(role, Use::Take | Use::Move | Use::Unpack) {
+        if !matches!(role, Use::Take | Use::Move | Use::Unpack | Use::Handover) {
             return;
         }
         let Ok(ty) = self.body.type_state(node).answer() else {
@@ -629,7 +629,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             return;
         };
         if !matches!(role, Use::Move)
-            && (!matches!(role, Use::Take | Use::Unpack) || self.copyable(ty))
+            && (!matches!(role, Use::Take | Use::Unpack | Use::Handover) || self.copyable(ty))
         {
             return;
         }

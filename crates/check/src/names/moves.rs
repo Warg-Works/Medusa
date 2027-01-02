@@ -42,7 +42,7 @@ pub(super) fn check(source: &Arc<Source>, checked: &mut Checked) {
         diagnostics.extend(
             graph
                 .handovers
-                .iter()
+                .iter_mut()
                 .filter_map(|call| call.diagnostic(source, &inferred)),
         );
         parameter_accesses(graph, &inferred, &mut checked.parameter_accesses);
@@ -595,7 +595,7 @@ impl<'a> Moves<'a> {
                     };
                     diagnostics.push(uninitialized(source, access, branch));
                 } else if !empty && let Some(Note::Destructor { declaration, owner }) = note {
-                    diagnostics.push(destructor(source, access, declaration, owner));
+                    diagnostics.push(destructor(source, &access.range, declaration, owner));
                 }
                 continue;
             }
@@ -897,16 +897,16 @@ fn place_spelling<'a>(source: &'a Source, access: &'a Access) -> &'a str {
     }
 }
 
-fn destructor(
+pub(super) fn destructor(
     source: &Arc<Source>,
-    access: &Access,
+    range: &Range<u32>,
     declaration: &Range<u32>,
     owner: &Range<u32>,
 ) -> Diagnostic {
-    let place = spelling(source, &access.range);
+    let place = spelling(source, range);
     let owner = spelling(source, owner);
     Diagnostic::error("M3107", format!("Cannot move {place} out of {owner}"))
-        .at(Span::new(source, access.range.clone()))
+        .at(Span::new(source, range.clone()))
         .with_related("destructor", Span::new(source, declaration.clone()))
         .with_cause("The destructor needs the whole value.")
         .with_help(format!(
