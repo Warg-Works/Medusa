@@ -5,7 +5,7 @@ mod occurrences;
 mod places;
 mod semantics;
 mod support;
-use findings::{at, report};
+use findings::at;
 use occurrences::types;
 use places::waits_for;
 use semantics::accepts;
@@ -68,11 +68,11 @@ fn a_panic_of_an_open_message_ends_its_path_at_once() {
         "fn f(c: bool) -> int:\n    x = []\n    if c:\n        x.append(\"a\")\n        return 1\n    panic(x[0])\n",
     );
     accepts("fn f() -> int:\n    x = []\n    panic(x[0])\n    x.append(\"a\")\n");
-    let found = report(
-        "fn f(c: bool) -> int:\n    x = []\n    if c:\n        panic(x[0])\n    else:\n        x.append(1)\n        return 1\n",
-        1,
+    // A wrong message ends nothing, also when its type is found later.
+    at(
+        "fn «f»(c: bool) -> int:\n    x = []\n    if c:\n        panic(«-x[0]»)\n    else:\n        x.append(1)\n        return 1\n",
+        &["M2026", "M2025"],
     );
-    assert_eq!((found[0].code(), found[0].at.as_str()), ("M2025", "x[0]"));
 }
 
 #[test]

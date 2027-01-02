@@ -178,18 +178,41 @@ fn index_member_loop_conversion_argument_condition_and_assignment() {
             "for q in x:\n    _ = q + 1",
             "_ = [q + 1 for q in x]",
             "_ = u8(x[0] + 1)",
-            "g(x[0])",
             "if x[0]:\n    pass",
             "while x[0]:\n    pass",
             "_ = 1 if x[0] else 2",
-            "z: int = x[0]",
-            "z: str = x[0]",
-            "d[0] = x[0]",
-            "e[0] = x[0]",
-            "d.append(x[0])",
             "y = x[0]\ny = 1",
         ],
     );
+    cases.finish();
+}
+
+#[test]
+fn a_place_that_takes_one_type_gives_it_to_the_list() {
+    let mut cases = Cases::default();
+    for (line, ty) in [
+        ("g(x[0])", "int"),
+        ("z: int = x[0]", "int"),
+        ("z: str = x[0]", "str"),
+        ("d[0] = x[0]", "int"),
+        ("e[0] = x[0]", "str"),
+        ("d.append(x[0])", "int"),
+    ] {
+        for (other, evidence) in EVIDENCE {
+            let (open, written) = forms(ty, evidence, line);
+            cases.case(format!("{line:?} with {other}"), || {
+                let found = placed(&open);
+                assert_eq!(found, placed(&written), "open form first:\n{open}");
+                let item = at_line(&open, open.rfind(evidence).unwrap());
+                let expected = if ty == other {
+                    Vec::new()
+                } else {
+                    vec![("M2008", item)]
+                };
+                assert_eq!(found.0, expected, "{open}");
+            });
+        }
+    }
     cases.finish();
 }
 

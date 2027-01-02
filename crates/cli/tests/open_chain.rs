@@ -28,7 +28,11 @@ fn the_failure_is_reported_when_evidence_comes_later() {
             "M2012",
         ),
         ("y = 1 «//» 0 + x[0]", "x.append(1)", "M2015"),
-        ("y = 200 «+» 100 + x[0]", "x.append(u8(1))", "M2012"),
+        (
+            "y = 9223372036854775807 «+» 1 + x[0]",
+            "x.append(u8(1))",
+            "M2012",
+        ),
     ] {
         let source = function("", &format!("x = []\n{marked}\n{evidence}"));
         cases.case(marked, || {
@@ -47,6 +51,10 @@ fn the_failure_is_reported_without_evidence_too() {
 #[test]
 fn the_front_counts_in_its_final_type() {
     accepts(&function("", "x = []\ny = 200 + 100 + x[0]\nx.append(1)"));
+    accepts(&function(
+        "",
+        "x = []\ny = 200 + 100 + x[0]\nx.append(u8(1))",
+    ));
     let source = function("", "x = []\ny = 100 + 100 + x[0]\nx.append(u8(1))");
     accepts(&source);
 }

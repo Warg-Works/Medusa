@@ -1,9 +1,11 @@
 //! Every check of an open element runs when its type settles.
 //! @spec FR-3, FR-4, NFR-2
 mod findings;
+mod occurrences;
 mod semantics;
 mod support;
-use findings::{Told, report};
+use findings::{Told, related, report};
+use occurrences::types;
 use semantics::{accepts, rejects};
 
 const HELPERS: &str = "fn need_text(s: str):\n    pass\nfn need_int(n: int):\n    pass\n";
@@ -47,6 +49,15 @@ fn waits(element: &str, value: &str, usage: &str, result: &str, errors: usize) {
     }
 }
 
+/// A place that takes one type gives it to `x`, so a number does not fit after it.
+/// With the evidence in front, the place is wrong, as with a written type.
+fn settles(usage: &str, marked: &str, result: &str) {
+    let written = said(&report(&program("x: list[int] = []", usage, "", result), 1));
+    let before = program("x = []", "x.append(1)", usage, result);
+    assert_eq!(said(&report(&before, 1)), written, "{before}");
+    related(&program("x = []", marked, "x.append(«1»)", result), "M2008");
+}
+
 #[test]
 fn conditions_and_logic_wait() {
     waits("int", "1", "if x[0]:\n    pass", "", 1);
@@ -85,13 +96,11 @@ fn comparisons_conversions_indices_and_members_wait() {
 
 #[test]
 fn contracts_items_joins_and_breaks_wait() {
-    waits("int", "1", "s: str = x[0]", "", 1);
-    waits(
-        "int",
-        "1",
+    settles("s: str = x[0]", "s: str = ‹x[0]›", "");
+    settles(
         "if flag:\n    return x[0]\nreturn \"a\"",
+        "if flag:\n    return ‹x[0]›\nreturn \"a\"",
         " -> str",
-        1,
     );
     waits("int", "1", "_ = [\"a\", x[0]]", "", 1);
     waits("int", "1", "_ = x[0] if flag else \"a\"", "", 1);
@@ -128,7 +137,6 @@ fn without_evidence_only_the_missing_type_is_reported() {
     for usage in [
         "if x[0]:\n        pass",
         "_ = x[0].nope",
-        "s: str = x[0]",
         "y = ~x[0]\n    need_text(y)",
     ] {
         rejects(
@@ -140,8 +148,19 @@ fn without_evidence_only_the_missing_type_is_reported() {
 }
 
 #[test]
+fn a_place_that_takes_one_type_is_enough_evidence() {
+    let source = program("«x» = []", "s: str = x[0]", "", "");
+    accepts(&source.replace(['«', '»'], ""));
+    types(&source, &["list[str]"]);
+}
+
+#[test]
 fn code_that_does_not_run_still_reports_types() {
-    waits("int", "1", "if False:\n    need_text(x[0])", "", 1);
+    settles(
+        "if False:\n    need_text(x[0])",
+        "if False:\n    need_text(‹x[0]›)",
+        "",
+    );
 }
 
 #[test]
