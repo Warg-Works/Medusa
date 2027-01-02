@@ -2,7 +2,7 @@
 
 use super::{
     BindingKind, Body, annotated_value, child,
-    context::{damaged_result, function_values},
+    context::{ExpectedFrom, damaged_result, function_values},
     file_function, nodes, tokens, words,
 };
 use crate::states::{CheckResult, TypeState};
@@ -313,7 +313,7 @@ impl<'a> Body<'a, '_> {
         expected: &ValueType,
         origin: Option<Range<u32>>,
     ) {
-        self.apply_value_evidence(node, expected, origin, super::context::ExpectedFrom::Place);
+        self.apply_value_evidence(node, expected, origin, ExpectedFrom::Place);
     }
 
     pub(super) fn apply_value_evidence(
@@ -321,15 +321,15 @@ impl<'a> Body<'a, '_> {
         node: Node<'_>,
         expected: &ValueType,
         origin: Option<Range<u32>>,
-        from: super::context::ExpectedFrom,
+        from: ExpectedFrom,
     ) {
         if let TypeState::Open(pending) = self.type_state(node) {
-            self.apply_open_context(
-                pending,
-                expected,
-                origin.unwrap_or_else(|| node.range()),
-                from,
-            );
+            let site = match from {
+                // The argument is the evidence, not the parameter's declaration.
+                ExpectedFrom::Place => node.range(),
+                ExpectedFrom::Peer => origin.unwrap_or_else(|| node.range()),
+            };
+            self.apply_open_context(pending, expected, site, from);
         }
     }
 
@@ -354,10 +354,10 @@ impl<'a> Body<'a, '_> {
         input: crate::inference::Pending,
         expected: &ValueType,
         place: Range<u32>,
-        from: super::context::ExpectedFrom,
+        from: ExpectedFrom,
     ) {
         use crate::inference::Shape;
-        if from == super::context::ExpectedFrom::Peer && !self.collection_peer(expected) {
+        if from == ExpectedFrom::Peer && !self.collection_peer(expected) {
             return;
         }
         let mut work = vec![(input, *expected)];
@@ -373,7 +373,11 @@ impl<'a> Body<'a, '_> {
                 }
                 continue;
             }
-            if let Some(owner) = self.inference.contextual_element_owner(input) {
+            if let Some(owner) = self.inference.contextual_element_owner(input).or_else(|| {
+                (from == ExpectedFrom::Place)
+                    .then(|| self.inference.element_owner(input))
+                    .flatten()
+            }) {
                 if let Some(ty) = self.exact_item_contract(ty) {
                     self.inference.give_element(owner, ty, place.clone());
                 }
@@ -502,14 +506,14 @@ impl<'a> Body<'a, '_> {
         node: Node<'a>,
         expected: Option<&ValueType>,
     ) -> CheckResult {
-        self.type_with_expected(node, expected, super::context::ExpectedFrom::Place)
+        self.type_with_expected(node, expected, ExpectedFrom::Place)
     }
 
     pub(super) fn type_with_expected(
         &mut self,
         node: Node<'a>,
         expected: Option<&ValueType>,
-        from: super::context::ExpectedFrom,
+        from: ExpectedFrom,
     ) -> CheckResult {
         if self.has_failure(node) {
             return self.type_state(node).answer();

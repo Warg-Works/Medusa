@@ -1209,10 +1209,10 @@ impl<'a, 'b> Inference<'a, 'b> {
         let Some(pending) = self.list(pending) else {
             return;
         };
-        let nested = self.nested(pending);
+        let child = self.nested(pending);
         let wrong_shape = ty
             .as_ref()
-            .zip(nested.and_then(|nested| self.partial_type(nested)))
+            .zip(child.and_then(|nested| self.partial_type(nested)))
             .is_some_and(|(ty, shape)| !self.types.parts_can_match(*ty, shape));
         let var = &mut self.variables[pending.index];
         if var.failure.is_some() {
@@ -1258,6 +1258,10 @@ impl<'a, 'b> Inference<'a, 'b> {
                 .at(Span::new(source, evidence.range()))
                 .with_related("Element type inferred here", Span::new(source, place)),
             ));
+            if let Some(child) = child {
+                // The related span already explains the unresolved nesting.
+                self.report_type_error(child);
+            }
             self.release(pending);
         } else if nested.is_some() || first.is_some() {
             self.give_element(pending, ty, evidence.range());

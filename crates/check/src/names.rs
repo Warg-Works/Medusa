@@ -2704,6 +2704,15 @@ impl<'a, 'b> Body<'a, 'b> {
         else {
             return;
         };
+        if self.has_failure(arguments)
+            && matches!(
+                self.inference.shape(pending),
+                Some(crate::inference::Shape::Slice(..))
+            )
+        {
+            self.inference.report_type_error(pending);
+            return;
+        }
         // Only a list takes evidence. Another value with a known head has its own message.
         if self
             .inference

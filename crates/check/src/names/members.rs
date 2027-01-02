@@ -628,6 +628,19 @@ impl<'a> Postfix<'a> {
             self.ty = None;
             return;
         }
+        if link.part.kind() == NodeKind::Arguments
+            && let Some(ty) = self.ty
+            && let Some(member) = member
+            && !body.records.has_type(&ty)
+            && body.rejects_builtin_member(&ty, member.text())
+        {
+            // The receiver has already ruled this member out; its arguments
+            // do not need an item type to explain the failure.
+            self.ty = body
+                .run_value_check(self.chain, |body| self.check_link(body, link))
+                .ok();
+            return;
+        }
         if let Some(input) = receiver
             && matches!(
                 body.inference.collection_kind(input),
@@ -1622,14 +1635,7 @@ impl<'a> Body<'a, '_> {
             }
             MemberLookup::Missing => {}
         }
-        if numeric(receiver)
-            || matches!(
-                *receiver,
-                ValueType::CHAR | ValueType::BOOL | ValueType::UNIT
-            )
-            || callable_result(self.types, receiver).is_some()
-            || self.types.is_distinct(receiver)
-        {
+        if self.rejects_builtin_member(receiver, name) {
             let cause = self.member_error("Type", &self.types.display(receiver), member);
             self.mark_failed(chain, cause);
             return None;
@@ -1638,11 +1644,6 @@ impl<'a> Body<'a, '_> {
             .flatten()
             .is_some()
         {
-            if !library_has_member(self.types, receiver, name) {
-                let cause = self.member_error("Type", &self.types.display(receiver), member);
-                self.mark_failed(chain, cause);
-                return None;
-            }
             if let Some(args) = args {
                 if self.has_failure(args) {
                     return None;
@@ -1667,6 +1668,20 @@ impl<'a> Body<'a, '_> {
             self.leave_to(chain, library_module(self.types, receiver));
         }
         None
+    }
+
+    fn rejects_builtin_member(&self, receiver: &ValueType, name: &str) -> bool {
+        numeric(receiver)
+            || matches!(
+                *receiver,
+                ValueType::CHAR | ValueType::BOOL | ValueType::UNIT
+            )
+            || callable_result(self.types, receiver).is_some()
+            || self.types.is_distinct(receiver)
+            || library_family(self.types, receiver, library_members)
+                .flatten()
+                .is_some()
+                && !library_has_member(self.types, receiver, name)
     }
 
     fn list_append(

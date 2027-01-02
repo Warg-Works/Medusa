@@ -119,6 +119,16 @@ impl<'a> Body<'a, '_> {
         };
         if operator.text() == "=" {
             self.evidence_from_wrong_dictionary_key(target, value);
+            if self.has_failure(value)
+                && let TypeState::Open(input) = self.type_state(target)
+                && let Some(owner) = self
+                    .inference
+                    .element_owner(input)
+                    .or_else(|| self.inference.dictionary_value_owner(input))
+            {
+                // The failed value could have supplied the missing item type.
+                self.inference.report_type_error(owner);
+            }
         }
         if self.has_failure(target) || self.has_failure(value) || self.never(value) {
             return;
@@ -263,7 +273,10 @@ impl<'a> Body<'a, '_> {
         {
             let origin = self.origins.get(&target.id()).copied().or(origin);
             let evidence = place_root(target)
-                .and_then(|root| self.local(root.text())?.origin)
+                .and_then(|root| {
+                    let binding = self.local(root.text())?;
+                    binding.type_origin.or(binding.origin)
+                })
                 .and_then(|origin| self.inferred_origin_at(origin.range()));
             let expected = *expected;
             self.type_message([actual], move |body, [actual]| {
