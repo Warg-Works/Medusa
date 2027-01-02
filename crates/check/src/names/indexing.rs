@@ -135,10 +135,20 @@ impl<'a> Body<'a, '_> {
         {
             return None;
         }
-        if let TypeState::Known(key) = self.type_state(index)
-            && let Some(slot) = self.inference.dictionary_slot(receiver, key, index.range())
-        {
-            return Some((TypeState::Open(slot), true));
+        if as_range(index).is_none() {
+            match self.type_state(index) {
+                TypeState::Known(key) => {
+                    if let Some(slot) = self.inference.dictionary_slot(receiver, key, index.range())
+                    {
+                        return Some((TypeState::Open(slot), true));
+                    }
+                }
+                TypeState::Open(index_type) => {
+                    self.inference
+                        .wait_for_dictionary_key(receiver, index_type, index.range());
+                }
+                _ => {}
+            }
         }
         self.inference.partial_type(receiver)?;
         if let Some(item) = self.inference.stored_element(receiver)

@@ -127,6 +127,9 @@ impl<'a> Body<'a, '_> {
         let membership = matches!(operator.first.text(), "in" | "not");
         if matches!(operator.first.text(), "==" | "!=") {
             match (self.type_state(left), self.type_state(right)) {
+                (a @ TypeState::Open(_), b @ TypeState::Open(_)) => {
+                    self.agree_value_parts(a, b, right.range());
+                }
                 (TypeState::Known(ty), TypeState::Open(_)) => {
                     self.apply_value_evidence(
                         right,

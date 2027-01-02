@@ -381,7 +381,7 @@ impl<'a> Body<'a, '_> {
                     .or_else(|| self.inference.element_owner(input))
             {
                 if let Some(ty) = self.exact_item_contract(ty) {
-                    self.inference.give_element(owner, ty, place.clone());
+                    self.inference.supply_element(owner, ty, place.clone());
                 }
                 continue;
             }
@@ -399,7 +399,7 @@ impl<'a> Body<'a, '_> {
                 if let Some(item) = self.inference.stored_element(input) {
                     work.push((item, element));
                 } else if self.inference.shape(input).is_none() {
-                    self.inference.give_element(input, element, place.clone());
+                    self.inference.supply_element(input, element, place.clone());
                 }
             }
             if let Some(shape) = self.inference.shape(input) {

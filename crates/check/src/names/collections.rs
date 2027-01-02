@@ -231,6 +231,7 @@ impl<'a> Body<'a, '_> {
         let mut related = HashSet::new();
         let mut links = Vec::new();
         let mut contracts = Vec::new();
+        let mut waiting = Vec::new();
         while let Some((first, other)) = work.pop() {
             match (
                 first.resolve(&self.inference),
@@ -251,6 +252,16 @@ impl<'a> Body<'a, '_> {
                         continue;
                     }
                     match (self.inference.shape(a), self.inference.shape(b)) {
+                        (None, Some(Shape::Items("list", _, true)))
+                            if self.inference.is_open_list(a) =>
+                        {
+                            waiting.push((a, b));
+                        }
+                        (Some(Shape::Items("list", _, true)), None)
+                            if self.inference.is_open_list(b) =>
+                        {
+                            waiting.push((b, a));
+                        }
                         (Some(Shape::Tuple(a)), Some(Shape::Tuple(b))) if a.len() == b.len() => {
                             work.extend(a.iter().cloned().zip(b.iter().cloned()));
                         }
@@ -290,6 +301,10 @@ impl<'a> Body<'a, '_> {
         }
         for (input, ty) in contracts {
             self.apply_open_context(input, &ty, place.clone(), ExpectedFrom::Peer);
+        }
+        for (receiver, argument) in waiting {
+            self.inference
+                .wait_for_evidence(receiver, argument, place.clone());
         }
         true
     }

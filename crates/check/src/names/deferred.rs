@@ -299,12 +299,36 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                 } => {
                     if let Some(Stop::Later(module)) = self.inference.stopped(argument) {
                         self.inference.list_may_need(receiver, module);
-                        self.inference.skip_use(receiver, site);
+                        self.inference.skip_use(receiver, site.range());
                         continue;
                     }
                     let ty = self.inference.known(argument);
                     let failed = self.inference.failure(argument);
                     self.constrain_element(receiver, site, ty, failed);
+                }
+                Ready::Evidence {
+                    receiver,
+                    argument,
+                    site,
+                } => {
+                    if let Some(ty) = self.inference.known(argument) {
+                        if let Some(crate::inference::Shape::DictionaryKey(owner)) =
+                            self.inference.shape(receiver)
+                        {
+                            self.inference.give_dictionary_key(*owner, ty, site.clone());
+                        } else {
+                            self.apply_open_context(
+                                receiver,
+                                &ty,
+                                site.clone(),
+                                super::context::ExpectedFrom::Peer,
+                            );
+                        }
+                    } else if let Some(Stop::Later(module)) = self.inference.stopped(argument) {
+                        self.inference.list_may_need(receiver, module);
+                    }
+                    // Only the parts which did not get an answer lose their place.
+                    self.inference.skip_unanswered(receiver, site);
                 }
                 Ready::Operation { input, output } => {
                     let Some(work) = self.deferred.get_mut(&output) else {
