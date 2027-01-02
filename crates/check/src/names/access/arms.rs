@@ -1,6 +1,6 @@
 //! Keep each leaf of a conditional value at its own evaluation point.
 
-use super::{Lowering, Place, Use, nodes, tokens};
+use super::{Lowering, Place, Use, is_slice, nodes, tokens};
 use syntax::{Node, NodeKind};
 
 pub(super) fn unparenthesized(mut node: Node<'_>) -> Node<'_> {
@@ -56,11 +56,44 @@ pub(super) struct ArmPlace<'a> {
 
 impl<'a> Lowering<'_, 'a, '_> {
     pub(super) fn arm_places(&self, base: Node<'a>) -> Vec<ArmPlace<'a>> {
-        alternatives(base)
+        let Some(arms) = alternatives(base) else {
+            return Vec::new();
+        };
+        let mut work: Vec<_> = arms
             .into_iter()
-            .flatten()
-            .filter_map(|site| self.place(site).map(|place| ArmPlace { site, place }))
-            .collect()
+            .rev()
+            .map(|site| (site, Vec::new()))
+            .collect();
+        let mut places = Vec::new();
+        while let Some((site, mut suffix)) = work.pop() {
+            if let Some(place) = self.place(site) {
+                let mut arm = ArmPlace { site, place };
+                for (base, part) in suffix.into_iter().rev() {
+                    self.project_arms(std::slice::from_mut(&mut arm), base, part);
+                }
+                places.push(arm);
+            } else if site.kind() == NodeKind::Chain {
+                let mut parts = nodes(site);
+                let Some(head) = parts.next() else { continue };
+                let start = suffix.len();
+                for part in parts {
+                    if !matches!(part.kind(), NodeKind::Member | NodeKind::Brackets)
+                        || is_slice(part)
+                    {
+                        suffix.truncate(start);
+                        break;
+                    }
+                    suffix.push((head, part));
+                }
+                if suffix.len() != start
+                    && let Some(arms) = alternatives(head)
+                {
+                    suffix[start..].reverse();
+                    work.extend(arms.into_iter().rev().map(|site| (site, suffix.clone())));
+                }
+            }
+        }
+        places
     }
 
     pub(super) fn project_arms(&self, places: &mut [ArmPlace<'a>], base: Node<'a>, part: Node<'a>) {
@@ -74,16 +107,34 @@ impl<'a> Lowering<'_, 'a, '_> {
                 NodeKind::Brackets => self.index(place, part),
                 _ => unreachable!("place projection"),
             }
-            place.range = base.range().start..part.range().end;
+            place.range = base.range().start.min(place.range.start)..part.range().end;
         }
     }
 
-    pub(super) fn use_arms(&mut self, places: Vec<ArmPlace<'a>>, value: Node<'a>, role: Use) {
+    pub(super) fn use_arms(
+        &mut self,
+        places: Vec<ArmPlace<'a>>,
+        value: Node<'a>,
+        role: Use,
+        after: Option<usize>,
+    ) {
         for ArmPlace { site, mut place } in places {
             if place.arm.is_some() && place.ty.is_none() {
                 place.ty = self.body.type_state(value).answer().ok();
             }
             self.value(site, place, role);
+            if let Some(after) = after
+                && let Some(access) = self.effects.values.get(&site.id())
+                && matches!(access.kind, "read" | "copy" | "change")
+            {
+                let access = self.effects.values.remove(&site.id()).expect("arm access");
+                self.effects.selections.insert(site.id());
+                self.effects
+                    .selected_postfix
+                    .entry(after)
+                    .or_default()
+                    .push((site.id(), access));
+            }
         }
     }
 

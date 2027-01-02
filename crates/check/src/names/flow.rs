@@ -81,12 +81,18 @@ pub(super) enum GraphEntry {
         site: usize,
         block: BlockId,
     },
+    /// This evaluation selects a place whose use comes after other operands.
+    Select {
+        site: usize,
+        block: BlockId,
+    },
     Access {
         access: Access,
         block: BlockId,
         note: Option<Note>,
         store: bool,
         ty: Option<ValueType>,
+        selection: Option<usize>,
     },
 }
 
@@ -206,8 +212,11 @@ impl Graph {
 
     pub(super) fn attach_accesses(&mut self, effects: &mut Effects, source: &str) {
         let entries = self.runtime_order();
+        let mut reachable_selections = HashSet::new();
         for entry in entries {
             let mut unpacked = None;
+            let mut selected = None;
+            let mut select = None;
             let attached = match &entry {
                 GraphEntry::Recorded(op) => {
                     if matches!(op.kind, OperationKind::Declare)
@@ -234,6 +243,16 @@ impl Graph {
                     };
                     let found = match op.kind {
                         OperationKind::Evaluate => {
+                            if let Some(site) = id
+                                && effects.selections.remove(&site)
+                                && self.reachable(op.block)
+                            {
+                                reachable_selections.insert(site);
+                                select = Some(GraphEntry::Select {
+                                    site,
+                                    block: op.block,
+                                });
+                            }
                             unpacked = id
                                 .and_then(|id| effects.unpacked.remove(&id))
                                 .map(|parts| (parts, op.block));
@@ -277,6 +296,10 @@ impl Graph {
                     found.map(|(access, store)| (access, op.block, store, ty))
                 }
                 GraphEntry::AfterPostfix { site, block } => {
+                    selected = effects
+                        .selected_postfix
+                        .remove(site)
+                        .map(|arms| (arms, *block));
                     if let Some(dependencies) = effects.dependencies.remove(site) {
                         self.readiness.calls.extend(dependencies);
                     }
@@ -301,6 +324,7 @@ impl Graph {
                 _ => None,
             };
             self.operations.push(entry);
+            self.operations.extend(select);
             if let Some((access, block, store, ty)) = attached {
                 self.attach_denial(effects, &access.range, block);
                 let note = effects.notes.remove(&access.range);
@@ -310,6 +334,7 @@ impl Graph {
                     note,
                     store,
                     ty,
+                    selection: None,
                 });
             }
             if let Some((parts, block)) = unpacked {
@@ -320,6 +345,22 @@ impl Graph {
                         store: false,
                         ty: None,
                         note: None,
+                        selection: None,
+                    }));
+            }
+            if let Some((arms, block)) = selected {
+                self.operations
+                    .extend(arms.into_iter().filter_map(|(site, access)| {
+                        reachable_selections
+                            .contains(&site)
+                            .then(|| GraphEntry::Access {
+                                note: effects.notes.remove(&access.range),
+                                access,
+                                block,
+                                store: false,
+                                ty: None,
+                                selection: Some(site),
+                            })
                     }));
             }
         }
@@ -413,6 +454,7 @@ impl Graph {
                         note: None,
                         store: false,
                         ty: None,
+                        selection: None,
                     });
                 }
             }
@@ -611,6 +653,7 @@ impl Graph {
                     | GraphEntry::Assignment(_)
                     | GraphEntry::Uninitialized { .. }
                     | GraphEntry::AfterPostfix { .. }
+                    | GraphEntry::Select { .. }
                     | GraphEntry::Access { .. }),
                 ) => {
                     self.operations.push(entry);

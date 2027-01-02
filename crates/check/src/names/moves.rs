@@ -14,6 +14,7 @@ use std::{
 };
 
 pub(super) mod cleanup;
+mod selection;
 
 pub(super) fn check(source: &Arc<Source>, checked: &mut Checked) {
     let mut diagnostics = Vec::new();
@@ -139,6 +140,7 @@ struct Event<'a> {
     place: usize,
     order: usize,
     action: Action<'a>,
+    selection: Option<BlockId>,
 }
 
 enum Action<'a> {
@@ -263,13 +265,18 @@ impl<'a> Moves<'a> {
         }
         let exits: Vec<_> = graph.exits().collect();
         let mut events: Vec<_> = (0..exits.len()).map(|_| Vec::new()).collect();
+        let mut selections = HashMap::new();
         for (order, entry) in graph.operations.iter().enumerate() {
             match entry {
+                GraphEntry::Select { site, block } => {
+                    selections.insert(*site, *block);
+                }
                 GraphEntry::Access {
                     access,
                     block,
                     note,
                     store,
+                    selection,
                     ..
                 } => {
                     let Some(&binding) = ids.get(&access.variable.start) else {
@@ -307,6 +314,7 @@ impl<'a> Moves<'a> {
                         place,
                         order,
                         action,
+                        selection: selection.and_then(|site| selections.get(&site).copied()),
                     });
                 }
                 GraphEntry::Leave(exit) => {
@@ -316,6 +324,7 @@ impl<'a> Moves<'a> {
                             place: 0,
                             order,
                             action: Action::Leave(exit),
+                            selection: None,
                         });
                     }
                     for place in &exit.bindings {
@@ -331,6 +340,7 @@ impl<'a> Moves<'a> {
                                 } else {
                                     Action::Reset
                                 },
+                                selection: None,
                             });
                         }
                     }
@@ -340,6 +350,7 @@ impl<'a> Moves<'a> {
                     place: 0,
                     order,
                     action: Action::DeclareEmpty,
+                    selection: None,
                 }),
                 _ => {}
             }
@@ -535,18 +546,16 @@ impl<'a> Moves<'a> {
             };
             for (at, event) in self.events[block].iter().enumerate() {
                 if let Action::Use(_, note, effect) = event.action {
-                    let live = contains(&state.live, event.place);
-                    let present = |id: &usize| contains(&state.gone, *id);
-                    let mut gone: Vec<_> = if matches!(effect, Effect::Store) {
-                        self.moves_in(self.neighbors[event.place].parents.iter().copied())
-                            .filter(present)
-                            .collect()
-                    } else {
-                        self.moves_in(self.overlapping(event.binding, event.place))
-                            .filter(present)
-                            .collect()
-                    };
-                    let empty = contains(&state.uninitialized, event.binding);
+                    let (mut live, mut empty, mut gone) = self.use_state(event, effect, &state);
+                    if (!gone.is_empty() || empty)
+                        && let Some(selection) = event.selection
+                    {
+                        if let Some(selected) = self.selected_state(selection, block, at) {
+                            (live, empty, gone) = self.use_state(event, effect, &selected);
+                        } else {
+                            continue;
+                        }
+                    }
                     if !gone.is_empty() || empty || matches!(note, Some(Note::Destructor { .. })) {
                         gone.sort_unstable();
                         uses.push((event.order, block, at, live, empty, gone));
@@ -612,6 +621,29 @@ impl<'a> Moves<'a> {
                 diagnostics.push(witness.diagnostic(source, access, note, maybe));
             }
         }
+    }
+
+    fn use_state(
+        &self,
+        event: &Event<'_>,
+        effect: Effect,
+        state: &State,
+    ) -> (bool, bool, Vec<usize>) {
+        let present = |id: &usize| contains(&state.gone, *id);
+        let gone = if matches!(effect, Effect::Store) {
+            self.moves_in(self.neighbors[event.place].parents.iter().copied())
+                .filter(present)
+                .collect()
+        } else {
+            self.moves_in(self.overlapping(event.binding, event.place))
+                .filter(present)
+                .collect()
+        };
+        (
+            contains(&state.live, event.place),
+            contains(&state.uninitialized, event.binding),
+            gone,
+        )
     }
 
     fn find_missing_at_exit(

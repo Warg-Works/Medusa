@@ -148,6 +148,8 @@ pub(super) struct Effects {
     pub(super) unpacked: HashMap<usize, Vec<Access>>,
     pub(super) writes: HashMap<usize, (Access, bool)>,
     pub(super) postfix: HashMap<usize, Access>,
+    pub(super) selected_postfix: HashMap<usize, Vec<(usize, Access)>>,
+    pub(super) selections: HashSet<usize>,
     pub(super) dependencies: HashMap<usize, Vec<Dependency>>,
     pub(super) obstacles: Vec<Undecided>,
     pub(super) notes: HashMap<Range<u32>, Note>,
@@ -812,6 +814,7 @@ impl<'a> Lowering<'_, 'a, '_> {
             .filter(|ty| self.body.records.has_type(ty));
         let mut direct = true;
         let mut temporary_collection = None;
+        let mut last_index = None;
         while let Some(part) = parts.next() {
             match part.kind() {
                 NodeKind::Member
@@ -842,7 +845,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                                 .postfix
                                 .insert(part.id(), source.access("read"));
                         }
-                        self.use_arms(std::mem::take(&mut arms), node, Use::Read);
+                        self.use_arms(std::mem::take(&mut arms), node, Use::Read, Some(part.id()));
                     } else if let Some(place) = &mut place {
                         self.index(place, part);
                     } else if arms.is_empty()
@@ -855,6 +858,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                     }
                     if !slice {
                         self.project_arms(&mut arms, base, part);
+                        last_index = Some(part.id());
                     }
                 }
                 NodeKind::Arguments => {
@@ -919,7 +923,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                         };
                         self.effects.postfix.insert(part.id(), place.access(kind));
                     }
-                    self.use_arms(std::mem::take(&mut arms), node, receiver);
+                    self.use_arms(std::mem::take(&mut arms), node, receiver, Some(part.id()));
                 }
                 _ => {
                     place = None;
@@ -933,7 +937,7 @@ impl<'a> Lowering<'_, 'a, '_> {
         } else if let Some(collection) = temporary_collection {
             self.deny_temporary_element(node, collection, role);
         }
-        self.use_arms(arms, node, role);
+        self.use_arms(arms, node, role, last_index);
     }
 
     fn place(&self, mut node: Node<'a>) -> Option<Place> {
