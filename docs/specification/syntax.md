@@ -268,7 +268,7 @@ An index may have any integer type. For length `n`, add `n` once to each negativ
 | Reverse exclusive | Explicit bounds name elements. Defaults are the last element and a sentinel before zero. Explicit `-1` always names the last element. |
 | Inclusive | The stop is required. Both bounds must name elements. An omitted start follows the step direction. |
 
-A full exclusive slice of an empty sequence is empty in either direction. Apply 1.7.1 after normalization. A scalar index removes one axis. A slice retains it. Omitted trailing axes span their full extent. Slices borrow by default. Writable views require exclusive, injective addressing (3.5).
+A full exclusive slice of an empty sequence is empty in either direction. Apply 1.7.1 after normalization. A scalar index removes one axis. A slice retains it. Omitted trailing axes span their full extent. Slices borrow by default. Changing an element through a slice needs the permission to change its source. `slice[T]` in a type only allows reads, and `slice[write T]` allows changes ([D-53](decisions/D-53.md)). Writable views require exclusive, injective addressing (3.5).
 
 ```medusa
 values = [10, 20, 30, 40, 50]

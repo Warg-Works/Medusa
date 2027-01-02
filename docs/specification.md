@@ -525,6 +525,8 @@ Decisions from D-33 on stand in files of their own:
 - [D-50](specification/decisions/D-50.md): Ownership is checked when the types of a function are settled
 - [D-51](specification/decisions/D-51.md): The shared engine comes with its second analysis
 - [D-52](specification/decisions/D-52.md): The type of a function value says what a call takes
+- [D-53](specification/decisions/D-53.md): A view has the permission of its source or of its type
+- [D-54](specification/decisions/D-54.md): A replacement keeps its place in the order of clean-up
 
 ### D-1 Infer routine facts, keep properties optional
 
@@ -1041,3 +1043,4 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2027-01-01 | Added D-47: a use decides each empty list inside a value on its own, also inside a tuple, and the key of a dictionary decides (2.10). | The second review of M27: a list of tuples with one empty list inside was refused |
 | 2027-01-01 | Added D-48, D-49 and D-50: what a loop does with elements that move, where `move` has to stand, and that ownership is checked after the types (3.1, 3.2, 3.6). | Planning of the ownership checker: 3.2 and 3.6 left these open |
 | 2027-01-02 | Added D-51 and D-52: the engine is taken out of the move check with the loans, and a function that takes a value over without saying so is no function value (1.20, 3.2). A conditional argument carries `move` in each arm, and a loop over one lends unless each arm is handed over (3.2, 3.6). | Quality check and review of the ownership checker: 16 urgent findings with four roots |
+| 2027-01-02 | Added D-53 and D-54: what may be changed through a slice (1.15), and what a second value does to the order of clean-up (3.12). D-51 names two walks that move onto the shared engine too. | Second review of the ownership checker: a parameter could be changed through a slice, and an order of clean-up was wrong |

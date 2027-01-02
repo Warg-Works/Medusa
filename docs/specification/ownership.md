@@ -150,7 +150,7 @@ Use `unsafe:` for raw dereferences (`p[]`), unchecked initialization, raw slice 
 
 #### 3.12 Destruction and outstanding work
 
-On scope exit, return, propagation, loop exit or cooperative cancellation, drop live locals and run `defer` and, where 4.4 says so, `errdefer` actions in reverse initialization or registration order. Skip moved and uninitialized places. Drop fields in reverse declaration order after custom cleanup (OOP.4), and array elements in reverse index order. Validate a replacement before dropping the previous value. Reject lifetime conflicts instead of reordering observable cleanup.
+On scope exit, return, propagation, loop exit or cooperative cancellation, drop live locals and run `defer` and, where 4.4 says so, `errdefer` actions in reverse initialization or registration order. Skip moved and uninitialized places. A replaced value passes its place in this order on to the new one. An assignment to a variable that has nothing left initializes it again ([D-54](decisions/D-54.md)). Drop fields in reverse declaration order after custom cleanup (OOP.4), and array elements in reverse index order. Validate a replacement before dropping the previous value. Reject lifetime conflicts instead of reordering observable cleanup.
 
 `drop(value)` consumes its argument without a separate `move` marker. `with resource as handle:` binds the resource until scope exit. Neither may invalidate live loans. Destructors cannot suspend, propagate errors or wait for device completion. Use `async with` or `await handle.close()` for fallible asynchronous cleanup (4.3). Reclaim storage used by submitted work only after finalization under 5.3. Aborting traps provide no cleanup guarantee.
 
