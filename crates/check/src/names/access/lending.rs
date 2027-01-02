@@ -164,7 +164,9 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             self.copy_help(error, written, ty, unpack)
         } else if let Some(access) = self.body.access.parameters.get(&place.variable.start)
             && !matches!(access.word, Some("owned" | "copy" | "write"))
-            && (part || access.word == Some("read") || (access.word.is_none() && access.public))
+            && (part
+                || access.word == Some("read")
+                || (access.word.is_none() && (access.public || access.function.is_none())))
         {
             let error = if part {
                 self.error(
@@ -182,6 +184,8 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 self.error("M3107", place, format!("Cannot move parameter {root}"))
                     .with_cause(if access.word == Some("read") {
                         format!("The parameter read {root} only lends the value.")
+                    } else if access.function.is_none() {
+                        format!("A closure must declare that it takes ownership of {root}.")
                     } else {
                         format!("A public function must declare that it takes ownership of {root}.")
                     })

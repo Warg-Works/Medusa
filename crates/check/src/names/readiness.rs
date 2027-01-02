@@ -46,7 +46,9 @@ pub(super) fn resolve(checked: &mut Checked, syntax_errors: &[u32]) {
     let mut pending = VecDeque::new();
     let mut waiting = vec![None; checked.bodies.len()];
     for (index, (_, graph)) in checked.bodies.iter().enumerate() {
-        let Some(name) = graph.function else { continue };
+        let Some(name) = graph.function.or(graph.constant) else {
+            continue;
+        };
         functions.insert(name, index);
         waiting[index] = if graph.readiness.type_error {
             Some("M4")
@@ -59,7 +61,7 @@ pub(super) fn resolve(checked: &mut Checked, syntax_errors: &[u32]) {
     }
     let mut callers = vec![Vec::new(); waiting.len()];
     for (index, (_, graph)) in checked.bodies.iter().enumerate() {
-        if graph.function.is_none() || graph.readiness.type_error {
+        if (graph.function.is_none() && graph.constant.is_none()) || graph.readiness.type_error {
             continue;
         }
         for call in &graph.readiness.calls {
@@ -96,9 +98,11 @@ pub(super) fn resolve(checked: &mut Checked, syntax_errors: &[u32]) {
         if let Some(reason) = first_call {
             graph.readiness.leave_out(reason);
         }
-        checked
-            .left_out
-            .extend(graph.readiness.reason.iter().cloned());
+        if graph.function.is_some() {
+            checked
+                .left_out
+                .extend(graph.readiness.reason.iter().cloned());
+        }
     }
     checked
         .left_out

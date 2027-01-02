@@ -134,7 +134,7 @@ impl<'a> Lowering<'_, 'a, '_> {
 
 /// The first whole move that made a private parameter owning.
 pub(in crate::names) struct Take {
-    at: Range<u32>,
+    pub(in crate::names) at: Range<u32>,
     returned: bool,
 }
 

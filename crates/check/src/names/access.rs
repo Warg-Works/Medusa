@@ -21,6 +21,7 @@ use std::fmt::Write;
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    sync::Arc,
 };
 use syntax::{Element, Node, NodeKind, Token};
 
@@ -152,6 +153,7 @@ pub(super) struct Effects {
     pub(super) selected_postfix: HashMap<usize, Vec<(usize, Access)>>,
     pub(super) selections: HashSet<usize>,
     pub(super) dependencies: HashMap<usize, Vec<Dependency>>,
+    pub(super) value_references: HashMap<usize, ValueReference>,
     pub(super) obstacles: Vec<Undecided>,
     pub(super) notes: HashMap<Range<u32>, Note>,
     pub(super) denied: HashMap<Range<u32>, report::Diagnostic>,
@@ -160,6 +162,12 @@ pub(super) struct Effects {
     pub(super) handover_sites: HashSet<usize>,
     pub(super) lent: HashSet<u32>,
     pub(super) remainders: HashMap<u32, (Range<u32>, String)>,
+}
+
+/// An ownership dependency that comes from evaluating a function or a constant as a value.
+pub(super) enum ValueReference {
+    Function { declaration: u32, ty: Arc<str> },
+    Constant(u32),
 }
 
 /// A source address from a declaration to a field, tuple part or collection item.
@@ -250,6 +258,7 @@ impl<'a> Body<'a, '_> {
             copies: HashMap::new(),
             lending: lending::Lending::default(),
             judged_arguments: HashSet::new(),
+            directly_called: HashSet::new(),
         };
         lowering.lower(declaration);
         lowering.cleanup_types(first, &mut types);
@@ -286,6 +295,7 @@ struct Lowering<'walk, 'a, 'b> {
     copies: HashMap<ValueType, bool>,
     lending: lending::Lending<'a>,
     judged_arguments: HashSet<usize>,
+    directly_called: HashSet<usize>,
 }
 
 impl<'a> Lowering<'_, 'a, '_> {
@@ -385,7 +395,9 @@ impl<'a> Lowering<'_, 'a, '_> {
             let mut all = |role| work.extend(nodes(node).map(|part| (part, role)));
             match node.kind() {
                 Name => {
-                    if let Some(place) = self.name(node) {
+                    if !self.value_reference(node)
+                        && let Some(place) = self.name(node)
+                    {
                         self.value(node, place, role);
                     }
                 }
@@ -489,6 +501,19 @@ impl<'a> Lowering<'_, 'a, '_> {
                         work.push((value, Demand::Take));
                     }
                 }
+                Closure => {
+                    let mut parts = nodes(node).peekable();
+                    while let Some(part) = parts.next() {
+                        work.push((
+                            part,
+                            if parts.peek().is_none() {
+                                Demand::Take
+                            } else {
+                                Demand::Read
+                            },
+                        ));
+                    }
+                }
                 Prefix => {
                     all(match tokens(node).next().map(Token::text) {
                         Some("move") => Demand::Move,
@@ -528,8 +553,8 @@ impl<'a> Lowering<'_, 'a, '_> {
                 Argument | Suite => all(role),
                 File | Group | Parameters | Predicate | Record | Component | Trait | Impl | If
                 | ElseIf | Else | Loop | While | Scope | Builder | Reduction | Expression
-                | Interpolated | Placeholder | Binary | Comparison | Range | Step | Closure
-                | Defer | Launch => all(Demand::Read),
+                | Interpolated | Placeholder | Binary | Comparison | Range | Step | Defer
+                | Launch => all(Demand::Read),
                 Error | Attribute | Modifier | Import | Generics | Generic | Contract
                 | FunctionType | DynType | Pack | Path | Alias | Type | Enum | Variant | Use
                 | Include | Rename | Delegate | Continue | Pass | Literal | Member | Arguments
@@ -561,6 +586,47 @@ impl<'a> Lowering<'_, 'a, '_> {
                 self.effects.match_owners.insert(pattern.range().start);
             }
         }
+    }
+
+    fn declared_value(&self, node: Node<'a>) -> Option<&super::Header<'a>> {
+        let declared = self.body.headers.get(node.text())?;
+        let name = self.body.access.names.get(&node.id())?;
+        (declared.first.range() == name.range()).then_some(declared)
+    }
+
+    fn value_reference(&mut self, node: Node<'a>) -> bool {
+        let body = self.body;
+        let Some(header) = self.declared_value(node) else {
+            return false;
+        };
+        let declaration = header.first.range().start;
+        if header.constant {
+            self.effects
+                .value_references
+                .insert(node.id(), ValueReference::Constant(declaration));
+            return false;
+        }
+        let Some(signature) = body.named_signature(node) else {
+            return false;
+        };
+        if !self.directly_called.remove(&node.id())
+            && signature.parameters.iter().any(|p| {
+                p.access.is_none()
+                    && p.passing != super::signatures::Passing::Variadic
+                    && p.ty.is_some_and(|ty| !self.copyable(ty))
+            })
+            && let Some(ty) = signature.callable_type
+        {
+            self.effects.value_references.insert(
+                node.id(),
+                ValueReference::Function {
+                    declaration,
+                    ty: body.types.display(&ty),
+                },
+            );
+        }
+        // An occurrence of a declared function does not name movable storage.
+        true
     }
 
     fn find_obstacle(&mut self, node: Node<'a>) {
@@ -608,7 +674,11 @@ impl<'a> Lowering<'_, 'a, '_> {
     }
 
     fn name(&self, node: Node<'a>) -> Option<Place> {
-        if matches!(self.body.type_state(node), TypeState::NoValue) {
+        if matches!(self.body.type_state(node), TypeState::NoValue)
+            || self
+                .declared_value(node)
+                .is_some_and(|header| header.overloads.is_some())
+        {
             return None;
         }
         let variable = self
@@ -813,7 +883,7 @@ impl<'a> Lowering<'_, 'a, '_> {
     }
 
     fn chain(&mut self, node: Node<'a>, role: Use, work: &mut Vec<(Node<'a>, Use)>) {
-        let mut parts = nodes(node);
+        let mut parts = nodes(node).peekable();
         let Some(base) = parts.next() else { return };
         let mut place = self.place(base);
         let mut arms = if place.is_none() {
@@ -821,6 +891,16 @@ impl<'a> Lowering<'_, 'a, '_> {
         } else {
             Vec::new()
         };
+        let named = arms::unparenthesized(base);
+        if parts
+            .peek()
+            .is_some_and(|part| part.kind() == NodeKind::Arguments)
+            && self
+                .declared_value(named)
+                .is_some_and(|header| header.overloads.is_some())
+        {
+            self.directly_called.insert(named.id());
+        }
         let prelude = base.kind() == NodeKind::Name
             && !self.body.access.names.contains_key(&base.id())
             && !self.body.headers.contains_key(base.text());
@@ -832,7 +912,6 @@ impl<'a> Lowering<'_, 'a, '_> {
                 Use::Read
             },
         ));
-        let mut parts = parts.peekable();
         let constructor = (base.kind() == NodeKind::Name && place.is_none())
             .then(|| self.body.types.type_named(base.text()))
             .flatten()
@@ -931,6 +1010,13 @@ impl<'a> Lowering<'_, 'a, '_> {
                             fields
                                 .as_ref()
                                 .and_then(|fields| fields.get(index).copied())
+                        };
+                        let role = if matches!(role, Use::Inferred)
+                            && !self.body.access.callees.contains_key(&part.id())
+                        {
+                            Use::Read
+                        } else {
+                            role
                         };
                         self.call_argument(node, base, part, argument, role, field);
                         work.push((argument, role));

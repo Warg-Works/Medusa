@@ -3,15 +3,7 @@
 use super::{Lowering, Place, Use, is_slice, nodes, tokens};
 use syntax::{Node, NodeKind};
 
-pub(super) fn unparenthesized(mut node: Node<'_>) -> Node<'_> {
-    while node.kind() == NodeKind::Paren {
-        let Some(inner) = nodes(node).next() else {
-            break;
-        };
-        node = inner;
-    }
-    node
-}
+pub(super) use crate::names::unparenthesized;
 
 /// The leaves of a choice in source order, or `None` for an ordinary expression.
 pub(super) fn alternatives(node: Node<'_>) -> Option<Vec<Node<'_>>> {

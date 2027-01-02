@@ -191,8 +191,9 @@ impl<'a, 'b> Body<'a, 'b> {
         if has_syntax_error(arguments, self.syntax_errors) {
             return None;
         }
-        let matches = if let Some(signature) = self.named_signature(callee) {
-            if let Some(header) = self.headers.get(callee.text()) {
+        let named = super::unparenthesized(callee);
+        let matches = if let Some(signature) = self.named_signature(named) {
+            if let Some(header) = self.headers.get(named.text()) {
                 self.access
                     .callees
                     .insert(arguments.id(), header.first.range().start);
@@ -200,7 +201,7 @@ impl<'a, 'b> Body<'a, 'b> {
             if signature.failed_type {
                 return None;
             }
-            self.bind_signature(callee.text(), callee.range(), arguments, signature, true)
+            self.bind_signature(named.text(), callee.range(), arguments, signature, true)
         } else {
             let TypeState::Known(ty) = self.type_state(callee) else {
                 return None;

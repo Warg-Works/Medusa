@@ -2,11 +2,11 @@
 
 use super::{
     Body,
-    access::{Access, Contract, Effects, Note, handover::Handover},
+    access::{Access, Contract, Effects, Note, ValueReference, handover::Handover},
     child,
     context::function_values,
     declaration_name, nodes,
-    readiness::Readiness,
+    readiness::{Dependency, Readiness},
     tokens,
 };
 use crate::{
@@ -19,6 +19,7 @@ use report::{Diagnostic, Span};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    sync::Arc,
 };
 use syntax::{Node, NodeKind};
 
@@ -135,15 +136,26 @@ pub(crate) struct Graph {
     blocks: Vec<Block>,
     pub(super) operations: Vec<GraphEntry>,
     pub(super) inline: bool,
+    /// Written with `=>`. M10 types these, so the enclosing function is left out.
+    pub(super) short_closure: bool,
     pub(super) function: Option<u32>,
+    pub(super) constant: Option<u32>,
     pub(super) readiness: Readiness,
     pub(super) denied: Vec<Diagnostic>,
     pub(super) parameters: Vec<Contract>,
     pub(super) handovers: Vec<Handover>,
+    pub(super) used_functions: Vec<FunctionUse>,
     pub(super) remainders: HashMap<u32, (Range<u32>, String)>,
     captures: Vec<Access>,
     runtime_jumps: Vec<(BlockId, BlockId)>,
     pub(super) back_edges: HashSet<BlockId>,
+}
+
+/// An occurrence of a declared function as a value, with its written callable type.
+pub(super) struct FunctionUse {
+    pub(super) at: Range<u32>,
+    pub(super) declaration: u32,
+    pub(super) ty: Arc<str>,
 }
 
 impl Graph {
@@ -244,6 +256,26 @@ impl Graph {
                     };
                     let found = match op.kind {
                         OperationKind::Evaluate => {
+                            if let Some(reference) =
+                                id.and_then(|site| effects.value_references.remove(&site))
+                                && self.reachable(op.block)
+                            {
+                                let callee = match reference {
+                                    ValueReference::Constant(declaration) => declaration,
+                                    ValueReference::Function { declaration, ty } => {
+                                        self.used_functions.push(FunctionUse {
+                                            at: op.source.clone(),
+                                            declaration,
+                                            ty,
+                                        });
+                                        declaration
+                                    }
+                                };
+                                self.readiness.calls.push(Dependency {
+                                    callee,
+                                    argument: op.source.clone(),
+                                });
+                            }
                             if let Some(site) = id
                                 && effects.handover_sites.remove(&site)
                                 && self.reachable(op.block)
@@ -483,11 +515,14 @@ impl Graph {
             }],
             operations: Vec::new(),
             inline: false,
+            short_closure: false,
             function: None,
+            constant: None,
             readiness: Readiness::default(),
             denied: Vec::new(),
             parameters: Vec::new(),
             handovers: Vec::new(),
+            used_functions: Vec::new(),
             remainders: HashMap::new(),
             captures: Vec::new(),
             runtime_jumps: Vec::new(),

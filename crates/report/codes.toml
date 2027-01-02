@@ -232,6 +232,10 @@ example = "Cannot pass word to keep without move"
 meaning = "A function can end while a write parameter has no value."
 example = "Cannot leave write parameter items without a value"
 
+[M3113]
+meaning = "A function that takes ownership only by inference is used as a value."
+example = "Cannot use keep as a value without owned name"
+
 [M6001]
 meaning = "The native library and compiler disagree on a required version."
 example = "The native library has LLVM 22.1, but Medusa needs LLVM 23.1."

@@ -272,6 +272,10 @@ pub(super) fn check(
                 }
                 body.states.publish(&body.inference, body.checked, &types);
                 if body.graph.has_operations() {
+                    if declaration.kind() == NodeKind::Constant {
+                        body.graph.constant =
+                            declaration_name(declaration).map(|name| name.range().start);
+                    }
                     body.checked.bodies.push((
                         declaration.range(),
                         std::mem::replace(&mut body.graph, Graph::new()),
@@ -1213,6 +1217,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         let mut graph = std::mem::replace(&mut self.graph, outer.graph);
                         let inline = value_expression(frame.node);
                         graph.inline = inline;
+                        graph.short_closure = kind == Closure;
                         graph.function = (kind == Function)
                             .then(|| declaration_name(frame.node))
                             .flatten()
@@ -2919,6 +2924,16 @@ fn call_base(chain: Node<'_>, name: Node<'_>) -> bool {
         && nodes(chain)
             .nth(1)
             .is_some_and(|link| link.kind() == NodeKind::Arguments)
+}
+
+pub(super) fn unparenthesized(mut node: Node<'_>) -> Node<'_> {
+    while node.kind() == NodeKind::Paren {
+        let Some(inner) = nodes(node).next() else {
+            break;
+        };
+        node = inner;
+    }
+    node
 }
 
 fn allows_non_value(chain: Node<'_>, name: Node<'_>, kind: NonValueName) -> bool {

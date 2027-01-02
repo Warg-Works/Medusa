@@ -27,15 +27,66 @@ pub(super) fn check(source: &Arc<Source>, checked: &mut Checked) {
             handover::inferred(graph, &mut inferred);
         }
     }
+    let hidden: HashMap<_, _> = checked
+        .bodies
+        .iter()
+        .filter_map(|(_, graph)| {
+            let definition = graph.function?;
+            let input = graph
+                .parameters
+                .iter()
+                .filter(|p| inferred.contains_key(&p.name.start))
+                .min_by_key(|p| p.name.start)?;
+            Some((definition, input.name.clone()))
+        })
+        .collect();
     let mut bodies: Vec<_> = checked
         .bodies
         .iter()
         .enumerate()
-        .filter_map(|(index, (_, body))| (body.function.is_some()).then_some(index))
+        .filter_map(|(index, (_, body))| {
+            (body.function.is_some() || body.constant.is_some()).then_some(index)
+        })
         .collect();
     while let Some(index) = bodies.pop() {
+        if checked.bodies[index].1.readiness.type_error {
+            continue;
+        }
+        if checked.bodies[index].1.readiness.reason.is_some() {
+            short_closure_takes(
+                source,
+                &mut checked.bodies,
+                index,
+                &inferred,
+                &mut diagnostics,
+            );
+            continue;
+        }
         let (body, graph) = &mut checked.bodies[index];
-        if graph.readiness.type_error || graph.readiness.reason.is_some() {
+        for use_site in &graph.used_functions {
+            if let Some(parameter) = hidden.get(&use_site.declaration) {
+                let take = &inferred[&parameter.start];
+                let name = spelling(source, &use_site.at);
+                let input = spelling(source, parameter);
+                let ty = &use_site.ty;
+                diagnostics.push(
+                    Diagnostic::error(
+                        "M3113",
+                        format!("Cannot use {name} as a value without owned {input}"),
+                    )
+                    .at(Span::new(source, use_site.at.clone()))
+                    .with_related("parameter", Span::new(source, parameter.clone()))
+                    .with_related("takes ownership", Span::new(source, take.at.clone()))
+                    .with_cause(format!(
+                        "The type {ty} does not say that {name} takes ownership of {input}."
+                    ))
+                    .with_help(format!(
+                        "Declare the parameter as owned {input}, so that its type says so."
+                    )),
+                );
+            }
+        }
+        if graph.constant.is_some() {
             continue;
         }
         diagnostics.append(&mut graph.denied);
@@ -57,6 +108,45 @@ pub(super) fn check(source: &Arc<Source>, checked: &mut Checked) {
     }
     diagnostics.sort_by_key(|error| error.span.as_ref().map(|span| span.start));
     checked.diagnostics.extend(diagnostics);
+}
+
+/// A short closure leaves its function out, but what it may take is settled by its own
+/// parameters (D-52). Only those messages are given for a function that is left out.
+fn short_closure_takes(
+    source: &Arc<Source>,
+    bodies: &mut [(Range<u32>, Graph)],
+    function: usize,
+    inferred: &HashMap<u32, handover::Take>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let mut pending = vec![function];
+    while let Some(index) = pending.pop() {
+        let graph = &mut bodies[index].1;
+        pending.extend(graph.operations.iter().filter_map(|entry| match entry {
+            GraphEntry::Closure { body, block } if graph.reachable(*block) => Some(*body),
+            _ => None,
+        }));
+        if !graph.short_closure {
+            continue;
+        }
+        let mut found = std::mem::take(&mut graph.denied);
+        found.extend(
+            graph
+                .handovers
+                .iter_mut()
+                .filter_map(|call| call.diagnostic(source, inferred)),
+        );
+        out.extend(found.into_iter().filter(|error| {
+            error.code == "M3107"
+                && error.related.iter().any(|related| {
+                    related.label == "parameter"
+                        && graph
+                            .parameters
+                            .iter()
+                            .any(|input| input.name.start == related.span.start)
+                })
+        }));
+    }
 }
 
 fn parameter_accesses(
