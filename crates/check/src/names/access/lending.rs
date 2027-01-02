@@ -20,10 +20,16 @@ pub(super) struct Lending<'a> {
 }
 
 /// Whether a loop owns, copies or lends its current element.
-enum ElementAccess {
+pub(super) enum ElementAccess {
     Copied,
     Lent,
     Key(&'static str),
+}
+
+impl ElementAccess {
+    pub(super) fn is_lent(&self) -> bool {
+        !matches!(self, Self::Copied)
+    }
 }
 
 impl<'a, 'b> Lowering<'_, 'a, 'b> {
@@ -114,7 +120,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         }
         let part = unpack || place.name.contains(['.', '[']);
         let error = if let Some(&iterable) = self.body.access.iterations.get(&place.variable.start)
-            && let Some((iterable, access)) = self.element_access(place, iterable)
+            && let Some((iterable, access)) = self.element_access(place.variable.start, iterable)
             && !matches!(access, ElementAccess::Copied)
         {
             let owner = self.place(iterable);
@@ -200,7 +206,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             self.deny_parameter_change(place, whole);
             return;
         };
-        let Some((iterable, access)) = self.element_access(place, iterable) else {
+        let Some((iterable, access)) = self.element_access(place.variable.start, iterable) else {
             return;
         };
         let root = self.text(&place.variable);
@@ -297,9 +303,9 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         self.effects.denied.insert(place.range.clone(), error);
     }
 
-    fn element_access(
+    pub(super) fn element_access(
         &mut self,
-        place: &Place,
+        binding: u32,
         iterable: Node<'a>,
     ) -> Option<(Node<'a>, ElementAccess)> {
         let iterable = unparenthesized(iterable);
@@ -313,7 +319,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         let element = self
             .body
             .states
-            .value(Site::Binding(place.variable.start))
+            .value(Site::Binding(binding))
             .resolve(&self.body.inference)
             .answer()
             .ok()?;
@@ -341,7 +347,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             {
                 Some(outer)
                     if self
-                        .element_access(&owner, outer)
+                        .element_access(owner.variable.start, outer)
                         .is_some_and(|(_, access)| matches!(access, ElementAccess::Lent)) =>
                 {
                     iterable = outer;
@@ -349,6 +355,49 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 _ => return Some(owner),
             }
         }
+    }
+
+    pub(super) fn iteration_remainder(
+        &mut self,
+        loop_node: Node<'a>,
+        pattern: Node<'a>,
+        iterable: Node<'a>,
+    ) {
+        let iterable = unparenthesized(iterable);
+        let Ok(ty) = self.body.type_state(iterable).answer() else {
+            return;
+        };
+        let types = self.body.types;
+        let generator = types.has_head(&ty, "generator");
+        if !generator
+            && !["list", "dict", "set", "array"]
+                .iter()
+                .any(|head| types.has_head(&ty, head))
+        {
+            return;
+        }
+        let given = if iterable.kind() == NodeKind::Prefix
+            && super::tokens(iterable)
+                .next()
+                .is_some_and(|op| op.text() == "move")
+        {
+            nodes(iterable).next()
+        } else if generator || self.place(iterable).is_none() {
+            Some(iterable)
+        } else {
+            None
+        };
+        let Some(given) = given else { return };
+        let rest = match self.place(given) {
+            Some(place) => (place.variable, format!("{}[..]", place.name)),
+            None if pattern.kind() == NodeKind::Name && pattern.text() != "_" => {
+                (pattern.range(), format!("{}[..]", pattern.text()))
+            }
+            None => return, // An unnamed iteration temporary has no source binding.
+        };
+        self.effects
+            .remainders
+            .insert(loop_node.range().start, rest);
     }
 
     fn parameter_word(&self, place: &Place) -> Option<Option<&'a str>> {

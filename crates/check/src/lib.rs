@@ -47,6 +47,13 @@ pub struct Undecided {
     pub module: &'static str,
 }
 
+/// Storage to clean up at a scope exit or immediately before a replacement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exit {
+    pub range: Range<u32>,
+    pub owners: Vec<(Range<u32>, String, &'static str)>,
+}
+
 /// The semantic results of checking one parsed source file.
 pub struct Checked {
     pub diagnostics: Vec<Diagnostic>,
@@ -54,9 +61,11 @@ pub struct Checked {
     undecided: Vec<Undecided>,
     left_out: Vec<Undecided>,
     parameter_accesses: BTreeMap<u32, &'static str>,
+    ownership: bool,
     /// Source-located control flow and operations for each checked body.
     bodies: Vec<(Range<u32>, names::Graph)>,
     types: types::Table,
+    cleanup_types: std::collections::HashMap<TypeId, names::CleanupType>,
 }
 
 impl Checked {
@@ -96,6 +105,15 @@ impl Checked {
     /// The ownership contract of the parameter whose name begins at this byte.
     pub fn parameter_access(&self, offset: u32) -> Option<&'static str> {
         self.parameter_accesses.get(&offset).copied()
+    }
+
+    /// The cleanup schedule in source order; this does not run the destructors.
+    pub fn exits(&self) -> Vec<Exit> {
+        if self.ownership {
+            names::cleanup_schedule(self)
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -159,8 +177,10 @@ fn check_tree(source: &Arc<Source>, parsed: &Parsed, ownership: bool) -> Checked
         undecided: Vec::new(),
         left_out: Vec::new(),
         parameter_accesses: BTreeMap::new(),
+        ownership,
         bodies: Vec::new(),
         types: types::Table::default(),
+        cleanup_types: std::collections::HashMap::new(),
     };
     availability::check(source, root, &syntax_errors, &mut checked.diagnostics);
     names::check(source, root, &mut checked, &syntax_errors, ownership);

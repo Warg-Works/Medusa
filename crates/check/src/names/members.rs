@@ -66,6 +66,42 @@ impl<'a> Records<'a> {
         Some(fields)
     }
 
+    /// The fields of a record that can be cleaned up in parts, in declaration order.
+    pub(super) fn cleanup_fields(&self, ty: ValueType) -> Option<Vec<(String, ValueType)>> {
+        let root = self.0.get(&ty)?;
+        if root.destructor.is_some() || root.selective {
+            return None;
+        }
+        let mut work = vec![ty];
+        let mut seen = HashSet::new();
+        let mut visited = HashSet::new();
+        let mut fields = Vec::new();
+        while let Some(ty) = work.pop() {
+            if !visited.insert(ty) {
+                continue;
+            }
+            let Some(record) = self.0.get(&ty) else {
+                continue;
+            };
+            let mut local: Vec<_> = record
+                .fields
+                .values()
+                .filter(|field| !field.method)
+                .collect();
+            local.sort_unstable_by_key(|field| field.name.range().start);
+            fields.extend(
+                local
+                    .into_iter()
+                    .filter(|field| seen.insert(field.name.text())),
+            );
+            work.extend(record.bases.iter().rev().copied());
+        }
+        fields
+            .into_iter()
+            .map(|field| Some((format!(".{}", field.name.text()), field.ty?)))
+            .collect()
+    }
+
     pub(super) fn copy_fields(&self, ty: &ValueType) -> Option<Vec<ValueType>> {
         let record = self.0.get(ty)?;
         if record.component || record.selective {

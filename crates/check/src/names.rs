@@ -45,6 +45,7 @@ mod writes;
 pub use access::Access;
 pub(crate) use casts::cast_site;
 pub(crate) use flow::Graph;
+pub(crate) use moves::cleanup::{CleanupType, schedule as cleanup_schedule};
 
 /// The declarations for one visible file name, indexed by overload signature.
 struct Header<'a> {

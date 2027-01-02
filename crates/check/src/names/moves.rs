@@ -2,7 +2,7 @@
 
 use super::{
     access::{Access, Contract, Note, handover},
-    flow::{BlockId, BranchSite, Exit, Graph, GraphEntry},
+    flow::{BlockId, BranchSite, Exit, Graph, GraphEntry, ScopeExit},
 };
 use crate::Checked;
 use report::{Diagnostic, Source, Span};
@@ -12,6 +12,8 @@ use std::{
     ops::Range,
     sync::Arc,
 };
+
+pub(super) mod cleanup;
 
 pub(super) fn check(source: &Arc<Source>, checked: &mut Checked) {
     let mut diagnostics = Vec::new();
@@ -47,7 +49,7 @@ pub(super) fn check(source: &Arc<Source>, checked: &mut Checked) {
             GraphEntry::Closure { body, .. } => Some(*body),
             _ => None,
         }));
-        if let Some(mut moves) = Moves::new(graph) {
+        if let Some(mut moves) = Moves::new(graph, None) {
             moves.solve();
             moves.report(source, body.end, &mut diagnostics);
         }
@@ -81,6 +83,7 @@ struct State {
     live: Vec<u64>,
     uninitialized: Vec<u64>,
     gone: Vec<u64>,
+    births: Vec<u64>,
 }
 
 impl State {
@@ -89,6 +92,7 @@ impl State {
             live: vec![u64::MAX; places.div_ceil(64)],
             uninitialized: vec![0; bindings.div_ceil(64)],
             gone: vec![0; moves.div_ceil(64)],
+            births: Vec::new(),
         }
     }
 
@@ -99,12 +103,14 @@ impl State {
             .iter_mut()
             .chain(&mut self.uninitialized)
             .chain(&mut self.gone)
+            .chain(&mut self.births)
             .zip(
                 other
                     .live
                     .iter()
                     .chain(&other.uninitialized)
-                    .chain(&other.gone),
+                    .chain(&other.gone)
+                    .chain(&other.births),
             )
         {
             changed |= *word | *other != *word;
@@ -138,6 +144,8 @@ struct Event<'a> {
 enum Action<'a> {
     Reset,
     DeclareEmpty,
+    Initialize(Option<usize>, &'a Access),
+    Leave(&'a ScopeExit),
     Use(&'a Access, Option<&'a Note>, Effect),
 }
 
@@ -176,10 +184,14 @@ struct Moves<'a> {
     neighbors: Vec<Neighbors>,
     entries: Vec<Option<State>>,
     back_edges: &'a std::collections::HashSet<BlockId>,
+    cleanup: Option<&'a cleanup::Bindings>,
+    ids: HashMap<u32, usize>,
+    slots: HashMap<(usize, &'a str), usize>,
+    birth_ranges: Vec<Range<usize>>,
 }
 
 impl<'a> Moves<'a> {
-    fn new(graph: &'a Graph) -> Option<Self> {
+    fn new(graph: &'a Graph, cleanup: Option<&'a cleanup::Bindings>) -> Option<Self> {
         let mut ids = HashMap::new();
         let mut counts = Vec::new();
         for entry in &graph.operations {
@@ -197,7 +209,15 @@ impl<'a> Moves<'a> {
             });
             counts[id] += count;
         }
-        if counts.is_empty() {
+        if let Some(cleanup) = cleanup {
+            for &at in cleanup.ranges.keys() {
+                ids.entry(at).or_insert_with(|| {
+                    counts.push(0);
+                    counts.len() - 1
+                });
+            }
+        }
+        if counts.is_empty() && cleanup.is_none() {
             return None;
         }
         let mut next = 0;
@@ -227,6 +247,20 @@ impl<'a> Moves<'a> {
         let mut paths = Vec::new();
         let mut slots = HashMap::new();
         let mut places = vec![Vec::new(); ids.len()];
+        let mut birth_ranges = Vec::new();
+        if let Some(cleanup) = cleanup {
+            birth_ranges.resize(ids.len(), 0..0);
+            for (&at, range) in &cleanup.ranges {
+                let binding = ids[&at];
+                birth_ranges[binding] = range.clone();
+                for path in &cleanup.paths[&at] {
+                    let id = paths.len();
+                    paths.push(path.as_str());
+                    places[binding].push(id);
+                    slots.insert((binding, path.as_str()), id);
+                }
+            }
+        }
         let exits: Vec<_> = graph.exits().collect();
         let mut events: Vec<_> = (0..exits.len()).map(|_| Vec::new()).collect();
         for (order, entry) in graph.operations.iter().enumerate() {
@@ -236,6 +270,7 @@ impl<'a> Moves<'a> {
                     block,
                     note,
                     store,
+                    ..
                 } => {
                     let Some(&binding) = ids.get(&access.variable.start) else {
                         continue;
@@ -248,7 +283,11 @@ impl<'a> Moves<'a> {
                         id
                     });
                     let action = if access.kind == "assign" && path.is_empty() {
-                        Action::Reset
+                        if let Some(cleanup) = cleanup {
+                            Action::Initialize(cleanup.at_operation.get(&order).copied(), access)
+                        } else {
+                            Action::Reset
+                        }
                     } else {
                         let effect = if tracks_move(access, note.as_ref()) {
                             let origin = next[binding];
@@ -271,6 +310,14 @@ impl<'a> Moves<'a> {
                     });
                 }
                 GraphEntry::Leave(exit) => {
+                    if cleanup.is_some() {
+                        events[exit.block].push(Event {
+                            binding: 0,
+                            place: 0,
+                            order,
+                            action: Action::Leave(exit),
+                        });
+                    }
                     for place in &exit.bindings {
                         if let Some(&binding) = ids.get(&place.start)
                             && !kept[binding]
@@ -279,7 +326,11 @@ impl<'a> Moves<'a> {
                                 binding,
                                 place: 0,
                                 order,
-                                action: Action::Reset,
+                                action: if cleanup.is_some() {
+                                    Action::DeclareEmpty
+                                } else {
+                                    Action::Reset
+                                },
                             });
                         }
                     }
@@ -336,6 +387,18 @@ impl<'a> Moves<'a> {
             neighbors,
             entries,
             back_edges: &graph.back_edges,
+            cleanup,
+            ids: if cleanup.is_some() {
+                ids
+            } else {
+                HashMap::new()
+            },
+            slots: if cleanup.is_some() {
+                slots
+            } else {
+                HashMap::new()
+            },
+            birth_ranges,
         })
     }
 
@@ -360,14 +423,12 @@ impl<'a> Moves<'a> {
     fn apply(&self, event: &Event<'_>, state: &mut State) {
         let id = event.binding;
         match event.action {
-            Action::Reset | Action::DeclareEmpty => {
-                let empty = matches!(event.action, Action::DeclareEmpty);
-                for &place in &self.places[id] {
-                    set(&mut state.live, place, !empty);
-                }
-                set(&mut state.uninitialized, id, empty);
-                for origin in self.origins[id].clone() {
-                    set(&mut state.gone, origin, false);
+            Action::Reset => self.reset(id, state, false),
+            Action::DeclareEmpty => self.reset(id, state, true),
+            Action::Initialize(birth, _) => {
+                self.reset(id, state, birth.is_none());
+                if let Some(birth) = birth {
+                    set(&mut state.births, birth, true);
                 }
             }
             Action::Use(_, _, Effect::Move(origin)) if contains(&state.live, event.place) => {
@@ -393,7 +454,22 @@ impl<'a> Moves<'a> {
                     }
                 }
             }
-            Action::Use(..) => {}
+            Action::Use(..) | Action::Leave(_) => {}
+        }
+    }
+
+    fn reset(&self, binding: usize, state: &mut State, empty: bool) {
+        for &place in &self.places[binding] {
+            set(&mut state.live, place, !empty);
+        }
+        set(&mut state.uninitialized, binding, empty);
+        for origin in self.origins[binding].clone() {
+            set(&mut state.gone, origin, false);
+        }
+        if let Some(range) = self.birth_ranges.get(binding) {
+            for birth in range.clone() {
+                set(&mut state.births, birth, false);
+            }
         }
     }
 
@@ -416,11 +492,19 @@ impl<'a> Moves<'a> {
         let mut work = BinaryHeap::from([Reverse((0, 0))]);
         let mut queued = vec![false; self.exits.len()];
         let count = self.origins.last().map_or(0, |range| range.end);
-        self.entries[0] = Some(State::entry(
-            self.origins.len(),
-            self.neighbors.len(),
-            count,
-        ));
+        let mut entry = State::entry(self.origins.len(), self.neighbors.len(), count);
+        if let Some(cleanup) = self.cleanup {
+            entry.births.resize(cleanup.births.len().div_ceil(64), 0);
+            for &at in cleanup.ranges.keys() {
+                let binding = self.ids[&at];
+                let birth = cleanup.parameters.get(&at).copied();
+                self.reset(binding, &mut entry, birth.is_none());
+                if let Some(birth) = birth {
+                    set(&mut entry.births, birth, true);
+                }
+            }
+        }
+        self.entries[0] = Some(entry);
         while let Some(Reverse((_, block))) = work.pop() {
             queued[block] = false;
             let mut out = self.entries[block].as_ref().expect("reached block").clone();

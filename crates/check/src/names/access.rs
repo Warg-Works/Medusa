@@ -5,7 +5,9 @@ use super::{
     context::{assignment, function_values},
     declaration_name,
     indexing::as_range,
-    methods, nodes,
+    methods,
+    moves::cleanup::CleanupType,
+    nodes,
     readiness::Dependency,
     tokens, words,
 };
@@ -127,10 +129,12 @@ struct ParameterAccess<'a> {
 /// What ownership needs from a parameter declaration after the syntax walk.
 pub(super) struct Contract {
     pub(super) name: Range<u32>,
+    pub(super) spelling: String,
     pub(super) function: Option<Range<u32>>,
     pub(super) word: Option<&'static str>,
     pub(super) copyable: bool,
     pub(super) independent_copy: bool,
+    pub(super) ty: Option<ValueType>,
 }
 
 /// Accesses indexed by their existing graph operations, not by source order.
@@ -147,6 +151,8 @@ pub(super) struct Effects {
     pub(super) denied: HashMap<Range<u32>, report::Diagnostic>,
     parameters: HashMap<u32, Vec<Contract>>,
     pub(super) handovers: HashMap<usize, Vec<handover::Handover>>,
+    pub(super) lent: HashSet<u32>,
+    pub(super) remainders: HashMap<u32, (Range<u32>, String)>,
 }
 
 /// A source address from a declaration to a field, tuple part or collection item.
@@ -225,13 +231,16 @@ impl<'a> Body<'a, '_> {
             initialized: std::mem::take(&mut self.access.initialized),
             ..Effects::default()
         };
-        Lowering {
+        let mut types = std::mem::take(&mut self.checked.cleanup_types);
+        let mut lowering = Lowering {
             body: self,
             effects: &mut effects,
             copies: HashMap::new(),
             lending: lending::Lending::default(),
-        }
-        .lower(declaration);
+        };
+        lowering.lower(declaration);
+        lowering.cleanup_types(first, &mut types);
+        self.checked.cleanup_types = types;
         effects
             .obstacles
             .sort_unstable_by_key(|place| (place.range.start, place.range.end));
@@ -266,12 +275,13 @@ struct Lowering<'walk, 'a, 'b> {
 }
 
 impl<'a> Lowering<'_, 'a, '_> {
-    fn lower(mut self, declaration: Node<'a>) {
+    fn lower(&mut self, declaration: Node<'a>) {
         self.visit(declaration);
         let body = self.body;
         for parameter in body.access.parameters.values() {
             let contract = Contract {
                 name: parameter.name.range(),
+                spelling: parameter.name.text().to_owned(),
                 function: parameter.function.map(Token::range),
                 word: if parameter.variadic {
                     Some("read")
@@ -280,12 +290,70 @@ impl<'a> Lowering<'_, 'a, '_> {
                 },
                 copyable: parameter.ty.is_some_and(|ty| self.copyable(ty)),
                 independent_copy: parameter.ty.is_some_and(|ty| self.supports_copy(ty)),
+                ty: parameter.ty,
             };
             self.effects
                 .parameters
                 .entry(parameter.body)
                 .or_default()
                 .push(contract);
+        }
+        for (&binding, &iterable) in &body.access.iterations {
+            if self
+                .element_access(binding, iterable)
+                .is_some_and(|(_, access)| access.is_lent())
+            {
+                self.effects.lent.insert(binding);
+            }
+        }
+    }
+
+    fn cleanup_types(&mut self, first: usize, done: &mut HashMap<ValueType, CleanupType>) {
+        let body = self.body;
+        let types = body.types;
+        let mut pending = Vec::new();
+        let roots = body.checked.bodies[first..]
+            .iter()
+            .flat_map(|(_, graph)| graph.storage_types())
+            .chain(
+                body.access
+                    .parameters
+                    .values()
+                    .filter_map(|parameter| parameter.ty),
+            );
+        for ty in roots {
+            pending.push(ty);
+            while let Some(ty) = pending.pop() {
+                if done.contains_key(&ty) {
+                    continue;
+                }
+                let kind = if ty == ValueType::NEVER
+                    || self.copyable(ty)
+                    || ["slice", "ref"]
+                        .iter()
+                        .any(|head| types.has_head(&ty, head))
+                {
+                    CleanupType::None
+                } else {
+                    let parts = body.records.cleanup_fields(ty).or_else(|| {
+                        Some(
+                            types
+                                .tuple_parts(&ty)?
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, ty)| (format!("[{index}]"), ty))
+                                .collect(),
+                        )
+                    });
+                    if let Some(parts) = parts {
+                        pending.extend(parts.iter().map(|(_, ty)| *ty));
+                        CleanupType::Parts(parts)
+                    } else {
+                        CleanupType::Whole
+                    }
+                };
+                done.insert(ty, kind);
+            }
         }
     }
 
@@ -349,8 +417,14 @@ impl<'a> Lowering<'_, 'a, '_> {
                     );
                 }
                 For | Clause => {
-                    let mut parts = nodes(node).skip(1);
+                    let mut parts = nodes(node);
+                    let pattern = parts.next();
                     if let Some(iterable) = parts.next() {
+                        if node.kind() == For
+                            && let Some(pattern) = pattern
+                        {
+                            self.iteration_remainder(node, pattern, iterable);
+                        }
                         work.push((iterable, Demand::Iterate));
                     }
                     work.extend(parts.map(|part| (part, Demand::Read)));

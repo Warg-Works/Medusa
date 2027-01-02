@@ -171,6 +171,13 @@ impl<'a> Body<'a, '_> {
         self.joins[index].scope_count
     }
 
+    pub(super) fn leaving_iterators(&self, first: usize) -> Vec<u32> {
+        self.joins[first..]
+            .iter()
+            .filter_map(|join| (join.node.kind() == NodeKind::For).then(|| join.node.range().start))
+            .collect()
+    }
+
     pub(super) fn loop_carries_callable(&self, scope: usize) -> bool {
         self.joins[self.first_join..]
             .iter()

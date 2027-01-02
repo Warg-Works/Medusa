@@ -86,6 +86,7 @@ pub(super) enum GraphEntry {
         block: BlockId,
         note: Option<Note>,
         store: bool,
+        ty: Option<ValueType>,
     },
 }
 
@@ -99,9 +100,9 @@ pub(super) enum AssignmentMark {
 /// An edge's cleanup point, before the flow leaves these bindings behind.
 pub(super) struct ScopeExit {
     pub(super) block: BlockId,
-    #[allow(dead_code)]
-    range: Range<u32>,
+    pub(super) range: Range<u32>,
     pub(super) bindings: Vec<Range<u32>>,
+    pub(super) loops: Vec<u32>,
 }
 
 /// Operations whose types, uses or run-time checks matter to later analyses.
@@ -133,6 +134,7 @@ pub(crate) struct Graph {
     pub(super) denied: Vec<Diagnostic>,
     pub(super) parameters: Vec<Contract>,
     pub(super) handovers: Vec<Handover>,
+    pub(super) remainders: HashMap<u32, (Range<u32>, String)>,
     captures: Vec<Access>,
     runtime_jumps: Vec<(BlockId, BlockId)>,
     pub(super) back_edges: HashSet<BlockId>,
@@ -253,7 +255,17 @@ impl Graph {
                         }
                         OperationKind::Guard => None,
                     };
-                    found.map(|(access, store)| (access, op.block, store))
+                    let ty = match op.ty {
+                        OperationType::Resolved(ty)
+                            if !op
+                                .binding
+                                .is_some_and(|binding| effects.lent.contains(&binding)) =>
+                        {
+                            ty
+                        }
+                        _ => None,
+                    };
+                    found.map(|(access, store)| (access, op.block, store, ty))
                 }
                 GraphEntry::AfterCall { site, block } => {
                     if let Some(dependencies) = effects.dependencies.remove(site) {
@@ -267,12 +279,20 @@ impl Graph {
                     effects
                         .calls
                         .remove(site)
-                        .map(|access| (access, *block, false))
+                        .map(|access| (access, *block, false, None))
+                }
+                GraphEntry::Leave(exit) => {
+                    for at in &exit.loops {
+                        if let Some(rest) = effects.remainders.remove(at) {
+                            self.remainders.insert(*at, rest);
+                        }
+                    }
+                    None
                 }
                 _ => None,
             };
             self.operations.push(entry);
-            if let Some((access, block, store)) = attached {
+            if let Some((access, block, store, ty)) = attached {
                 self.attach_denial(effects, &access.range, block);
                 let note = effects.notes.remove(&access.range);
                 self.operations.push(GraphEntry::Access {
@@ -280,6 +300,7 @@ impl Graph {
                     block,
                     note,
                     store,
+                    ty,
                 });
             }
             if let Some((parts, block)) = unpacked {
@@ -288,6 +309,7 @@ impl Graph {
                         access,
                         block,
                         store: false,
+                        ty: None,
                         note: None,
                     }));
             }
@@ -378,6 +400,7 @@ impl Graph {
                         block,
                         note: None,
                         store: false,
+                        ty: None,
                     });
                 }
             }
@@ -400,6 +423,7 @@ impl Graph {
             denied: Vec::new(),
             parameters: Vec::new(),
             handovers: Vec::new(),
+            remainders: HashMap::new(),
             captures: Vec::new(),
             runtime_jumps: Vec::new(),
             back_edges: HashSet::new(),
@@ -408,6 +432,21 @@ impl Graph {
 
     pub(super) fn exits(&self) -> impl ExactSizeIterator<Item = &Exit> {
         self.blocks.iter().map(|block| &block.exit)
+    }
+
+    pub(super) fn storage_types(&self) -> impl Iterator<Item = ValueType> + '_ {
+        self.operations.iter().filter_map(|entry| match entry {
+            GraphEntry::Recorded(Operation {
+                kind:
+                    OperationKind::Declare
+                    | OperationKind::Assign
+                    | OperationKind::Retype
+                    | OperationKind::Write,
+                ty: OperationType::Resolved(ty),
+                ..
+            }) => *ty,
+            _ => None,
+        })
     }
 
     fn block(&mut self, component: BlockId, entered: bool) -> BlockId {
@@ -603,13 +642,24 @@ impl<'a> Body<'a, '_> {
                 {
                     self.check_return(function, node, nodes(node).next(), false);
                 }
-                self.leave_scopes(block, node.range(), self.first_scope);
+                let loops = self.leaving_iterators(self.first_join);
+                self.leave_scopes_with_loops(block, node.range(), self.first_scope, loops);
                 self.graph.returned(block, node);
                 None
             }
             Break | Continue => {
                 if let Some(index) = self.loop_index(self.first_join) {
-                    self.leave_scopes(block, node.range(), self.loop_scope_depth(index));
+                    let loops = if node.kind() == Break {
+                        self.leaving_iterators(index)
+                    } else {
+                        Vec::new()
+                    };
+                    self.leave_scopes_with_loops(
+                        block,
+                        node.range(),
+                        self.loop_scope_depth(index),
+                        loops,
+                    );
                     self.save_loop_edge(index, node, block);
                 } else {
                     self.graph.stop(block, node);
@@ -682,20 +732,29 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn leave_scopes(&mut self, block: BlockId, range: Range<u32>, depth: usize) {
+        self.leave_scopes_with_loops(block, range, depth, Vec::new());
+    }
+
+    fn leave_scopes_with_loops(
+        &mut self,
+        block: BlockId,
+        range: Range<u32>,
+        depth: usize,
+        loops: Vec<u32>,
+    ) {
         let mut bindings: Vec<_> = self.scopes[depth..]
             .iter()
             .flat_map(|scope| scope.values())
             .filter(|binding| binding.kind != super::BindingKind::TypeParameter)
             .filter_map(|binding| Some(binding.origin?.range()))
             .collect();
-        if !bindings.is_empty() {
-            bindings.sort_unstable_by_key(|name| name.start);
-            self.graph_entry(GraphEntry::Leave(ScopeExit {
-                block,
-                range,
-                bindings,
-            }));
-        }
+        bindings.sort_unstable_by_key(|name| name.start);
+        self.graph_entry(GraphEntry::Leave(ScopeExit {
+            block,
+            range,
+            bindings,
+            loops,
+        }));
     }
 
     pub(super) fn evaluate(&mut self, node: Node<'_>, binding: Option<u32>) {
