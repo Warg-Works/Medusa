@@ -1,0 +1,17 @@
+fn search(numbers: list[int], wanted: int) -> int:
+    low = 0
+    high = len(numbers)
+    while low < high:
+        middle = (low + high) // 2
+        if numbers[middle] == wanted:
+            return middle
+        elif numbers[middle] < wanted:
+            low = middle + 1
+        else:
+            high = middle
+    return -1
+
+fn main():
+    numbers = [1, 3, 5, 7, 11, 13, 17]
+    print(search(numbers, 11))
+    print(search(numbers, 4))

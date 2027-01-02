@@ -28,8 +28,15 @@ pub(super) fn match_values(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     child(node, NodeKind::Suite)
         .into_iter()
         .flat_map(nodes)
-        .filter(|arm| tokens(*arm).any(|token| token.text() == "=>"))
-        .filter_map(|arm| nodes(arm).last())
+        .filter_map(arm_value)
+}
+
+pub(super) fn arm_value(arm: Node<'_>) -> Option<Node<'_>> {
+    if tokens(arm).any(|token| token.text() == "=>") {
+        nodes(arm).last()
+    } else {
+        None
+    }
 }
 
 impl<'a> Body<'a, '_> {

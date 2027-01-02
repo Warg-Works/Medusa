@@ -358,9 +358,11 @@ fn a_member_of_a_later_module_asks_for_no_type() {
             left_to(&function(&lines, ""), "M11");
         });
     }
-    // Green before the repair: a list keeps its answer.
+    // The member of a list with the same name has its type and settles the list.
     cases.case("x = []; x.insert(0, 1)", || {
-        left_to(&function("x = []\nx.insert(0, 1)", ""), "M8");
+        let lines = "x = []\nx.insert(0, 1)";
+        passes(lines, "x", "list[int]", "");
+        assert_eq!(answer(&function(lines, "")).undecided, []);
     });
     cases.finish();
 }

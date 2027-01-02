@@ -1,0 +1,15 @@
+# No methods of dictionaries yet.
+fn count(text: str) -> dict[char, int]:
+    counts: dict[char, int] = {}
+    for letter in chars(text):
+        if letter not in counts:
+            counts[letter] = 0
+        counts[letter] += 1
+    return counts
+
+fn main():
+    text = "mississippi"
+    counts = count(text)
+    for letter in counts:
+        print($"{letter} {counts[letter]}")
+    print(len(text))

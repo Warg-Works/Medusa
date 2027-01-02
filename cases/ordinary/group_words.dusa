@@ -1,0 +1,20 @@
+# No methods of dictionaries yet, and `{}` only with its type written.
+fn initial(word: str) -> str:
+    for letter in chars(word):
+        return $"{letter}"
+    return ""
+
+fn group(words: list[str]) -> dict[str, list[str]]:
+    groups: dict[str, list[str]] = {}
+    for word in words:
+        key = initial(word)
+        if key not in groups:
+            groups[key.copy()] = []
+        groups[key].append(word.copy())
+    return groups
+
+fn main():
+    words = ["apple", "bee", "ant", "bat"]
+    groups = group(words)
+    for key in groups:
+        print($"{key}: {len(groups[key])}")

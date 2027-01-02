@@ -41,7 +41,7 @@ impl Cases {
     }
 }
 
-/// What `check` says of a program without a syntax error.
+/// What the stage of names and types says of a program without a syntax error.
 pub struct Answer {
     /// Code, place and words of each message, in source order.
     pub messages: Vec<(&'static str, Range<usize>, String)>,
@@ -57,7 +57,7 @@ pub fn answer(text: &str) -> Answer {
         "invalid fixture: {text}\n{:?}",
         parsed.diagnostics.first().map(|d| (d.code, &d.message))
     );
-    let checked = check::check(&source, &parsed);
+    let checked = check::types(&source, &parsed);
     let mut messages: Vec<_> = checked
         .diagnostics
         .iter()

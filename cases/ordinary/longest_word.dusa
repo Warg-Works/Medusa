@@ -1,0 +1,13 @@
+fn longest(words: list[str]) -> str:
+    best = ""
+    for word in words:
+        if len(word) > len(best):
+            best = word.copy()
+    return best
+
+fn main():
+    words = "the quick brownish fox".split(" ")
+    best = longest(words)
+    print(best)
+    print(len(best))
+    print(len(words))

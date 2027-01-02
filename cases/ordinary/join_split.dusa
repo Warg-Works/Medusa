@@ -1,0 +1,14 @@
+fn shout(line: str) -> str:
+    words = line.split(" ")
+    loud: list[str] = []
+    for word in words:
+        loud.append(word.upper())
+    return "-".join(loud)
+
+fn main():
+    line = "split me and join me"
+    result = shout(line)
+    print(result)
+    print(line)
+    for part in result.split("-"):
+        print(part.lower())

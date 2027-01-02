@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::Arc;
 use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
+mod access;
 mod arithmetic;
 mod bits;
 mod builtins;
@@ -32,14 +33,19 @@ mod indexing;
 mod joins;
 mod literals;
 mod members;
+mod methods;
+mod moves;
 mod multiple;
+mod readiness;
 mod rules;
 mod signatures;
 mod undecided;
 mod values;
 mod writes;
+pub use access::Access;
 pub(crate) use casts::cast_site;
 pub(crate) use flow::Graph;
+pub(crate) use moves::cleanup::{CleanupType, schedule as cleanup_schedule};
 
 /// The declarations for one visible file name, indexed by overload signature.
 struct Header<'a> {
@@ -61,6 +67,7 @@ pub(super) fn check(
     root: Node<'_>,
     checked: &mut Checked,
     syntax_errors: &[u32],
+    ownership: bool,
 ) {
     let mut declarations = Vec::new();
     let mut levels = vec![nodes(root)];
@@ -201,6 +208,7 @@ pub(super) fn check(
                     pending_errors: Vec::new(),
                     arithmetic_prefixes: Vec::new(),
                     origins: HashMap::new(),
+                    access: access::Facts::default(),
                     cast_arguments: HashSet::new(),
                     graph: Graph::new(),
                     late_slot: None,
@@ -264,12 +272,19 @@ pub(super) fn check(
                 }
                 body.states.publish(&body.inference, body.checked, &types);
                 if body.graph.has_operations() {
+                    if declaration.kind() == NodeKind::Constant {
+                        body.graph.constant =
+                            declaration_name(declaration).map(|name| name.range().start);
+                    }
                     body.checked.bodies.push((
                         declaration.range(),
                         std::mem::replace(&mut body.graph, Graph::new()),
                     ));
                 }
                 body.publish_late_operations(first_graph);
+                if ownership {
+                    body.publish_accesses(declaration, first_graph);
+                }
                 body.publish_undecided();
                 drop(body);
                 if let Some((name, state, known)) = constant
@@ -306,6 +321,18 @@ pub(super) fn check(
                 .with_cause("This is a fault in Medusa, not in your program.")
                 .with_help("Report it with this line and your version of Medusa.")
         }));
+    if ownership {
+        access::check_copy_contracts(
+            source,
+            root,
+            &types,
+            &records,
+            syntax_errors,
+            &mut checked.diagnostics,
+        );
+        readiness::resolve(checked, syntax_errors);
+        moves::check(source, checked);
+    }
     checked.types = types.into_table();
 }
 
@@ -465,6 +492,7 @@ struct Frame<'a, 'b, I> {
     match_subject: Option<Node<'a>>,
     comprehension: Option<collections::Comprehension<'a>>,
     multiple: Option<multiple::Multiple<'a>>,
+    place_only: bool,
     path: values::Path<'a>,
 }
 
@@ -531,6 +559,7 @@ struct Body<'a, 'b> {
     pending_errors: Vec<Option<std::ops::Range<u32>>>,
     arithmetic_prefixes: Vec<arithmetic::WaitingPrefix<'a>>,
     origins: HashMap<usize, Token<'a>>,
+    access: access::Facts<'a>,
     cast_arguments: HashSet<usize>,
     graph: Graph,
     late_slot: Option<Pending>,
@@ -552,9 +581,9 @@ impl<'a, 'b> Body<'a, 'b> {
     fn check_uses(&mut self, declaration: Node<'a>) {
         use NodeKind::*;
         let mut levels: Vec<Frame<'a, 'b, _>> = Vec::new();
-        let mut next = Some((declaration, None::<context::Expected>, 0));
+        let mut next = Some((declaration, None::<context::Expected>, 0, false));
         loop {
-            if let Some((node, expected, entry)) = next.take() {
+            if let Some((node, expected, entry, place_only)) = next.take() {
                 self.block = entry;
                 if let Some(parent) = levels.last() {
                     let enclosing = levels.iter().rev().nth(1).map(|frame| frame.node);
@@ -590,6 +619,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 match node.kind() {
                     Name => {
                         let name = node.text();
+                        let mut identity = None;
                         if self.reject_non_value_use(node, levels.last().map(|frame| frame.node))
                             || (self.local(name).is_none()
                                 && !self.headers.contains_key(name)
@@ -597,6 +627,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         {
                             // Its own diagnostic is the answer for this occurrence.
                         } else if let Some(binding) = self.local(name) {
+                            identity = binding.origin;
                             let known = binding.known;
                             let origin = binding.type_origin.or(binding.origin);
                             let state = binding.state.clone();
@@ -635,6 +666,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                 self.read_callable(node, levels.last().map(|frame| frame.node));
                             }
                         } else if let Some(header) = self.headers.get(name) {
+                            identity = Some(header.first);
                             let known = header.known;
                             self.origins.insert(node.id(), header.first);
                             let signature = self.named_signature(node);
@@ -694,9 +726,13 @@ impl<'a, 'b> Body<'a, 'b> {
                             );
                         }
                         self.states.expect(node);
-                        let binding = self.origins.get(&node.id()).map(|name| name.range().start);
                         self.observe_expression(node);
-                        self.evaluate(node, binding);
+                        if let Some(identity) = identity {
+                            self.access.names.insert(node.id(), identity);
+                        }
+                        if !place_only {
+                            self.evaluate(node, identity.map(|name| name.range().start));
+                        }
                         if let Some(parent) = levels.last_mut() {
                             parent.path.completed(self, parent.node, node, Some(entry));
                         }
@@ -854,7 +890,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                     } else {
                                         TypeState::Later("M6")
                                     };
-                                    self.bind_pattern(target, state);
+                                    self.bind_pattern(target, state, true, None);
                                 } else if let Some(iterable) = parts.next().filter(|iterable| {
                                     !matches!(iterable.kind(), Suite | Error)
                                         && !has_syntax_error(*iterable, self.syntax_errors)
@@ -865,7 +901,12 @@ impl<'a, 'b> Body<'a, 'b> {
                                         ready: false,
                                     });
                                 } else {
-                                    self.bind_pattern(target, TypeState::Failed(Failure::Syntax));
+                                    self.bind_pattern(
+                                        target,
+                                        TypeState::Failed(Failure::Syntax),
+                                        false,
+                                        None,
+                                    );
                                 }
                             }
                         }
@@ -914,17 +955,25 @@ impl<'a, 'b> Body<'a, 'b> {
                                 match_suite,
                             )
                         };
+                        let guard_miss = parent.and_then(|frame| frame.path.next_arm_block());
                         let call = levels
-                            .last()
+                            .last_mut()
                             .filter(|_| kind == Arguments)
-                            .and_then(|frame| frame.postfix.as_ref())
+                            .and_then(|frame| frame.postfix.as_mut())
                             .and_then(|postfix| postfix.bind(self, node));
                         let function = match kind {
                             Function => Some(node),
                             Closure => None,
                             _ => levels.last().and_then(|frame| frame.function),
                         };
-                        let guard_miss = parent.and_then(|frame| frame.path.next_arm_block());
+                        let path = values::Path::new(
+                            node,
+                            entry,
+                            self,
+                            match_suite,
+                            guard_miss,
+                            multiple.is_none(),
+                        );
                         levels.push(Frame {
                             node,
                             children: evaluation_children(
@@ -952,7 +1001,8 @@ impl<'a, 'b> Body<'a, 'b> {
                             match_subject,
                             comprehension,
                             multiple,
-                            path: values::Path::new(node, entry, self, match_suite, guard_miss),
+                            place_only,
+                            path,
                         });
                     }
                 }
@@ -965,9 +1015,7 @@ impl<'a, 'b> Body<'a, 'b> {
             if frame.pattern.as_ref().is_some_and(|pattern| pattern.ready) {
                 let pattern = frame.pattern.take().expect("a pending loop pattern");
                 let iterable = pattern.iterable;
-                if let Some(block) = frame.path.end {
-                    self.block = block;
-                }
+                self.block = frame.path.end.unwrap_or_else(|| self.graph.detached());
                 let inputs = self.open_inputs([iterable]);
                 let item = if frame.node.kind() == NodeKind::For
                     && let Some(input) = self.inference_input(iterable)
@@ -999,7 +1047,12 @@ impl<'a, 'b> Body<'a, 'b> {
                     frame.path.start_iteration(self);
                     self.block = frame.path.end.unwrap_or_else(|| self.graph.detached());
                 }
-                self.bind_pattern(pattern.target, state);
+                self.bind_pattern(
+                    pattern.target,
+                    state,
+                    frame.node.kind() == NodeKind::Clause,
+                    Some(iterable),
+                );
             }
             let child = frame.children.next();
             if let Some(postfix) = &mut frame.postfix {
@@ -1017,7 +1070,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 && let Some(place) = multiple.next_place(self, frame.path.end)
             {
                 let entry = frame.path.enter(self, frame.node, place);
-                next = Some((place, None, entry));
+                next = Some((place, None, entry, true));
                 continue;
             }
             match child {
@@ -1046,15 +1099,17 @@ impl<'a, 'b> Body<'a, 'b> {
                                 .and_then(|(route, expected)| route.expected(node, expected))
                         })
                         .or_else(|| frame.call.as_mut().and_then(|call| call.context(node)))
-                        .or_else(|| self.fixed_assignment_context(frame.node, node))
-                        .or_else(|| {
-                            frame
-                                .postfix
-                                .as_ref()
-                                .and_then(|postfix| postfix.context(self, node))
-                        });
+                        .or_else(|| self.fixed_assignment_context(frame.node, node));
                     let entry = frame.path.enter(self, frame.node, node);
-                    next = Some((node, expected, entry));
+                    if frame.node.kind() == For && node.kind() == Suite {
+                        self.initialize_iteration(entry);
+                    }
+                    let place_only = frame.place_only && frame.node.kind() == Paren
+                        || frame.node.kind() == Assignment
+                            && context::assignment(frame.node).is_some_and(|(target, op, _)| {
+                                op.text() == "=" && target.id() == node.id()
+                            });
+                    next = Some((node, expected, entry, place_only));
                 }
                 Some(_) => {}
                 None => {
@@ -1122,8 +1177,33 @@ impl<'a, 'b> Body<'a, 'b> {
                                 reachable,
                                 frame.comprehension,
                             );
+                            if kind != Loop
+                                && value_expression(frame.node)
+                                && !frame.place_only
+                                && frame.outer_graph.is_none()
+                            {
+                                self.evaluate(frame.node, None);
+                            }
                         }
                         self.save_callable_expression(frame.node);
+                    }
+                    if frame.scope
+                        && let Some(block) = end
+                    {
+                        let for_suite = kind == Suite
+                            && levels
+                                .last()
+                                .is_some_and(|parent| parent.node.kind() == For);
+                        let count = 1 + usize::from(for_suite);
+                        let range = frame.node.range();
+                        let at = if kind == Function {
+                            context::function_values(frame.node)
+                                .1
+                                .map_or(range.end..range.end, |value| value.range())
+                        } else {
+                            range.end..range.end
+                        };
+                        self.leave_scopes(block, at, self.scopes.len() - count);
                     }
                     end = end.and_then(|block| self.finish_edge(frame.node, frame.function, block));
                     if end.is_none() && frame.outer_graph.is_none() {
@@ -1142,11 +1222,26 @@ impl<'a, 'b> Body<'a, 'b> {
                     }
                     self.settle_open_types();
                     if let Some(outer) = frame.outer_graph {
-                        let graph = std::mem::replace(&mut self.graph, outer.graph);
+                        let mut graph = std::mem::replace(&mut self.graph, outer.graph);
+                        let inline = value_expression(frame.node);
+                        graph.inline = inline;
+                        graph.short_closure = kind == Closure;
+                        graph.function = (kind == Function)
+                            .then(|| declaration_name(frame.node))
+                            .flatten()
+                            .map(|name| name.range().start);
+                        let body = self.checked.bodies.len();
                         self.checked.bodies.push((frame.node.range(), graph));
                         self.block = outer.block;
                         self.first_join = outer.first_join;
                         self.first_scope = outer.first_scope;
+                        if inline {
+                            self.graph_entry(flow::GraphEntry::Closure {
+                                block: outer.block,
+                                body,
+                            });
+                            self.evaluate(frame.node, None);
+                        }
                         end = Some(outer.block);
                     }
                     if let Some(parent) = levels.last_mut() {
@@ -1174,7 +1269,7 @@ impl<'a, 'b> Body<'a, 'b> {
         if matches!(node.kind(), Function | Closure) {
             if node.kind() == Function {
                 if let Some(signature) = self.signatures.get(&node.id()) {
-                    self.declare_parameters(signature);
+                    self.declare_parameters(node, signature);
                     return;
                 }
                 if let Some(signature) =
@@ -1182,7 +1277,7 @@ impl<'a, 'b> Body<'a, 'b> {
                         self.local(name).is_some()
                     })
                 {
-                    self.declare_parameters(&signature);
+                    self.declare_parameters(node, &signature);
                     return;
                 }
             }
@@ -1199,9 +1294,14 @@ impl<'a, 'b> Body<'a, 'b> {
                         if name.text() == "_" {
                             continue;
                         }
-                        let ty = nodes(parameter)
-                            .find(|node| node.kind() != Attribute)
-                            .and_then(|annotation| self.types.annotation(annotation));
+                        let annotation = nodes(parameter).find(|node| node.kind() != Attribute);
+                        let ty =
+                            annotation.and_then(|annotation| self.types.annotation(annotation));
+                        let word = words(parameter)
+                            .next()
+                            .filter(|word| word.text() != name.text());
+                        let variadic = tokens(parameter).any(|token| token.text() == "*");
+                        self.record_parameter(node, name, word, ty, annotation, variadic);
                         // For closures and recovered headers, keep the first binding.
                         let scope = self.scopes.last_mut().expect("function scope");
                         scope.entry(name.text()).or_insert(Binding {
@@ -1284,7 +1384,13 @@ impl<'a, 'b> Body<'a, 'b> {
         site
     }
 
-    fn bind_pattern(&mut self, pattern: Node<'a>, state: TypeState) {
+    fn bind_pattern(
+        &mut self,
+        pattern: Node<'a>,
+        state: TypeState,
+        initialized: bool,
+        iterable: Option<Node<'a>>,
+    ) {
         let mut pending = vec![(pattern, state)];
         while let Some((node, state)) = pending.pop() {
             match node.kind() {
@@ -1299,6 +1405,12 @@ impl<'a, 'b> Body<'a, 'b> {
                         {
                             binding.state = state.clone();
                             self.save_binding_use(name, state);
+                            if let Some(iterable) = iterable {
+                                self.access.iterations.insert(name.range().start, iterable);
+                            }
+                            if initialized {
+                                self.access.initialized.insert(name.range().start);
+                            }
                         }
                     }
                 }
@@ -1816,7 +1928,15 @@ impl<'a, 'b> Body<'a, 'b> {
                         .at(Span::new(self.source, name.range())),
                     );
                 }
-                self.declare(name, kind, ty);
+                let declared = self.declare(name, kind, ty);
+                if initializer.is_some() {
+                    self.access.initialized.insert(name.range().start);
+                } else if declared {
+                    self.graph_entry(flow::GraphEntry::Uninitialized {
+                        block: self.block,
+                        name: name.range(),
+                    });
+                }
                 if let Some(binding) = self
                     .scopes
                     .last_mut()
@@ -1841,7 +1961,6 @@ impl<'a, 'b> Body<'a, 'b> {
             self.states.set(node, TypeState::Never);
             if value_expression(node) {
                 self.states.expect(node);
-                self.evaluate(node, None);
             }
             return;
         }
@@ -2006,9 +2125,6 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         if value_expression(node) {
             self.states.expect(node);
-            if node.kind() != NodeKind::Loop {
-                self.evaluate(node, None);
-            }
         } else if matches!(self.states.at(node), TypeState::Missing) {
             self.states.set(node, TypeState::NoValue);
         }
@@ -2570,6 +2686,11 @@ impl<'a, 'b> Body<'a, 'b> {
                 _ => None,
             };
             let origin = binding.origin.map(|origin| origin.range().start);
+            if let Some(origin) = binding.origin {
+                self.access
+                    .assignment_targets
+                    .insert(name.range().start, origin);
+            }
             let state = write_later.map_or_else(|| binding.state.clone(), TypeState::Later);
             let site = self.save_binding_use(name, state);
             if pending_retype.is_none() {
@@ -2607,6 +2728,9 @@ impl<'a, 'b> Body<'a, 'b> {
                     ty
                 },
             );
+            if !failed && !never {
+                self.access.initialized.insert(name.range().start);
+            }
             if let Some(binding) = self
                 .scopes
                 .last_mut()
@@ -2670,62 +2794,6 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
             }
         });
-    }
-
-    fn collect_list_evidence(&mut self, node: Node<'a>) {
-        let mut parts = nodes(node);
-        let Some(receiver) = parts.next() else { return };
-        let Some(operation) = parts.next() else {
-            return;
-        };
-        let TypeState::Open(pending) = self.states.at(receiver) else {
-            return;
-        };
-        if self.inference.known(pending).is_some() {
-            return;
-        }
-        let Some(member) = words(operation)
-            .next()
-            .filter(|word| operation.kind() == NodeKind::Member && word.text() == "append")
-        else {
-            return;
-        };
-        let Some(arguments) = parts
-            .next()
-            .filter(|args| args.kind() == NodeKind::Arguments)
-        else {
-            return;
-        };
-        if self.has_failure(arguments)
-            && matches!(
-                self.inference.shape(pending),
-                Some(crate::inference::Shape::Slice(..))
-            )
-        {
-            self.inference.report_type_error(pending);
-            return;
-        }
-        // Only a list takes evidence. Another value with a known head has its own message.
-        if self
-            .inference
-            .partial_type(pending)
-            .is_some_and(|ty| self.types.list_element(&ty).is_none())
-        {
-            return;
-        }
-        if !self.has_failure(arguments)
-            && !self.check_builtin_arguments(member, arguments, builtins::APPEND)
-        {
-            self.inference.report_type_error(pending);
-            return;
-        }
-        let Some(evidence) = builtins::append_argument(arguments) else {
-            return;
-        };
-        self.element_evidence(pending, evidence);
-        if let Some(cause) = self.inference.failure(pending) {
-            self.mark_failed(node, cause);
-        }
     }
 
     fn element_evidence(&mut self, receiver: Pending, value: Node<'a>) {
@@ -2864,6 +2932,16 @@ fn call_base(chain: Node<'_>, name: Node<'_>) -> bool {
         && nodes(chain)
             .nth(1)
             .is_some_and(|link| link.kind() == NodeKind::Arguments)
+}
+
+pub(super) fn unparenthesized(mut node: Node<'_>) -> Node<'_> {
+    while node.kind() == NodeKind::Paren {
+        let Some(inner) = nodes(node).next() else {
+            break;
+        };
+        node = inner;
+    }
+    node
 }
 
 fn allows_non_value(chain: Node<'_>, name: Node<'_>, kind: NonValueName) -> bool {

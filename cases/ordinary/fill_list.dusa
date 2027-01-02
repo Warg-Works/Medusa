@@ -1,0 +1,12 @@
+fn fill(write result: list[str], count: int, word: str):
+    for i in 0 to count:
+        result.append($"{word} {i}")
+
+fn main():
+    lines: list[str] = []
+    word = "line"
+    fill(lines, 3, word)
+    fill(lines, 2, word)
+    for line in lines:
+        print(line)
+    print(word)

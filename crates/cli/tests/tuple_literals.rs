@@ -142,6 +142,8 @@ fn bounded(source: &str) -> Output {
         ])
         .arg(medusa())
         .arg(BUDGET)
+        // This is about types: ownership has tests of its own.
+        .env("MEDUSA_TEST_STAGE", "types")
         .current_dir(folder.path())
         .output()
         .unwrap()

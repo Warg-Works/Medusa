@@ -2,9 +2,10 @@
 
 use super::{
     Body,
+    access::Use,
     builtins::BuiltinParameter,
     context::Expected,
-    nodes,
+    methods, nodes,
     signatures::{Parameter, Passing, Signature},
     words,
 };
@@ -34,6 +35,7 @@ struct Matched<'a, 'b> {
 enum Input<'a, 'b> {
     Named(Formal<'a, 'b>),
     Positional(ValueType, Option<Token<'a>>),
+    MethodContext(Expected),
 }
 
 /// A formal name can come from the file or from an unlocated prelude signature.
@@ -41,6 +43,7 @@ enum Input<'a, 'b> {
 enum Formal<'a, 'b> {
     Source(&'b Parameter<'a>, bool),
     Builtin(BuiltinParameter),
+    Method(methods::Parameter),
 }
 
 impl<'a> Formal<'a, '_> {
@@ -48,6 +51,7 @@ impl<'a> Formal<'a, '_> {
         match self {
             Self::Source(parameter, _) => parameter.name.text(),
             Self::Builtin(parameter) => parameter.name,
+            Self::Method(parameter) => parameter.name,
         }
     }
 
@@ -62,6 +66,7 @@ impl<'a> Formal<'a, '_> {
         match self {
             Self::Source(parameter, _) => parameter.passing,
             Self::Builtin(parameter) => parameter.passing,
+            Self::Method(_) => Passing::Either,
         }
     }
 
@@ -69,6 +74,7 @@ impl<'a> Formal<'a, '_> {
         match self {
             Self::Source(parameter, _) => parameter.default.is_some(),
             Self::Builtin(parameter) => parameter.optional,
+            Self::Method(_) => false,
         }
     }
 }
@@ -81,6 +87,7 @@ impl Input<'_, '_> {
             }
             Self::Named(_) => None,
             Self::Positional(ty, _) => Some(ty),
+            Self::MethodContext(expected) => Some(&expected.ty),
         }
     }
 
@@ -88,6 +95,7 @@ impl Input<'_, '_> {
         match self {
             Self::Named(parameter) => parameter.origin(),
             Self::Positional(_, origin) => *origin,
+            Self::MethodContext(_) => None,
         }
     }
 }
@@ -106,6 +114,9 @@ impl BoundCall<'_, '_> {
             return None;
         }
         self.next += 1;
+        if let Input::MethodContext(expected) = &matched.input {
+            return Some(expected.clone());
+        }
         let mut expected = Expected::literal(*matched.input.ty()?);
         expected.origin = matched.input.origin().map(Token::range);
         Some(expected)
@@ -113,6 +124,60 @@ impl BoundCall<'_, '_> {
 }
 
 impl<'a, 'b> Body<'a, 'b> {
+    pub(super) fn bind_method(
+        &mut self,
+        name: Token<'a>,
+        args: Node<'a>,
+        method: methods::Method,
+        receiver: ValueType,
+        origin: Option<Range<u32>>,
+        pending: Option<crate::inference::Pending>,
+    ) -> (methods::Call<'a>, BoundCall<'a, 'b>) {
+        let formals: Vec<_> = method
+            .parameters
+            .iter()
+            .copied()
+            .map(Formal::Method)
+            .collect();
+        let matches = if has_syntax_error(args, self.syntax_errors) {
+            self.mark_failed(args, Failure::Syntax);
+            Vec::new()
+        } else {
+            self.bind_arguments(name.text(), name.range(), args, &formals)
+        };
+        let mut arguments = Vec::with_capacity(matches.len());
+        let mut contexts = Vec::with_capacity(matches.len());
+        for mut matched in matches {
+            let Input::Named(Formal::Method(parameter)) = matched.input else {
+                unreachable!("the method supplies all formals");
+            };
+            arguments.push((parameter, matched.value));
+            self.access
+                .arguments
+                .insert(matched.value.id(), Use::method(parameter.access));
+            if parameter.writes_item()
+                && let Some(pending) = pending
+            {
+                self.inference.write_to(matched.value.range(), pending);
+            }
+            if let Some(mut expected) = parameter.context(self.types, receiver) {
+                expected.origin = self
+                    .inference
+                    .receiver_place(matched.value.range())
+                    .or_else(|| origin.clone());
+                matched.input = Input::MethodContext(expected);
+                contexts.push(matched);
+            }
+        }
+        (
+            methods::Call { method, arguments },
+            BoundCall {
+                matches: contexts,
+                next: 0,
+            },
+        )
+    }
+
     pub(super) fn direct_call(
         &mut self,
         chain: Node<'a>,
@@ -126,11 +191,17 @@ impl<'a, 'b> Body<'a, 'b> {
         if has_syntax_error(arguments, self.syntax_errors) {
             return None;
         }
-        let matches = if let Some(signature) = self.named_signature(callee) {
+        let named = super::unparenthesized(callee);
+        let matches = if let Some(signature) = self.named_signature(named) {
+            if let Some(header) = self.headers.get(named.text()) {
+                self.access
+                    .callees
+                    .insert(arguments.id(), header.first.range().start);
+            }
             if signature.failed_type {
                 return None;
             }
-            self.bind_signature(callee.text(), callee.range(), arguments, signature, true)
+            self.bind_signature(named.text(), callee.range(), arguments, signature, true)
         } else {
             let TypeState::Known(ty) = self.type_state(callee) else {
                 return None;
@@ -397,6 +468,17 @@ impl<'a, 'b> Body<'a, 'b> {
     ) -> Vec<crate::inference::Pending> {
         let mut checks = Vec::new();
         for matched in matches {
+            if let Input::Named(Formal::Source(parameter, _)) = matched.input {
+                self.access
+                    .arguments
+                    .insert(matched.value.id(), Use::parameter(parameter.access));
+                self.access
+                    .formals
+                    .insert(matched.value.id(), parameter.name);
+            }
+            if matches!(matched.input, Input::MethodContext(_)) {
+                continue; // Checked at the method link, when the receiver's type is known.
+            }
             let incompatible_builtin = match &matched.input {
                 Input::Named(Formal::Builtin(parameter)) => self
                     .open_list_shape(matched.value)
@@ -485,6 +567,9 @@ impl<'a, 'b> Body<'a, 'b> {
                     formal.origin(),
                 ),
                 Input::Positional(ty, origin) => (None, ArgumentExpected::Type(ty), *origin),
+                Input::MethodContext(_) | Input::Named(Formal::Method(_)) => {
+                    unreachable!("method arguments are checked at their link")
+                }
             };
             let cause = self.argument_type_error(value, name, expected, &actual, related);
             return Err(Stop::Failed(cause));
@@ -572,6 +657,13 @@ impl<'a, 'b> Body<'a, 'b> {
         value: Option<super::callable_origins::CallableValue>,
         origin: Option<Token<'a>>,
     ) -> Option<Vec<Matched<'a, 'b>>> {
+        if let Some(access) = self.types.callable_access(*receiver) {
+            let use_ = match access {
+                "owned" => Use::InvokeOnce(*receiver),
+                _ => Use::Change,
+            };
+            self.access.call_receivers.insert(arguments.id(), use_);
+        }
         let declaration = value
             .and_then(super::callable_origins::CallableValue::function)
             .and_then(|id| self.signatures.get(&id))
@@ -619,9 +711,20 @@ impl<'a, 'b> Body<'a, 'b> {
                 );
                 malformed = true;
             } else if let Some((index, input)) = remaining.next() {
-                let parameter = declaration
-                    .and_then(|signature| signature.parameters.get(index))
-                    .map(|parameter| parameter.name);
+                let parameter = declaration.and_then(|signature| signature.parameters.get(index));
+                let role = if let Some(parameter) = parameter {
+                    self.access.formals.insert(node.id(), parameter.name);
+                    Use::parameter(parameter.access)
+                } else {
+                    match self.types.callable_input_access(*receiver, index) {
+                        Some("owned") => Use::Take,
+                        Some("write") => Use::Change,
+                        Some("copy") => Use::Copy,
+                        _ => Use::Read,
+                    }
+                };
+                self.access.arguments.insert(node.id(), role);
+                let parameter = parameter.map(|parameter| parameter.name);
                 matches.push(Matched {
                     site: node,
                     value: node,

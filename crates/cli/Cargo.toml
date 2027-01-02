@@ -22,4 +22,6 @@ syntax = { path = "../syntax" }
 testing = ["backend/testing", "check/testing"]
 
 [dev-dependencies]
+# A test build of the program reads MEDUSA_TEST_STAGE, also under a plain `cargo test`.
+check = { path = "../check", features = ["testing"] }
 serde_json = "1"

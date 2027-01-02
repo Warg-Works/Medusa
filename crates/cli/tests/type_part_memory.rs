@@ -36,6 +36,8 @@ fn bounded(source: &str, arguments: &[&str]) -> Output {
         ])
         .arg(medusa())
         .arg(BUDGET)
+        // This is about types: ownership has tests of its own.
+        .env("MEDUSA_TEST_STAGE", "types")
         .arg("main.dusa")
         .args(arguments)
         .current_dir(folder.path())

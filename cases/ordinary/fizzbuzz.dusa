@@ -1,0 +1,14 @@
+fn word(n: int) -> str:
+    if n % 15 == 0:
+        return "fizzbuzz"
+    if n % 3 == 0:
+        return "fizz"
+    if n % 5 == 0:
+        return "buzz"
+    return $"{n}"
+
+fn main():
+    lines = [word(n) for n in 1 to+ 30]
+    for line in lines:
+        print(line)
+    print(", ".join(lines))

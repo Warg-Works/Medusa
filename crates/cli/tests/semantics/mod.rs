@@ -1,8 +1,8 @@
 //! Run the checker on marked examples and compare the two diagnostic formats.
 #![allow(dead_code)]
-use crate::support::{Folder, run, text};
+use crate::support::{Folder, medusa, text};
 use serde_json::{Value, json};
-use std::{fs, ops::Range};
+use std::{fs, ops::Range, process::Command};
 
 pub const FILE: &str = "main.dusa";
 
@@ -121,7 +121,14 @@ pub fn observe(
     let source = source_in(folder);
     let exit = i32::from(errors != 0);
     let invoke = |args: &[&str]| {
-        let out = run(folder, args);
+        // These tests are about names and types: ownership has tests of its own.
+        let out = Command::new(medusa())
+            .args(args)
+            .current_dir(folder.path())
+            .env("MEDUSA_TEST_STAGE", "types")
+            .env_remove("MEDUSA_TEST_FAULT")
+            .output()
+            .unwrap();
         let stderr = text(&out.stderr);
         assert_eq!(
             out.status.code(),

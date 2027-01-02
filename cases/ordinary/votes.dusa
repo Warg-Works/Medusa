@@ -1,0 +1,15 @@
+# No methods of dictionaries yet.
+fn main():
+    votes = ["bo", "ann", "bo", "cy", "bo", "ann"]
+    totals: dict[str, int] = {}
+    for name in votes:
+        if name not in totals:
+            totals[name.copy()] = 0
+        totals[name] += 1
+    winner = ""
+    most = 0
+    for name in totals:
+        if totals[name] > most:
+            winner = name.copy()
+            most = totals[name]
+    print($"{winner} with {most} of {len(votes)}")

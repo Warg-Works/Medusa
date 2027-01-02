@@ -1,0 +1,14 @@
+fn reversed_words(line: str) -> str:
+    words = line.split(" ")
+    words.reverse()
+    return " ".join(words)
+
+fn main():
+    lines = ["one two three", "four five"]
+    results: list[str] = []
+    for line in lines:
+        turned = reversed_words(line)
+        print(turned)
+        results.append(turned)
+    print(len(results))
+    print(lines[0])

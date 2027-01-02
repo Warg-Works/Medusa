@@ -1,8 +1,8 @@
 # Medusa
 
 Medusa is a statically typed systems language that is still being built. Today
-`medusa` checks a `.dusa` source file for grammar, name and type errors, and
-formats it. It cannot compile your programs yet.
+`medusa` checks a `.dusa` source file for grammar, name, type and ownership
+errors, and formats it. It cannot compile your programs yet.
 
 ## What you need
 
@@ -55,7 +55,8 @@ error[M2001]: Cannot reassign ROOM
 A name in capitals is a constant. Write `room` instead of `ROOM` in both lines
 and `check` prints nothing.
 
-The checker is incomplete: a file that passes can still have type errors.
+The checker is incomplete: a file that passes can still have type and ownership
+errors.
 
 ## More
 

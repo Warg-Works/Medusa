@@ -16,7 +16,8 @@ const PARAMS: &str = "c: bool, n: int, d: list[int]";
 /// The types at the names of a program, by line, word and type.
 fn types(source: &str) -> Vec<(usize, String, String)> {
     let parsed = Source::new(FILE, source);
-    let checked = check::check(&parsed, &syntax::parse(&parsed));
+    // These programs are about types: ownership has tests of its own.
+    let checked = check::types(&parsed, &syntax::parse(&parsed));
     let mut found = Vec::new();
     let mut offset = 0;
     for (number, line) in source.split_inclusive('\n').enumerate() {
@@ -200,7 +201,7 @@ fn lists_that_are_compared_or_chosen_between_stay_two_values() {
         let source = function(PARAMS, lines);
         cases.case(lines, || {
             let parsed = Source::new(FILE, &source);
-            let checked = check::check(&parsed, &syntax::parse(&parsed));
+            let checked = check::types(&parsed, &syntax::parse(&parsed));
             assert!(checked.diagnostics.is_empty(), "{source}");
             let literals: Vec<_> = source.match_indices("[]").map(|(at, _)| at).collect();
             assert_eq!(literals.len(), count);
@@ -226,8 +227,24 @@ fn a_dictionary_of_open_lists_waits_for_nothing() {
         assert_eq!(found.codes(), [""; 0], "{:?}", found.messages);
     });
     // What is still left to a later module stays listed.
+    let source = format!(
+        "fn id[T](x: T) -> T = x\n{}",
+        function(PARAMS, "x = []\ny = x\ny.append(id(3))")
+    );
+    cases.case(&source, || left_to(&source, "M7"));
+    // An option is a type like any other, and appending one is typed (M4.1.1).
     let source = function("o: int?", "x = []\ny = x\ny.append(o)");
-    cases.case(&source, || left_to(&source, "M6"));
+    cases.case(&source, || {
+        let found = answer(&source);
+        assert_eq!(found.codes(), [""; 0], "{:?}", found.messages);
+        assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+        let list = Some("list[i64?]".to_owned());
+        let named = |name: &str| {
+            let found = types(&source).into_iter().find(|(_, word, _)| word == name);
+            found.map(|(.., ty)| ty)
+        };
+        assert_eq!((named("x"), named("y")), (list.clone(), list));
+    });
     cases.finish();
 }
 
@@ -240,6 +257,7 @@ fn finishes(source: &str) {
         .arg(medusa())
         .args(["check", FILE])
         .current_dir(folder.path())
+        .env("MEDUSA_TEST_STAGE", "types")
         .output()
         .unwrap();
     let start: String = text(&output.stderr).chars().take(400).collect();

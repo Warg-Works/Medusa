@@ -1,0 +1,14 @@
+fn reverse(write items: list[int]):
+    count = len(items)
+    for i in 0 to count // 2:
+        j = count - 1 - i
+        items[i], items[j] = items[j], items[i]
+
+fn main():
+    items = [1, 2, 3, 4, 5]
+    reverse(items)
+    for item in items:
+        print(item)
+    names = ["a", "b"]
+    names.swap(0, 1)
+    print(names[0])

@@ -841,6 +841,33 @@ impl<'a> Body<'a, '_> {
     ) -> Option<ValueType> {
         let mut pairs = nodes(literal).peekable();
         let Some(first) = pairs.peek().copied() else {
+            if let Some(expected) =
+                expected.filter(|expected| !matches!(expected.direct, Direct::Compound { .. }))
+            {
+                let ty = expected.ty;
+                if dictionary(self.types, &ty).is_some() {
+                    if !self.types.has_open_part(ty) {
+                        return Some(ty);
+                    }
+                } else {
+                    // Parentheses preserve the contract even when they pass it as an operand.
+                    match self
+                        .collection_targets(literal, &Expected::literal(ty))
+                        .as_slice()
+                    {
+                        &[target] if !self.types.has_open_part(target) => return Some(target),
+                        [] => {
+                            // The shape suffices for a mismatch without guessing either part.
+                            let hole = self.types.open_part();
+                            let shape = self.types.dictionary(hole, hole);
+                            if self.place_rule(&shape, &ty, false) == super::rules::Rule::Refused {
+                                return Some(shape);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             self.leave_to(literal, "M11");
             return None;
         };

@@ -1,6 +1,12 @@
 //! Track compile-time scalar values and skip reporting failures on excluded paths.
 
-use super::{Body, comparison::Comparison, flow::BlockId, nodes, tokens};
+use super::{
+    Body,
+    comparison::Comparison,
+    context::assignment,
+    flow::{AssignmentMark, BlockId, GraphEntry},
+    nodes, tokens,
+};
 use crate::states::{CheckResult, Failure, Stop, TypeState};
 use crate::{
     scalar::{Integer, Known},
@@ -21,6 +27,16 @@ pub(super) struct Path<'a> {
     remaining_arms: Option<usize>,
     guard_miss: Option<BlockId>,
     iterations: Vec<Iteration>,
+    store: Option<Store>,
+}
+
+/// The address and value are typed in source order, then linked in execution order.
+struct Store {
+    before: BlockId,
+    address: Option<BlockId>,
+    address_end: Option<BlockId>,
+    value: Option<BlockId>,
+    value_end: Option<BlockId>,
 }
 
 /// The two targets of a comprehension clause, after its iterable has run.
@@ -36,6 +52,7 @@ impl<'a> Path<'a> {
         body: &mut Body<'a, '_>,
         match_suite: bool,
         guard_miss: Option<BlockId>,
+        single: bool,
     ) -> Self {
         let logical_stop = logical(node);
         let comparison = (node.kind() == NodeKind::Comparison).then(|| Comparison::new(node));
@@ -62,6 +79,19 @@ impl<'a> Path<'a> {
             }),
             guard_miss,
             iterations: Vec::new(),
+            store: (single
+                && node.kind() == NodeKind::Assignment
+                && assignment(node).is_some_and(|(target, op, _)| {
+                    op.text() == "=" && matches!(target.kind(), NodeKind::Chain | NodeKind::Paren)
+                })
+                && !crate::has_syntax_error(node, body.syntax_errors))
+            .then_some(Store {
+                before: entry,
+                address: None,
+                address_end: None,
+                value: None,
+                value_end: None,
+            }),
         }
     }
 
@@ -73,7 +103,7 @@ impl<'a> Path<'a> {
         let Some(before) = self.end else { return };
         let head = body.graph.target(before);
         body.graph.jump(before, head);
-        let (item, exit) = body.graph.branch(Some(head), None);
+        let (item, exit) = body.graph.branch(Some(head), None, None);
         self.end = item;
         self.iterations.push(Iteration {
             head,
@@ -92,15 +122,36 @@ impl<'a> Path<'a> {
         child: Node<'a>,
     ) -> BlockId {
         use NodeKind::*;
+        if let Some(store) = &mut self.store {
+            let from = self.end;
+            let entry = match from {
+                Some(from) => body.graph.target(from),
+                None => body.graph.detached(),
+            };
+            if let Some(from) = from {
+                body.graph.jump(from, entry);
+            }
+            let mark = if store.address.is_none() {
+                store.address = Some(entry);
+                AssignmentMark::Address
+            } else {
+                store.value = Some(entry);
+                AssignmentMark::Value
+            };
+            self.previous = Some(child);
+            self.attached = from.is_some();
+            body.graph_entry(GraphEntry::Assignment(mark));
+            return entry;
+        }
         let truth = |node| body.condition_value(node);
         let from = match (parent.kind(), child.kind(), self.previous.replace(child)) {
             (Suite, Arm, _) if self.remaining_arms.is_some() => {
                 let left = self.remaining_arms.as_mut().expect("match suite");
                 *left -= 1;
                 // M6 checks exhaustiveness. There is no implicit exit past the last arm.
-                let (yes, no) = body
-                    .graph
-                    .branch(self.end.take(), (*left == 0).then_some(true));
+                let (yes, no) =
+                    body.graph
+                        .branch(self.end.take(), (*left == 0).then_some(true), None);
                 self.end = no;
                 yes
             }
@@ -109,7 +160,7 @@ impl<'a> Path<'a> {
                     .is_some_and(|guard| guard.id() == previous.id()) =>
             {
                 let truth = truth(previous);
-                let (yes, no) = body.graph.branch(self.end, truth);
+                let (yes, no) = body.graph.branch(self.end, truth, Some(previous));
                 if let Some(no) = no {
                     if let Some(next) = self.guard_miss {
                         body.graph.jump(no, next);
@@ -122,7 +173,7 @@ impl<'a> Path<'a> {
             }
             (If | ElseIf, Suite, previous) => {
                 let truth = previous.and_then(truth);
-                let (yes, no) = body.graph.branch(self.end, truth);
+                let (yes, no) = body.graph.branch(self.end, truth, previous);
                 self.end = no;
                 yes
             }
@@ -133,7 +184,7 @@ impl<'a> Path<'a> {
                 if parent.kind() == For {
                     self.end = self.end.map(|end| body.loop_header(end));
                 }
-                let (yes, no) = body.graph.branch(self.end.take(), truth);
+                let (yes, no) = body.graph.loop_branch(self.end.take(), truth, previous);
                 body.join_implicit_edge(no);
                 yes
             }
@@ -144,7 +195,7 @@ impl<'a> Path<'a> {
                     .is_some_and(|test| test.id() == previous.id())
                 {
                     let truth = truth(previous);
-                    let (yes, no) = body.graph.branch(self.end.take(), truth);
+                    let (yes, no) = body.graph.branch(self.end.take(), truth, Some(previous));
                     self.alternate = no;
                     yes
                 } else {
@@ -153,7 +204,7 @@ impl<'a> Path<'a> {
             }
             (_, _, Some(previous)) if self.logical_stop.is_some() => {
                 let truth = truth(previous).map(|value| Some(value) == self.logical_stop);
-                self.bypass(body, truth);
+                self.bypass(body, truth, Some(previous));
                 self.end
             }
             (_, _, Some(_))
@@ -167,7 +218,7 @@ impl<'a> Path<'a> {
                     .as_ref()
                     .and_then(|comparison| comparison.result())
                     .and_then(Known::boolean);
-                self.bypass(body, truth.map(|value| !value));
+                self.bypass(body, truth.map(|value| !value), None);
                 self.end
             }
             _ => self.end,
@@ -176,8 +227,13 @@ impl<'a> Path<'a> {
         from.unwrap_or_else(|| body.graph.detached())
     }
 
-    fn bypass(&mut self, body: &mut Body<'a, '_>, truth: Option<bool>) {
-        let (stop, go) = body.graph.branch(self.end, truth);
+    fn bypass(
+        &mut self,
+        body: &mut Body<'a, '_>,
+        truth: Option<bool>,
+        condition: Option<Node<'_>>,
+    ) {
+        let (stop, go) = body.graph.branch(self.end, truth, condition);
         if let Some(stop) = stop {
             body.graph
                 .jump(stop, self.merge.expect("short-circuit merge"));
@@ -193,6 +249,13 @@ impl<'a> Path<'a> {
         end: Option<BlockId>,
     ) {
         use NodeKind::*;
+        if let Some(store) = &mut self.store {
+            if store.value.is_some() {
+                store.value_end = end;
+            } else {
+                store.address_end = end;
+            }
+        }
         if let Some(comparison) = &mut self.comparison {
             comparison.operand(body, parent, child);
         }
@@ -205,9 +268,11 @@ impl<'a> Path<'a> {
             {
                 self.end = end;
                 if let Some(iteration) = self.iterations.first() {
-                    let (item, next) = body.graph.branch(end, body.condition_value(child));
+                    let (item, next) =
+                        body.graph
+                            .branch(end, body.condition_value(child), Some(child));
                     if let Some(next) = next {
-                        body.graph.jump(next, iteration.head);
+                        body.graph.jump_back(next, iteration.head);
                     }
                     self.end = item;
                 }
@@ -226,10 +291,29 @@ impl<'a> Path<'a> {
     }
 
     pub(super) fn finish(&mut self, body: &mut Body<'a, '_>, node: Node<'a>) {
+        if let Some(store) = self.store.take() {
+            if let (Some(address), Some(value)) = (store.address, store.value) {
+                if let Some(end) = self.end {
+                    let write = body.graph.target(end);
+                    body.graph.jump(end, write);
+                    self.end = Some(write);
+                    if let Some(address_end) = store.address_end {
+                        body.graph.runtime_jump(address_end, write);
+                    }
+                }
+                body.graph.runtime_jump(store.before, value);
+                if let Some(value_end) = store.value_end {
+                    body.graph.runtime_jump(value_end, address);
+                }
+            }
+            if store.address.is_some() {
+                body.graph_entry(GraphEntry::Assignment(AssignmentMark::End));
+            }
+        }
         if node.kind() == NodeKind::Generator {
             for iteration in self.iterations.drain(..).rev() {
                 if let Some(end) = self.end {
-                    body.graph.jump(end, iteration.head);
+                    body.graph.jump_back(end, iteration.head);
                 }
                 self.end = Some(iteration.exit);
             }

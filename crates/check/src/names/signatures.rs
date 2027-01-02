@@ -28,7 +28,7 @@ pub(super) enum Passing {
 pub(super) struct Parameter<'a> {
     pub(super) name: Token<'a>,
     pub(super) annotation: Node<'a>,
-    access: Option<Token<'a>>,
+    pub(super) access: Option<Token<'a>>,
     pub(super) ty: Option<ValueType>,
     pub(super) generic: bool,
     failed_type: bool,
@@ -210,7 +210,7 @@ fn callable_type(
 }
 
 impl<'a> Body<'a, '_> {
-    pub(super) fn declare_parameters(&mut self, signature: &Signature<'a>) {
+    pub(super) fn declare_parameters(&mut self, function: Node<'a>, signature: &Signature<'a>) {
         let mut optional = None;
         for parameter in &signature.parameters {
             let name = parameter.name;
@@ -238,7 +238,16 @@ impl<'a> Body<'a, '_> {
                 Passing::Variadic => parameter.ty.map(|ty| self.types.apply("slice", [ty])),
                 _ => parameter.ty,
             };
-            self.declare(name, BindingKind::Fixed, ty);
+            if self.declare(name, BindingKind::Fixed, ty) {
+                self.record_parameter(
+                    function,
+                    name,
+                    parameter.access,
+                    ty,
+                    Some(parameter.annotation),
+                    parameter.passing == Passing::Variadic,
+                );
+            }
             if parameter.failed_type
                 && let Some(binding) = self.declared_here(name)
             {

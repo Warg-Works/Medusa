@@ -1,0 +1,15 @@
+fn oldest(people: list[tuple[str, int]]) -> str:
+    name = ""
+    age = -1
+    for person in people:
+        if person[1] > age:
+            name = person[0].copy()
+            age = person[1]
+    return name
+
+fn main():
+    people = [("ann", 31), ("bo", 44), ("cy", 12)]
+    people.append(("di", 50))
+    print(oldest(people))
+    for i in 0 to len(people):
+        print($"{people[i][0]} {people[i][1]}")

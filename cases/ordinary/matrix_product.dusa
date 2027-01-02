@@ -1,0 +1,17 @@
+fn product(a: list[list[int]], b: list[list[int]]) -> list[list[int]]:
+    result: list[list[int]] = []
+    for i in 0 to len(a):
+        row: list[int] = []
+        for j in 0 to len(b[0]):
+            total = 0
+            for k in 0 to len(b):
+                total += a[i][k] * b[k][j]
+            row.append(total)
+        result.append(row)
+    return result
+
+fn main():
+    a = [[1, 2], [3, 4]]
+    c = product(a, a)
+    for row in c:
+        print($"{row[0]} {row[1]}")

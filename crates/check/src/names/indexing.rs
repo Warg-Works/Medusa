@@ -352,7 +352,8 @@ impl<'a> Body<'a, '_> {
             };
             let element = usize::try_from(value.magnitude)
                 .ok()
-                .and_then(|offset| self.types.tuple_item(receiver, offset, value.negative));
+                .and_then(|offset| self.types.tuple_item(receiver, offset, value.negative))
+                .map(|(_, item)| item);
             return element.map(Some).ok_or_else(|| {
                 IndexError::at(
                     index,
@@ -598,6 +599,7 @@ fn iterable_item(types: &TypeNames<'_>, ty: &ValueType) -> Option<ValueType> {
         ValueType::STR => Some(ValueType::CHAR),
         ValueType::BYTES => Some(ValueType::U8),
         _ => sequence_element(types, ty)
+            .map(|item| types.without_write(item))
             .or_else(|| generated_item(types, ty))
             .or_else(|| types.applied_part(ty, "set", 0))
             .or_else(|| dictionary(types, ty).map(|(key, _)| key)),
@@ -633,7 +635,8 @@ fn sequence_index_type(types: &TypeNames<'_>, element: ValueType, index: Node<'_
     if as_range(index).is_some() {
         types.apply("slice", [element])
     } else {
-        element
+        // The access word qualifies the slice, not the value at the index.
+        types.without_write(element)
     }
 }
 

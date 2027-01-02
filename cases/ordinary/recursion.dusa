@@ -1,0 +1,21 @@
+fn factorial(n: int) -> int:
+    if n <= 1:
+        return 1
+    return n * factorial(n - 1)
+
+fn fib(n: int) -> int:
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+fn hanoi(n: int, source: str, target: str, spare: str):
+    if n == 0:
+        return
+    hanoi(n - 1, source, spare, target)
+    print($"{source} -> {target}")
+    hanoi(n - 1, spare, target, source)
+
+fn main():
+    print(factorial(10))
+    print(fib(15))
+    hanoi(3, "a", "c", "b")

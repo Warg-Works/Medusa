@@ -9,7 +9,7 @@ pub fn undecided(text: &str) -> Vec<(Range<usize>, &'static str)> {
     let source = Source::new(FILE, text);
     let parsed = syntax::parse(&source);
     assert!(parsed.diagnostics.is_empty(), "invalid fixture: {text}");
-    let checked = check::check(&source, &parsed);
+    let checked = check::types(&source, &parsed);
     let messages: Vec<_> = checked
         .diagnostics
         .iter()

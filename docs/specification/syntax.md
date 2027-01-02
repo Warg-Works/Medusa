@@ -268,7 +268,7 @@ An index may have any integer type. For length `n`, add `n` once to each negativ
 | Reverse exclusive | Explicit bounds name elements. Defaults are the last element and a sentinel before zero. Explicit `-1` always names the last element. |
 | Inclusive | The stop is required. Both bounds must name elements. An omitted start follows the step direction. |
 
-A full exclusive slice of an empty sequence is empty in either direction. Apply 1.7.1 after normalization. A scalar index removes one axis. A slice retains it. Omitted trailing axes span their full extent. Slices borrow by default. Writable views require exclusive, injective addressing (3.5).
+A full exclusive slice of an empty sequence is empty in either direction. Apply 1.7.1 after normalization. A scalar index removes one axis. A slice retains it. Omitted trailing axes span their full extent. Slices borrow by default. Changing an element through a slice needs the permission to change its source. `slice[T]` in a type only allows reads, and `slice[write T]` allows changes ([D-53](decisions/D-53.md)). Writable views require exclusive, injective addressing (3.5).
 
 ```medusa
 values = [10, 20, 30, 40, 50]
@@ -315,9 +315,9 @@ work = move () => process(data)
 fetch = async (url: str) => await http.get(url)
 ```
 
-Multiline closures use anonymous `fn` bodies. An unannotated parameter takes its access from the expected callable type and otherwise follows 3.2. State it as in `(write xs: list[int]) => xs.append(1)`. Capture only referenced fields. Infer shared reads or exclusive writes. By-value captures copy copyable values. Capturing an existing noncopyable owner requires `move`. A closure that consumes a capture is single-use. Reject escapes beyond borrowed lifetimes. Apply chapters 5 and 7 to parallel and device closures.
+Multiline closures use anonymous `fn` bodies. An unannotated parameter takes its access from the expected callable type. Otherwise it is `copy` for a copyable type and `read` for any other, as on a `public` declaration (3.2, [D-52](decisions/D-52.md)). State it as in `(write xs: list[int]) => xs.append(1)`. Capture only referenced fields. Infer shared reads or exclusive writes. By-value captures copy copyable values. Capturing an existing noncopyable owner requires `move`. A closure that consumes a capture is single-use. Reject escapes beyond borrowed lifetimes. Apply chapters 5 and 7 to parallel and device closures.
 
-A callable type records how it may be called. `fn(T, U) -> V` allows repeated calls through shared access. `write fn(T) -> U` allows repeated calls but needs exclusive access, because a call may change captured state. `owned fn(T) -> U` allows one call, which consumes the callable. Reject a closure where the expected type allows more than the closure does. Section 3.2.1 gives the lifetime and effect contracts of callable types, and 5.2 their thread safety.
+A callable type records how it may be called. `fn(T, U) -> V` allows repeated calls through shared access. `write fn(T) -> U` allows repeated calls but needs exclusive access, because a call may change captured state. `owned fn(T) -> U` allows one call, which consumes the callable without a `move` marker. An input without an access word is copied when its type is copyable and read otherwise. Reject a closure where the expected type allows more than the closure does. Section 3.2.1 gives the lifetime and effect contracts of callable types, and 5.2 their thread safety.
 
 #### 1.21 Declarative blocks
 

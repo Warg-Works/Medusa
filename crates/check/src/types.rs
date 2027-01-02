@@ -453,6 +453,12 @@ impl<'a> TypeNames<'a> {
         self.apply("list", [element])
     }
 
+    pub(super) fn optional(&self, inner: ValueType) -> ValueType {
+        self.table
+            .borrow_mut()
+            .intern(Form::Option(inner, OptionSpelling::Suffix))
+    }
+
     pub(super) fn open_part(&self) -> ValueType {
         self.table.borrow_mut().intern(Form::Open)
     }
@@ -529,6 +535,28 @@ impl<'a> TypeNames<'a> {
             .collect()
     }
 
+    /// The access word of a positional input, before the type wrapper is stripped.
+    pub(super) fn callable_input_access(
+        &self,
+        callable: ValueType,
+        index: usize,
+    ) -> Option<&'static str> {
+        let table = self.table.borrow();
+        let Form::Callable(_, inputs, _) = table.form(callable) else {
+            return None;
+        };
+        match table.form(*inputs.get(index)?) {
+            Form::Write(_) => Some("write"),
+            Form::Input(before, _, _) => match before.split_whitespace().next() {
+                Some("owned") => Some("owned"),
+                Some("read") => Some("read"),
+                Some("copy") => Some("copy"),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub(super) fn callable_result(&self, ty: &ValueType) -> Option<ValueType> {
         let table = self.table.borrow();
         let Form::Callable(_, _, result) = table.form(*ty) else {
@@ -537,17 +565,38 @@ impl<'a> TypeNames<'a> {
         Some(*result)
     }
 
+    pub(super) fn callable_access(&self, ty: ValueType) -> Option<&'static str> {
+        let table = self.table.borrow();
+        let Form::Callable(head, _, _) = table.form(ty) else {
+            return None;
+        };
+        match head.split_whitespace().next() {
+            Some("owned") => Some("owned"),
+            Some("write") => Some("write"),
+            _ => None,
+        }
+    }
+
+    /// `write` before a slice's item says how it may be reached, not what a copy of it is.
+    pub(super) fn without_write(&self, ty: ValueType) -> ValueType {
+        let table = self.table.borrow();
+        match table.form(ty) {
+            Form::Write(inner) => *inner,
+            _ => ty,
+        }
+    }
+
     pub(super) fn list_element(&self, ty: &ValueType) -> Option<ValueType> {
         self.applied_part(ty, "list", 0)
     }
 
-    /// Read one interned tuple item without copying or expanding the other items.
+    /// Resolve a tuple index to its position from the start and the item at that position.
     pub(super) fn tuple_item(
         &self,
         ty: &ValueType,
         offset: usize,
         from_end: bool,
-    ) -> Option<ValueType> {
+    ) -> Option<(usize, ValueType)> {
         let table = self.table.borrow();
         let parts = table.tuple_parts(*ty)?;
         let position = if from_end {
@@ -555,7 +604,7 @@ impl<'a> TypeNames<'a> {
         } else {
             offset
         };
-        parts.get(position).copied()
+        Some((position, *parts.get(position)?))
     }
 
     pub(super) fn applied_generic_alias(&self, ty: &ValueType) -> bool {

@@ -1,0 +1,13 @@
+fn average(values: list[float]) -> float:
+    total = 0.0
+    for value in values:
+        total += value
+    return total / f64(len(values))
+
+fn main():
+    values = [2.5, 3.5, 7.0]
+    middle = average(values)
+    above = [v for v in values if v > middle]
+    print(middle)
+    print(len(above))
+    print(len(values))

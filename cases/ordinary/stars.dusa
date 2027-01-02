@@ -1,0 +1,13 @@
+fn line(width: int, mark: str) -> str:
+    result = ""
+    for i in 0 to width:
+        result = result + mark
+    return result
+
+fn main():
+    mark = "*"
+    for i in 1 to+ 5:
+        print(line(i, mark))
+    text = line(8, "=")
+    print(text)
+    print(mark)

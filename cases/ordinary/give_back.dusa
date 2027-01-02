@@ -1,0 +1,13 @@
+fn with_end(owned items: list[str], last: str) -> list[str]:
+    items.append(last)
+    return items
+
+fn same(items: list[str]) -> list[str]:
+    return items
+
+fn main():
+    items = ["a"]
+    items = with_end(move items, "b")
+    kept = same(move items)
+    for item in kept:
+        print(item)

@@ -1,0 +1,14 @@
+fn largest(numbers: list[int]) -> int:
+    best = numbers[0]
+    for number in numbers:
+        if number > best:
+            best = number
+    return best
+
+fn main():
+    numbers = [12, 7, 31, 4, 18]
+    print(largest(numbers))
+    print(max(numbers))
+    print(min(numbers))
+    numbers.append(40)
+    print(largest(numbers))

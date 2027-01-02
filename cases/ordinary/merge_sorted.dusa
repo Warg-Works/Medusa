@@ -1,0 +1,19 @@
+fn merged(a: list[int], b: list[int]) -> list[int]:
+    result: list[int] = []
+    i = 0
+    j = 0
+    while i < len(a) and j < len(b):
+        if a[i] <= b[j]:
+            result.append(a[i])
+            i += 1
+        else:
+            result.append(b[j])
+            j += 1
+    result.extend(a[i to len(a)].copy())
+    result.extend(b[j to len(b)].copy())
+    return result
+
+fn main():
+    result = merged([1, 4, 9], [2, 3, 10, 11])
+    for value in result:
+        print(value)

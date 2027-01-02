@@ -1,0 +1,14 @@
+fn unique(numbers: list[int]) -> list[int]:
+    seen: list[int] = []
+    for number in numbers:
+        if number not in seen:
+            seen.append(number)
+    return seen
+
+fn main():
+    numbers = [3, 5, 3, 3, 8, 5]
+    result = unique(numbers)
+    result.sort()
+    for number in result:
+        print(number)
+    print(len(numbers))

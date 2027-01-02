@@ -167,6 +167,18 @@ impl<'a> Body<'a, '_> {
             .find(|&index| self.joins[index].loop_edges.is_some())
     }
 
+    pub(super) fn loop_scope_depth(&self, index: usize) -> usize {
+        self.joins[index].scope_count
+    }
+
+    pub(super) fn leaving_iterators(&self, first: usize) -> Vec<u32> {
+        self.joins[first..]
+            .iter()
+            .filter(|join| join.node.kind() == NodeKind::For)
+            .map(|join| join.node.range().start)
+            .collect()
+    }
+
     pub(super) fn loop_carries_callable(&self, scope: usize) -> bool {
         self.joins[self.first_join..]
             .iter()
@@ -210,7 +222,7 @@ impl<'a> Body<'a, '_> {
             self.graph.stop(end, node);
             return;
         };
-        if !self.graph.jump(end, header) {
+        if !self.graph.jump_back(end, header) {
             return;
         }
         // The first undo entry is the type at the header. Unchanged slots
