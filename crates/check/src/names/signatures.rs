@@ -28,7 +28,7 @@ pub(super) enum Passing {
 pub(super) struct Parameter<'a> {
     pub(super) name: Token<'a>,
     pub(super) annotation: Node<'a>,
-    access: Option<Token<'a>>,
+    pub(super) access: Option<Token<'a>>,
     pub(super) ty: Option<ValueType>,
     pub(super) generic: bool,
     failed_type: bool,

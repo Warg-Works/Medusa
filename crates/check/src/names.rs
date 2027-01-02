@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::Arc;
 use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
+mod access;
 mod arithmetic;
 mod bits;
 mod builtins;
@@ -39,6 +40,7 @@ mod signatures;
 mod undecided;
 mod values;
 mod writes;
+pub use access::Access;
 pub(crate) use casts::cast_site;
 pub(crate) use flow::Graph;
 
@@ -202,6 +204,7 @@ pub(super) fn check(
                     pending_errors: Vec::new(),
                     arithmetic_prefixes: Vec::new(),
                     origins: HashMap::new(),
+                    access: access::Facts::default(),
                     cast_arguments: HashSet::new(),
                     graph: Graph::new(),
                     late_slot: None,
@@ -271,6 +274,7 @@ pub(super) fn check(
                     ));
                 }
                 body.publish_late_operations(first_graph);
+                body.publish_accesses(declaration, first_graph);
                 body.publish_undecided();
                 drop(body);
                 if let Some((name, state, known)) = constant
@@ -533,6 +537,7 @@ struct Body<'a, 'b> {
     pending_errors: Vec<Option<std::ops::Range<u32>>>,
     arithmetic_prefixes: Vec<arithmetic::WaitingPrefix<'a>>,
     origins: HashMap<usize, Token<'a>>,
+    access: access::Facts<'a>,
     cast_arguments: HashSet<usize>,
     graph: Graph,
     late_slot: Option<Pending>,
@@ -700,6 +705,9 @@ impl<'a, 'b> Body<'a, 'b> {
                         }
                         self.states.expect(node);
                         self.observe_expression(node);
+                        if let Some(identity) = identity {
+                            self.access.names.insert(node.id(), identity);
+                        }
                         if !place_only {
                             self.evaluate(node, identity.map(|name| name.range().start));
                         }
@@ -860,7 +868,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                     } else {
                                         TypeState::Later("M6")
                                     };
-                                    self.bind_pattern(target, state);
+                                    self.bind_pattern(target, state, true);
                                 } else if let Some(iterable) = parts.next().filter(|iterable| {
                                     !matches!(iterable.kind(), Suite | Error)
                                         && !has_syntax_error(*iterable, self.syntax_errors)
@@ -871,7 +879,11 @@ impl<'a, 'b> Body<'a, 'b> {
                                         ready: false,
                                     });
                                 } else {
-                                    self.bind_pattern(target, TypeState::Failed(Failure::Syntax));
+                                    self.bind_pattern(
+                                        target,
+                                        TypeState::Failed(Failure::Syntax),
+                                        false,
+                                    );
                                 }
                             }
                         }
@@ -1004,7 +1016,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     frame.path.start_iteration(self);
                     self.block = frame.path.end.unwrap_or_else(|| self.graph.detached());
                 }
-                self.bind_pattern(pattern.target, state);
+                self.bind_pattern(pattern.target, state, frame.node.kind() == NodeKind::Clause);
             }
             let child = frame.children.next();
             if let Some(postfix) = &mut frame.postfix {
@@ -1326,7 +1338,7 @@ impl<'a, 'b> Body<'a, 'b> {
         site
     }
 
-    fn bind_pattern(&mut self, pattern: Node<'a>, state: TypeState) {
+    fn bind_pattern(&mut self, pattern: Node<'a>, state: TypeState, initialized: bool) {
         let mut pending = vec![(pattern, state)];
         while let Some((node, state)) = pending.pop() {
             match node.kind() {
@@ -1341,6 +1353,9 @@ impl<'a, 'b> Body<'a, 'b> {
                         {
                             binding.state = state.clone();
                             self.save_binding_use(name, state);
+                            if initialized {
+                                self.access.initialized.insert(name.range().start);
+                            }
                         }
                     }
                 }
@@ -1859,6 +1874,9 @@ impl<'a, 'b> Body<'a, 'b> {
                     );
                 }
                 self.declare(name, kind, ty);
+                if initializer.is_some() {
+                    self.access.initialized.insert(name.range().start);
+                }
                 if let Some(binding) = self
                     .scopes
                     .last_mut()
@@ -2645,6 +2663,9 @@ impl<'a, 'b> Body<'a, 'b> {
                     ty
                 },
             );
+            if !failed && !never {
+                self.access.initialized.insert(name.range().start);
+            }
             if let Some(binding) = self
                 .scopes
                 .last_mut()

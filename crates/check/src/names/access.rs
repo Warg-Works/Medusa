@@ -1,0 +1,501 @@
+//! Classify what each typed expression does to storage, at its graph position.
+
+use super::{
+    Body, argument_value, child, context::function_values, indexing::as_range, methods, nodes,
+    tokens, words,
+};
+use crate::{
+    scalar::Known,
+    states::TypeState,
+    types::{RuleParts, ValueType, builtin_name, scalar_type},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
+use syntax::{Element, Node, NodeKind, Token};
+
+/// One use of a storage place and the declaration that owns its identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Access {
+    pub range: Range<u32>,
+    pub variable: Range<u32>,
+    pub place: String,
+    pub kind: &'static str,
+}
+
+/// What the enclosing form does with a value; an address alone does not read it.
+#[derive(Clone, Copy)]
+pub(super) enum Use {
+    Read,
+    Take,
+    Move,
+    Copy,
+    Change,
+    Iterate,
+    Inferred,
+    Address { store: bool },
+    Update,
+}
+
+impl Use {
+    pub(super) fn method(access: methods::Access) -> Self {
+        match access {
+            methods::Access::Read => Self::Read,
+            methods::Access::Write => Self::Change,
+            methods::Access::Owned => Self::Take,
+        }
+    }
+
+    pub(super) fn parameter(access: Option<Token<'_>>) -> Self {
+        match access.map(Token::text) {
+            Some("read") => Self::Read,
+            Some("write") => Self::Change,
+            Some("copy") => Self::Copy,
+            Some("owned") => Self::Take,
+            _ => Self::Inferred,
+        }
+    }
+}
+
+/// Name identities and decisions made by the type walk, including matched arguments.
+#[derive(Default)]
+pub(super) struct Facts<'a> {
+    pub(super) names: HashMap<usize, Token<'a>>,
+    pub(super) initialized: HashSet<u32>,
+    pub(super) arguments: HashMap<usize, Use>,
+    pub(super) methods: HashMap<usize, methods::Access>,
+    pub(super) indices: HashMap<usize, TypeState>,
+}
+
+/// Accesses indexed by their existing graph operations, not by source order.
+#[derive(Default)]
+pub(super) struct Effects {
+    pub(super) initialized: HashSet<u32>,
+    pub(super) values: HashMap<usize, Access>,
+    pub(super) writes: HashMap<usize, Access>,
+    pub(super) calls: HashMap<usize, Access>,
+}
+
+/// A source address from a declaration to a field, tuple part or collection item.
+struct Place {
+    range: Range<u32>,
+    variable: Range<u32>,
+    name: String,
+}
+
+impl Place {
+    fn write_kind(&self, role: Use) -> &'static str {
+        if matches!(role, Use::Address { .. }) && !self.name.contains(['.', '[']) {
+            "assign"
+        } else {
+            "change"
+        }
+    }
+
+    fn access(self, kind: &'static str) -> Access {
+        Access {
+            range: self.range,
+            variable: self.variable,
+            place: self.name,
+            kind,
+        }
+    }
+}
+
+impl<'a> Body<'a, '_> {
+    pub(super) fn publish_accesses(&mut self, declaration: Node<'a>, first: usize) {
+        let mut effects = Effects {
+            initialized: std::mem::take(&mut self.access.initialized),
+            ..Effects::default()
+        };
+        Lowering {
+            body: self,
+            effects: &mut effects,
+            copies: HashMap::new(),
+        }
+        .visit(declaration);
+        for (_, graph) in &mut self.checked.bodies[first..] {
+            graph.attach_accesses(&mut effects, self.source.text());
+        }
+    }
+}
+
+/// Match syntax to the recorded evaluations without redoing type checks or branches.
+struct Lowering<'walk, 'a, 'b> {
+    body: &'walk Body<'a, 'b>,
+    effects: &'walk mut Effects,
+    copies: HashMap<ValueType, bool>,
+}
+
+impl<'a> Lowering<'_, 'a, '_> {
+    fn visit(&mut self, root: Node<'a>) {
+        use self::Use as Demand;
+        use NodeKind::*;
+        let mut work = vec![(root, Demand::Read)];
+        while let Some((node, role)) = work.pop() {
+            let mut all = |role| work.extend(nodes(node).map(|part| (part, role)));
+            match node.kind() {
+                Name => {
+                    if let Some(place) = self.name(node) {
+                        self.value(node, place, role);
+                    }
+                }
+                Chain => self.chain(node, role, &mut work),
+                Assignment => {
+                    let mut target = true;
+                    let mut use_target = Demand::Address { store: true };
+                    let start = work.len();
+                    for part in node.children() {
+                        match part {
+                            Element::Token(token) if token.text().ends_with('=') => {
+                                target = false;
+                                if token.text() != "=" {
+                                    use_target = Demand::Update;
+                                    for (_, role) in &mut work[start..] {
+                                        *role = use_target;
+                                    }
+                                }
+                            }
+                            Element::Node(part) => work.push((
+                                part,
+                                if target {
+                                    use_target
+                                } else if matches!(use_target, Demand::Update) {
+                                    Demand::Read
+                                } else {
+                                    Demand::Take
+                                },
+                            )),
+                            Element::Token(_) => {}
+                        }
+                    }
+                }
+                Field | Constant | Binding | Parameter => {
+                    let parts = nodes(node).filter(|part| part.kind() != Attribute);
+                    let annotated =
+                        node.kind() != Constant || tokens(node).any(|token| token.text() == ":");
+                    work.extend(
+                        parts
+                            .skip(usize::from(annotated))
+                            .map(|part| (part, Demand::Take)),
+                    );
+                }
+                For | Clause => {
+                    let mut parts = nodes(node).skip(1);
+                    if let Some(iterable) = parts.next() {
+                        work.push((iterable, Demand::Iterate));
+                    }
+                    work.extend(parts.map(|part| (part, Demand::Read)));
+                }
+                Conditional => {
+                    for (index, part) in nodes(node).enumerate() {
+                        work.push((part, if index == 1 { Demand::Read } else { role }));
+                    }
+                }
+                Function => {
+                    if let Some(parameters) = child(node, Parameters) {
+                        work.push((parameters, Demand::Read));
+                    }
+                    if let Some(body) = child(node, Suite) {
+                        work.push((body, Demand::Read));
+                    } else if let Some(value) = function_values(node).1 {
+                        work.push((value, Demand::Take));
+                    }
+                }
+                Prefix => {
+                    all(match tokens(node).next().map(Token::text) {
+                        Some("move") => Demand::Move,
+                        Some("write") if matches!(role, Demand::Change) => Demand::Change,
+                        _ => Demand::Read,
+                    });
+                }
+                Tuple | List | Set | Dict | Pair => all(match role {
+                    Demand::Address { .. } => role,
+                    _ => Demand::Take,
+                }),
+                Generator => {
+                    for part in nodes(node) {
+                        work.push((
+                            part,
+                            if part.kind() == Clause {
+                                Demand::Read
+                            } else {
+                                Demand::Take
+                            },
+                        ));
+                    }
+                }
+                Return | Break | Discard => all(Demand::Take),
+                Paren => {
+                    if matches!(role, Demand::Address { store: true } | Demand::Update)
+                        && let Some(place) = self.place(node)
+                    {
+                        let kind = place.write_kind(role);
+                        self.effects.writes.insert(node.id(), place.access(kind));
+                    }
+                    all(role);
+                }
+                Argument => all(role),
+                File | Suite | Group | Parameters | Predicate | Record | Component | Trait
+                | Impl | If | ElseIf | Else | Loop | While | Match | Arm | Scope | Builder
+                | Reduction | Expression | Interpolated | Placeholder | Binary | Comparison
+                | Range | Step | Closure | Defer | Launch => all(Demand::Read),
+                Error | Attribute | Modifier | Import | Generics | Generic | Contract
+                | FunctionType | DynType | Pack | Path | Alias | Type | Enum | Variant | Use
+                | Include | Rename | Delegate | Continue | Pass | Literal | Member | Arguments
+                | Brackets | Dimension | Alternatives | Destructure => {}
+            }
+        }
+    }
+
+    fn name(&self, node: Node<'a>) -> Option<Place> {
+        if matches!(self.body.type_state(node), TypeState::NoValue) {
+            return None;
+        }
+        let variable = self.body.access.names.get(&node.id())?.range();
+        Some(Place {
+            range: node.range(),
+            variable,
+            name: node.text().to_owned(),
+        })
+    }
+
+    fn value(&mut self, node: Node<'a>, place: Place, role: Use) {
+        let kind = match role {
+            Use::Address { store } => {
+                if store {
+                    let kind = place.write_kind(role);
+                    self.effects.writes.insert(node.id(), place.access(kind));
+                }
+                return;
+            }
+            Use::Update => {
+                self.effects.writes.insert(
+                    node.id(),
+                    Access {
+                        range: place.range.clone(),
+                        variable: place.variable.clone(),
+                        place: place.name.clone(),
+                        kind: "change",
+                    },
+                );
+                "read"
+            }
+            Use::Read => "read",
+            Use::Change => "change",
+            Use::Copy => "copy",
+            Use::Move => "move",
+            Use::Iterate => {
+                if self
+                    .body
+                    .type_state(node)
+                    .answer()
+                    .is_ok_and(|ty| self.body.types.has_head(&ty, "generator"))
+                {
+                    "move"
+                } else {
+                    "read"
+                }
+            }
+            Use::Take | Use::Inferred => {
+                if self
+                    .body
+                    .type_state(node)
+                    .answer()
+                    .is_ok_and(|ty| self.copyable(ty))
+                {
+                    "copy"
+                } else if matches!(role, Use::Take) {
+                    "move"
+                } else {
+                    "read"
+                }
+            }
+        };
+        self.effects.values.insert(node.id(), place.access(kind));
+    }
+
+    fn chain(&mut self, node: Node<'a>, role: Use, work: &mut Vec<(Node<'a>, Use)>) {
+        let mut parts = nodes(node);
+        let Some(base) = parts.next() else { return };
+        let mut place = self.place(base);
+        work.push((
+            base,
+            if place.is_some() {
+                Use::Address { store: false }
+            } else {
+                Use::Read
+            },
+        ));
+        let mut parts = parts.peekable();
+        let mut constructor = base.kind() == NodeKind::Name
+            && self
+                .body
+                .types
+                .type_named(base.text())
+                .is_some_and(|ty| self.body.records.has_type(&ty));
+        while let Some(part) = parts.next() {
+            match part.kind() {
+                NodeKind::Member
+                    if parts
+                        .peek()
+                        .is_some_and(|next| self.body.access.methods.contains_key(&next.id())) => {}
+                NodeKind::Member => {
+                    if let Some(place) = &mut place {
+                        if let Some(field) = words(part).next() {
+                            place.name.push('.');
+                            place.name.push_str(field.text());
+                            place.range.end = part.range().end;
+                        }
+                    }
+                }
+                NodeKind::Brackets => {
+                    let stores_key = parts.peek().is_none()
+                        && matches!(role, Use::Address { store: true })
+                        && self
+                            .index_receiver(part)
+                            .is_some_and(|ty| self.body.types.dictionary_parts(&ty).is_some());
+                    work.extend(
+                        nodes(part)
+                            .map(|index| (index, if stores_key { Use::Take } else { Use::Read })),
+                    );
+                    if let Some(place) = &mut place {
+                        self.index(place, part);
+                    }
+                }
+                NodeKind::Arguments => {
+                    for argument in nodes(part).filter_map(argument_value) {
+                        let role = self
+                            .body
+                            .access
+                            .arguments
+                            .get(&argument.id())
+                            .copied()
+                            .unwrap_or(
+                                if constructor || (place.is_none() && base.text() == "drop") {
+                                    Use::Take
+                                } else {
+                                    Use::Read
+                                },
+                            );
+                        work.push((argument, role));
+                    }
+                    if let Some(place) = place.take() {
+                        let kind = match self.body.access.methods.get(&part.id()) {
+                            Some(methods::Access::Write) => "change",
+                            _ => "read",
+                        };
+                        self.effects.calls.insert(part.id(), place.access(kind));
+                    }
+                    constructor = false;
+                }
+                _ => place = None,
+            }
+        }
+        if let Some(place) = place {
+            self.value(node, place, role);
+        }
+    }
+
+    fn place(&self, mut node: Node<'a>) -> Option<Place> {
+        let mut suffixes = Vec::new();
+        loop {
+            match node.kind() {
+                NodeKind::Name => break,
+                NodeKind::Paren => node = nodes(node).next()?,
+                NodeKind::Chain => {
+                    let mut parts = nodes(node);
+                    node = parts.next()?;
+                    let start = suffixes.len();
+                    for part in parts {
+                        if !matches!(part.kind(), NodeKind::Member | NodeKind::Brackets) {
+                            return None;
+                        }
+                        suffixes.push(part);
+                    }
+                    suffixes[start..].reverse();
+                }
+                _ => return None,
+            }
+        }
+        let mut place = self.name(node)?;
+        for part in suffixes.into_iter().rev() {
+            if part.kind() == NodeKind::Member {
+                place.name.push('.');
+                place.name.push_str(words(part).next()?.text());
+                place.range.end = part.range().end;
+            } else {
+                self.index(&mut place, part);
+            }
+        }
+        Some(place)
+    }
+
+    fn index_receiver(&self, brackets: Node<'a>) -> Option<ValueType> {
+        self.body
+            .access
+            .indices
+            .get(&brackets.id())?
+            .resolve(&self.body.inference)
+            .answer()
+            .ok()
+    }
+
+    fn index(&self, place: &mut Place, brackets: Node<'a>) {
+        if self
+            .index_receiver(brackets)
+            .is_some_and(|ty| self.body.types.is_interned_tuple(&ty))
+            && let Some(Known::Integer(index)) = nodes(brackets)
+                .next()
+                .and_then(|value| self.body.known_value(value))
+        {
+            use std::fmt::Write;
+            let sign = if index.negative { "-" } else { "" };
+            let _ = write!(place.name, "[{sign}{}]", index.magnitude);
+        } else if !nodes(brackets).any(|index| as_range(index).is_some()) {
+            place.name.push_str("[_]");
+        }
+        place.range.end = brackets.range().end;
+    }
+
+    fn copyable(&mut self, ty: ValueType) -> bool {
+        if let Some(&answer) = self.copies.get(&ty) {
+            return answer;
+        }
+        let mut work = vec![ty];
+        let mut seen = HashSet::new();
+        while let Some(part) = work.pop() {
+            if !seen.insert(part) {
+                continue;
+            }
+            let types = self.body.types;
+            if scalar_type(builtin_name(&part)) || matches!(part, ValueType::BOOL | ValueType::UNIT)
+            {
+                continue;
+            }
+            if let Some(base) = types.distinct_base(&part) {
+                work.push(base);
+            } else if let Some(parts) = self.copy_parts(part) {
+                work.extend(parts);
+            } else {
+                self.copies.insert(ty, false);
+                return false;
+            }
+        }
+        self.copies.insert(ty, true);
+        true
+    }
+
+    fn copy_parts(&self, ty: ValueType) -> Option<Vec<ValueType>> {
+        let types = self.body.types;
+        match types.rule_parts(&ty) {
+            RuleParts::Option(item) => return Some(vec![item]),
+            RuleParts::Union(items) => return Some(items),
+            RuleParts::Plain | RuleParts::Dyn(_) => {}
+        }
+        types
+            .tuple_parts(&ty)
+            .or_else(|| self.body.records.copy_fields(&ty))
+    }
+}

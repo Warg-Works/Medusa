@@ -23,6 +23,7 @@ struct Record<'a> {
     fields: HashMap<&'a str, Member<'a>>,
     bases: Vec<ValueType>,
     selective: bool,
+    component: bool,
 }
 
 /// Only an unambiguous inherited field can be checked before M6.
@@ -42,6 +43,18 @@ struct Member<'a> {
 impl<'a> Records<'a> {
     pub(super) fn has_type(&self, ty: &ValueType) -> bool {
         self.0.contains_key(ty)
+    }
+
+    pub(super) fn copy_fields(&self, ty: &ValueType) -> Option<Vec<ValueType>> {
+        let record = self.0.get(ty)?;
+        if record.component || record.selective {
+            return None;
+        }
+        let mut fields = record.bases.clone();
+        for field in record.fields.values().filter(|field| !field.method) {
+            fields.push(field.ty?);
+        }
+        Some(fields)
     }
 
     pub(super) fn has_method(&self, ty: &ValueType, name: &str) -> bool {
@@ -221,6 +234,7 @@ impl<'a> Records<'a> {
                     fields,
                     bases,
                     selective,
+                    component: record.kind() == NodeKind::Component,
                 },
             );
         }
@@ -397,6 +411,21 @@ impl<'a> Postfix<'a> {
         self.end = part.range().end;
         if part.kind() == NodeKind::Arguments {
             self.prepare_method(body, part);
+            if let Some(call) = &self.method_call {
+                body.access.methods.insert(part.id(), call.method.receiver);
+            }
+            body.graph_entry(super::flow::GraphEntry::AfterCall {
+                site: part.id(),
+                block: body.block,
+            });
+        } else if part.kind() == NodeKind::Brackets {
+            let receiver = self
+                .ty
+                .map(TypeState::Known)
+                .or_else(|| self.pending.map(TypeState::Open));
+            if let Some(receiver) = receiver {
+                body.access.indices.insert(part.id(), receiver);
+            }
         }
         let last = child.is_none();
         let values: Vec<_> = match part.kind() {

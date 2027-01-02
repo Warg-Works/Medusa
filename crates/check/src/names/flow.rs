@@ -1,6 +1,12 @@
 //! Build source-located control flow during the type walk.
 
-use super::{Body, child, context::function_values, declaration_name, nodes, tokens};
+use super::{
+    Body,
+    access::{Access, Effects},
+    child,
+    context::function_values,
+    declaration_name, nodes, tokens,
+};
 use crate::{
     Recorded, has_syntax_error,
     inference::{Inference, Pending},
@@ -29,6 +35,7 @@ pub(super) struct Operation {
     block: BlockId,
     source: Range<u32>,
     binding: Option<u32>,
+    site: Option<Site>,
     ty: OperationType,
     kind: OperationKind,
 }
@@ -51,6 +58,15 @@ pub(super) enum GraphEntry {
     },
     #[allow(dead_code)]
     Leave(ScopeExit),
+    AfterCall {
+        site: usize,
+        block: BlockId,
+    },
+    Access {
+        access: Access,
+        #[allow(dead_code)]
+        block: BlockId,
+    },
 }
 
 /// An edge's cleanup point, before the flow leaves these bindings behind.
@@ -92,8 +108,7 @@ impl Graph {
         !self.operations.is_empty()
     }
 
-    pub(crate) fn recorded(bodies: &[(Range<u32>, Self)], types: &Table) -> Vec<Recorded> {
-        let mut recorded = Vec::new();
+    fn visit(bodies: &[(Range<u32>, Self)], mut visit: impl FnMut(&GraphEntry)) {
         for (_, root) in bodies.iter().filter(|(_, graph)| !graph.inline) {
             let mut frames = vec![root.operations.iter()];
             while let Some(entries) = frames.last_mut() {
@@ -101,32 +116,94 @@ impl Graph {
                     Some(GraphEntry::Closure { body, .. }) => {
                         frames.push(bodies[*body].1.operations.iter());
                     }
-                    Some(GraphEntry::Recorded(operation)) => {
-                        let OperationType::Resolved(ty) = operation.ty else {
-                            continue;
-                        };
-                        recorded.push(Recorded {
-                            range: operation.source.clone(),
-                            kind: match operation.kind {
-                                OperationKind::Evaluate => "evaluate",
-                                OperationKind::Declare => "declare",
-                                OperationKind::Assign => "assign",
-                                OperationKind::Retype => "retype",
-                                OperationKind::Write => "write",
-                                OperationKind::Guard => "guard",
-                            },
-                            id: ty.map(|ty| types.canonical(ty)),
-                            ty: ty.map(|ty| types.display(ty).to_string()),
-                        });
-                    }
-                    Some(GraphEntry::Waiting(_) | GraphEntry::Leave(_)) => {}
+                    Some(entry) => visit(entry),
                     None => {
                         frames.pop();
                     }
                 }
             }
         }
+    }
+
+    pub(crate) fn recorded(bodies: &[(Range<u32>, Self)], types: &Table) -> Vec<Recorded> {
+        let mut recorded = Vec::new();
+        Self::visit(bodies, |entry| {
+            let GraphEntry::Recorded(operation) = entry else {
+                return;
+            };
+            let OperationType::Resolved(ty) = operation.ty else {
+                return;
+            };
+            recorded.push(Recorded {
+                range: operation.source.clone(),
+                kind: match operation.kind {
+                    OperationKind::Evaluate => "evaluate",
+                    OperationKind::Declare => "declare",
+                    OperationKind::Assign => "assign",
+                    OperationKind::Retype => "retype",
+                    OperationKind::Write => "write",
+                    OperationKind::Guard => "guard",
+                },
+                id: ty.map(|ty| types.canonical(ty)),
+                ty: ty.map(|ty| types.display(ty).to_string()),
+            });
+        });
         recorded
+    }
+
+    pub(crate) fn accesses(bodies: &[(Range<u32>, Self)]) -> Vec<Access> {
+        let mut accesses = Vec::new();
+        Self::visit(bodies, |entry| {
+            if let GraphEntry::Access { access, .. } = entry {
+                accesses.push(access.clone());
+            }
+        });
+        accesses
+    }
+
+    pub(super) fn attach_accesses(&mut self, effects: &mut Effects, source: &str) {
+        for entry in std::mem::take(&mut self.operations) {
+            let attached = match &entry {
+                GraphEntry::Recorded(op) => {
+                    let id = match op.site {
+                        Some(Site::Expression(id)) => Some(id),
+                        _ => None,
+                    };
+                    let found = match op.kind {
+                        OperationKind::Evaluate => id.and_then(|id| effects.values.remove(&id)),
+                        OperationKind::Write => id.and_then(|id| effects.writes.remove(&id)),
+                        OperationKind::Declare
+                            if !effects.initialized.contains(&op.source.start) =>
+                        {
+                            None
+                        }
+                        OperationKind::Assign | OperationKind::Declare | OperationKind::Retype => {
+                            let range = op.source.clone();
+                            op.binding.and_then(|start| {
+                                let end = start + (range.end - range.start);
+                                let name = source.get(start as usize..end as usize)?;
+                                Some(Access {
+                                    range,
+                                    variable: start..end,
+                                    place: name.to_owned(),
+                                    kind: "assign",
+                                })
+                            })
+                        }
+                        OperationKind::Guard => None,
+                    };
+                    found.map(|access| (access, op.block))
+                }
+                GraphEntry::AfterCall { site, block } => {
+                    effects.calls.remove(site).map(|access| (access, *block))
+                }
+                _ => None,
+            };
+            self.operations.push(entry);
+            if let Some((access, block)) = attached {
+                self.operations.push(GraphEntry::Access { access, block });
+            }
+        }
     }
     pub(super) fn new() -> Self {
         Self {
@@ -249,7 +326,12 @@ impl Graph {
                         frames.push(entries.into_iter());
                     }
                 }
-                Some(entry @ (GraphEntry::Closure { .. } | GraphEntry::Leave(_))) => {
+                Some(
+                    entry @ (GraphEntry::Closure { .. }
+                    | GraphEntry::Leave(_)
+                    | GraphEntry::AfterCall { .. }
+                    | GraphEntry::Access { .. }),
+                ) => {
                     self.operations.push(entry);
                 }
                 None => {
@@ -332,6 +414,11 @@ impl<'a> Body<'a, '_> {
             block: self.block,
             source,
             binding,
+            site: if let OperationType::At(site) = ty {
+                Some(site)
+            } else {
+                None
+            },
             ty,
             kind,
         };

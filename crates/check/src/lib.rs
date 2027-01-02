@@ -14,6 +14,7 @@ mod numbers;
 mod scalar;
 mod states;
 mod types;
+pub use names::Access;
 pub use types::TypeId;
 
 const CHECKER_GAP: &str = "M9002";
@@ -67,6 +68,11 @@ impl Checked {
     /// Return operations in graph order across the checked bodies.
     pub fn operations(&self) -> Vec<Recorded> {
         names::Graph::recorded(&self.bodies, &self.types)
+    }
+
+    /// Return storage accesses in graph order.
+    pub fn accesses(&self) -> Vec<Access> {
+        names::Graph::accesses(&self.bodies)
     }
 
     /// Return the canonical type of the name or literal covering this byte.

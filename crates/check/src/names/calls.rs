@@ -2,6 +2,7 @@
 
 use super::{
     Body,
+    access::Use,
     builtins::BuiltinParameter,
     context::Expected,
     methods, nodes,
@@ -151,6 +152,9 @@ impl<'a, 'b> Body<'a, 'b> {
                 unreachable!("the method supplies all formals");
             };
             arguments.push((parameter, matched.value));
+            self.access
+                .arguments
+                .insert(matched.value.id(), Use::method(parameter.access));
             if parameter.writes_item()
                 && let Some(pending) = pending
             {
@@ -458,6 +462,11 @@ impl<'a, 'b> Body<'a, 'b> {
     ) -> Vec<crate::inference::Pending> {
         let mut checks = Vec::new();
         for matched in matches {
+            if let Input::Named(Formal::Source(parameter, _)) = matched.input {
+                self.access
+                    .arguments
+                    .insert(matched.value.id(), Use::parameter(parameter.access));
+            }
             if matches!(matched.input, Input::MethodContext(_)) {
                 continue; // Checked at the method link, when the receiver's type is known.
             }
@@ -686,6 +695,13 @@ impl<'a, 'b> Body<'a, 'b> {
                 );
                 malformed = true;
             } else if let Some((index, input)) = remaining.next() {
+                if let Some(parameter) =
+                    declaration.and_then(|signature| signature.parameters.get(index))
+                {
+                    self.access
+                        .arguments
+                        .insert(node.id(), Use::parameter(parameter.access));
+                }
                 let parameter = declaration
                     .and_then(|signature| signature.parameters.get(index))
                     .map(|parameter| parameter.name);
