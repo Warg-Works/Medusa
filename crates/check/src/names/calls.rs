@@ -471,6 +471,9 @@ impl<'a, 'b> Body<'a, 'b> {
                 self.access
                     .arguments
                     .insert(matched.value.id(), Use::parameter(parameter.access));
+                self.access
+                    .formals
+                    .insert(matched.value.id(), parameter.name);
             }
             if matches!(matched.input, Input::MethodContext(_)) {
                 continue; // Checked at the method link, when the receiver's type is known.
@@ -700,16 +703,20 @@ impl<'a, 'b> Body<'a, 'b> {
                 );
                 malformed = true;
             } else if let Some((index, input)) = remaining.next() {
-                if let Some(parameter) =
-                    declaration.and_then(|signature| signature.parameters.get(index))
-                {
-                    self.access
-                        .arguments
-                        .insert(node.id(), Use::parameter(parameter.access));
-                }
-                let parameter = declaration
-                    .and_then(|signature| signature.parameters.get(index))
-                    .map(|parameter| parameter.name);
+                let parameter = declaration.and_then(|signature| signature.parameters.get(index));
+                let role = if let Some(parameter) = parameter {
+                    self.access.formals.insert(node.id(), parameter.name);
+                    Use::parameter(parameter.access)
+                } else {
+                    match self.types.callable_input_access(*receiver, index) {
+                        Some("owned") => Use::Take,
+                        Some("write") => Use::Change,
+                        Some("copy") => Use::Copy,
+                        _ => Use::Read,
+                    }
+                };
+                self.access.arguments.insert(node.id(), role);
+                let parameter = parameter.map(|parameter| parameter.name);
                 matches.push(Matched {
                     site: node,
                     value: node,

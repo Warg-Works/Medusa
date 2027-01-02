@@ -2,7 +2,7 @@
 
 use super::{
     Body,
-    access::{Access, Contract, Effects, Note},
+    access::{Access, Contract, Effects, Note, handover::Handover},
     child,
     context::function_values,
     declaration_name, nodes,
@@ -132,6 +132,7 @@ pub(crate) struct Graph {
     pub(super) readiness: Readiness,
     pub(super) denied: Vec<Diagnostic>,
     pub(super) parameters: Vec<Contract>,
+    pub(super) handovers: Vec<Handover>,
     captures: Vec<Access>,
     runtime_jumps: Vec<(BlockId, BlockId)>,
     pub(super) back_edges: HashSet<BlockId>,
@@ -257,6 +258,11 @@ impl Graph {
                 GraphEntry::AfterCall { site, block } => {
                     if let Some(dependencies) = effects.dependencies.remove(site) {
                         self.readiness.calls.extend(dependencies);
+                    }
+                    if let Some(handovers) = effects.handovers.remove(site)
+                        && self.reachable(*block)
+                    {
+                        self.handovers.extend(handovers);
                     }
                     effects
                         .calls
@@ -393,6 +399,7 @@ impl Graph {
             readiness: Readiness::default(),
             denied: Vec::new(),
             parameters: Vec::new(),
+            handovers: Vec::new(),
             captures: Vec::new(),
             runtime_jumps: Vec::new(),
             back_edges: HashSet::new(),

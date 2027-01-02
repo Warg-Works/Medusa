@@ -22,6 +22,7 @@ use std::{
 };
 use syntax::{Element, Node, NodeKind, Token};
 
+pub(super) mod handover;
 mod lending;
 
 /// One use of a storage place and the declaration that owns its identity.
@@ -103,6 +104,7 @@ pub(super) struct Facts<'a> {
     pub(super) assignment_targets: HashMap<u32, Token<'a>>,
     pub(super) initialized: HashSet<u32>,
     pub(super) arguments: HashMap<usize, Use>,
+    pub(super) formals: HashMap<usize, Token<'a>>,
     pub(super) methods: HashMap<usize, methods::Access>,
     pub(super) indices: HashMap<usize, TypeState>,
     pub(super) callees: HashMap<usize, u32>,
@@ -144,6 +146,7 @@ pub(super) struct Effects {
     pub(super) notes: HashMap<Range<u32>, Note>,
     pub(super) denied: HashMap<Range<u32>, report::Diagnostic>,
     parameters: HashMap<u32, Vec<Contract>>,
+    pub(super) handovers: HashMap<usize, Vec<handover::Handover>>,
 }
 
 /// A source address from a declaration to a field, tuple part or collection item.
@@ -666,12 +669,10 @@ impl<'a> Lowering<'_, 'a, '_> {
             },
         ));
         let mut parts = parts.peekable();
-        let mut constructor = base.kind() == NodeKind::Name
-            && self
-                .body
-                .types
-                .type_named(base.text())
-                .is_some_and(|ty| self.body.records.has_type(&ty));
+        let constructor = (base.kind() == NodeKind::Name && place.is_none())
+            .then(|| self.body.types.type_named(base.text()))
+            .flatten()
+            .filter(|ty| self.body.records.has_type(ty));
         let mut direct = true;
         let mut temporary_collection = None;
         while let Some(part) = parts.next() {
@@ -717,20 +718,28 @@ impl<'a> Lowering<'_, 'a, '_> {
                     {
                         self.lending_extremum(node, base, part, role);
                     }
-                    for argument in nodes(part).filter_map(argument_value) {
-                        let role = self
+                    let construct = if direct { constructor } else { None };
+                    let fields = construct.and_then(|ty| self.body.records.constructor_fields(ty));
+                    let mut positional = 0;
+                    for site in nodes(part) {
+                        let Some(argument) = argument_value(site) else {
+                            continue;
+                        };
+                        let mut role = self
                             .body
                             .access
                             .arguments
                             .get(&argument.id())
                             .copied()
-                            .unwrap_or(if constructor || (prelude && base.text() == "drop") {
-                                Use::Take
-                            } else if prelude && matches!(base.text(), "sum" | "min" | "max") {
-                                Use::Iterate
-                            } else {
-                                Use::Read
-                            });
+                            .unwrap_or(
+                                if construct.is_some() || (prelude && base.text() == "drop") {
+                                    Use::Take
+                                } else if prelude && matches!(base.text(), "sum" | "min" | "max") {
+                                    Use::Iterate
+                                } else {
+                                    Use::Read
+                                },
+                            );
                         if matches!(role, Use::Inferred)
                             && let Some(&callee) = self.body.access.callees.get(&part.id())
                             && self.place(argument).is_some()
@@ -755,6 +764,44 @@ impl<'a> Lowering<'_, 'a, '_> {
                         {
                             moved = inner;
                         }
+                        let field = if site.kind() == NodeKind::Argument {
+                            words(site).next().and_then(|label| {
+                                fields
+                                    .as_ref()?
+                                    .iter()
+                                    .find(|field| field.text() == label.text())
+                                    .copied()
+                            })
+                        } else {
+                            let index = positional;
+                            positional += 1;
+                            fields
+                                .as_ref()
+                                .and_then(|fields| fields.get(index).copied())
+                        };
+                        if !self.body.access.methods.contains_key(&part.id())
+                            && let Some(destination) =
+                                self.handover_target(base, argument, role, field)
+                            && let Some(place) = self.place(argument)
+                            && self
+                                .body
+                                .type_state(argument)
+                                .answer()
+                                .is_ok_and(|ty| !self.copyable(ty))
+                        {
+                            self.effects.handovers.entry(part.id()).or_default().push(
+                                handover::Handover {
+                                    argument: argument.range(),
+                                    function: node.range().start..part.range().start,
+                                    end: part.range().end,
+                                    place: place.range,
+                                    destination,
+                                },
+                            );
+                            // If the transfer was written incorrectly, do not consume the place.
+                            // For inferred inputs this is also the ordinary read contract.
+                            role = Use::Read;
+                        }
                         if moved.kind() == NodeKind::Prefix
                             && tokens(moved)
                                 .next()
@@ -778,7 +825,6 @@ impl<'a> Lowering<'_, 'a, '_> {
                         }
                         self.effects.calls.insert(part.id(), place.access(kind));
                     }
-                    constructor = false;
                 }
                 _ => place = None,
             }

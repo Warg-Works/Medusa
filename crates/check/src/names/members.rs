@@ -50,6 +50,22 @@ impl<'a> Records<'a> {
         self.0.get(&ty)?.destructor.clone()
     }
 
+    /// Locally declared record fields, in the constructor's positional order.
+    pub(super) fn constructor_fields(&self, ty: ValueType) -> Option<Vec<Token<'a>>> {
+        let record = self.0.get(&ty)?;
+        if record.component || record.selective || !record.bases.is_empty() {
+            return None;
+        }
+        let mut fields: Vec<_> = record
+            .fields
+            .values()
+            .filter(|field| !field.method)
+            .map(|field| field.name)
+            .collect();
+        fields.sort_unstable_by_key(|field| field.range().start);
+        Some(fields)
+    }
+
     pub(super) fn copy_fields(&self, ty: &ValueType) -> Option<Vec<ValueType>> {
         let record = self.0.get(ty)?;
         if record.component || record.selective {

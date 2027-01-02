@@ -535,6 +535,28 @@ impl<'a> TypeNames<'a> {
             .collect()
     }
 
+    /// The access word of a positional input, before the type wrapper is stripped.
+    pub(super) fn callable_input_access(
+        &self,
+        callable: ValueType,
+        index: usize,
+    ) -> Option<&'static str> {
+        let table = self.table.borrow();
+        let Form::Callable(_, inputs, _) = table.form(callable) else {
+            return None;
+        };
+        match table.form(*inputs.get(index)?) {
+            Form::Write(_) => Some("write"),
+            Form::Input(before, _, _) => match before.split_whitespace().next() {
+                Some("owned") => Some("owned"),
+                Some("read") => Some("read"),
+                Some("copy") => Some("copy"),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub(super) fn callable_result(&self, ty: &ValueType) -> Option<ValueType> {
         let table = self.table.borrow();
         let Form::Callable(_, _, result) = table.form(*ty) else {

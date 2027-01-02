@@ -1,20 +1,29 @@
 //! Find reads of moved or uninitialized bindings after their flow states settle.
 
 use super::{
-    access::{Access, Contract, Note},
+    access::{Access, Contract, Note, handover},
     flow::{BlockId, BranchSite, Exit, Graph, GraphEntry},
 };
 use crate::Checked;
 use report::{Diagnostic, Source, Span};
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BinaryHeap, HashMap, VecDeque},
     ops::Range,
     sync::Arc,
 };
 
 pub(super) fn check(source: &Arc<Source>, checked: &mut Checked) {
     let mut diagnostics = Vec::new();
+    let mut inferred = HashMap::new();
+    for (_, graph) in &checked.bodies {
+        if (graph.function.is_some() || graph.inline)
+            && !graph.readiness.type_error
+            && graph.readiness.reason.is_none()
+        {
+            handover::inferred(graph, &mut inferred);
+        }
+    }
     let mut bodies: Vec<_> = checked
         .bodies
         .iter()
@@ -27,7 +36,13 @@ pub(super) fn check(source: &Arc<Source>, checked: &mut Checked) {
             continue;
         }
         diagnostics.append(&mut graph.denied);
-        parameter_accesses(graph, &mut checked.parameter_accesses);
+        diagnostics.extend(
+            graph
+                .handovers
+                .iter()
+                .filter_map(|call| call.diagnostic(source, &inferred)),
+        );
+        parameter_accesses(graph, &inferred, &mut checked.parameter_accesses);
         bodies.extend(graph.operations.iter().filter_map(|entry| match entry {
             GraphEntry::Closure { body, .. } => Some(*body),
             _ => None,
@@ -41,31 +56,14 @@ pub(super) fn check(source: &Arc<Source>, checked: &mut Checked) {
     checked.diagnostics.extend(diagnostics);
 }
 
-fn parameter_accesses(graph: &Graph, out: &mut BTreeMap<u32, &'static str>) {
-    if graph.parameters.is_empty() {
-        return;
-    }
-    let takes: HashSet<_> = graph
-        .operations
-        .iter()
-        .filter_map(|entry| match entry {
-            GraphEntry::Access {
-                access,
-                note,
-                block,
-                ..
-            } if access.projection().is_empty()
-                && tracks_move(access, note.as_ref())
-                && graph.reachable(*block) =>
-            {
-                Some(access.variable.start)
-            }
-            _ => None,
-        })
-        .collect();
+fn parameter_accesses(
+    graph: &Graph,
+    takes: &HashMap<u32, handover::Take>,
+    out: &mut BTreeMap<u32, &'static str>,
+) {
     for parameter in &graph.parameters {
         let access = parameter.word.unwrap_or_else(|| {
-            if takes.contains(&parameter.name.start) {
+            if takes.contains_key(&parameter.name.start) {
                 "owned"
             } else if parameter.copyable {
                 "copy"

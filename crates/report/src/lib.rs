@@ -36,6 +36,14 @@ pub struct Diagnostic {
     pub help: Vec<String>,
     pub span: Option<Span>,
     pub related: Vec<Related>,
+    help_edits: Vec<(usize, Vec<Edit>)>,
+}
+
+/// A source rewrite offered as help, never applied by the reporter.
+#[derive(Debug)]
+pub struct Edit {
+    pub span: Span,
+    pub text: String,
 }
 
 /// A secondary source place and its role in the diagnostic.
@@ -63,6 +71,7 @@ impl Diagnostic {
             help: Vec::new(),
             span: None,
             related: Vec::new(),
+            help_edits: Vec::new(),
         }
     }
 
@@ -89,6 +98,12 @@ impl Diagnostic {
         self
     }
 
+    /// Add a help line and the source edits for applying it.
+    pub fn with_edited_help(mut self, text: impl Into<String>, edits: Vec<Edit>) -> Self {
+        self.help_edits.push((self.help.len(), edits));
+        self.with_help(text)
+    }
+
     pub fn text(&self) -> String {
         let mut text = format!(
             "{}[{}]: {}",
@@ -110,10 +125,25 @@ impl Diagnostic {
     }
 
     pub fn json(&self) -> String {
+        let mut edited = self.help_edits.iter().peekable();
         let help: Vec<_> = self
             .help
             .iter()
-            .map(|message| json!({"message": message, "edits": []}))
+            .enumerate()
+            .map(|(index, message)| {
+                let edits: Vec<_> = if edited.peek().is_some_and(|(at, _)| *at == index) {
+                    edited
+                        .next()
+                        .unwrap()
+                        .1
+                        .iter()
+                        .map(|edit| json!({"span": edit.span.json(), "text": edit.text}))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                json!({"message": message, "edits": edits})
+            })
             .collect();
         let related: Vec<_> = self
             .related
