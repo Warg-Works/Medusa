@@ -113,10 +113,22 @@ pub(super) struct Facts<'a> {
 /// The declared permission and type at the parameter's original binding.
 #[derive(Clone, Copy)]
 struct ParameterAccess<'a> {
+    name: Token<'a>,
+    body: u32,
     function: Option<Token<'a>>,
-    word: Option<&'a str>,
+    word: Option<&'static str>,
     ty: Option<ValueType>,
     variadic: bool,
+    public: bool,
+}
+
+/// What ownership needs from a parameter declaration after the syntax walk.
+pub(super) struct Contract {
+    pub(super) name: Range<u32>,
+    pub(super) function: Option<Range<u32>>,
+    pub(super) word: Option<&'static str>,
+    pub(super) copyable: bool,
+    pub(super) independent_copy: bool,
 }
 
 /// Accesses indexed by their existing graph operations, not by source order.
@@ -131,6 +143,7 @@ pub(super) struct Effects {
     pub(super) obstacles: Vec<Undecided>,
     pub(super) notes: HashMap<Range<u32>, Note>,
     pub(super) denied: HashMap<Range<u32>, report::Diagnostic>,
+    parameters: HashMap<u32, Vec<Contract>>,
 }
 
 /// A source address from a declaration to a field, tuple part or collection item.
@@ -186,10 +199,21 @@ impl<'a> Body<'a, '_> {
             .parameters
             .entry(name.range().start)
             .or_insert(ParameterAccess {
+                name,
+                body: function.range().start,
                 function: declaration_name(function),
-                word: word.map(Token::text),
+                word: match word.map(Token::text) {
+                    Some("read") => Some("read"),
+                    Some("write") => Some("write"),
+                    Some("copy") => Some("copy"),
+                    Some("owned") => Some("owned"),
+                    _ => None,
+                },
                 ty,
                 variadic,
+                public: tokens(function).any(|token| token.text() == "public")
+                    || nodes(function)
+                        .any(|part| part.kind() == NodeKind::Modifier && part.text() == "public"),
             });
     }
 
@@ -204,13 +228,14 @@ impl<'a> Body<'a, '_> {
             copies: HashMap::new(),
             lending: lending::Lending::default(),
         }
-        .visit(declaration);
+        .lower(declaration);
         effects
             .obstacles
             .sort_unstable_by_key(|place| (place.range.start, place.range.end));
         for index in first..self.checked.bodies.len() {
             let (prior, rest) = self.checked.bodies.split_at_mut(index);
             let (range, graph) = &mut rest[0];
+            graph.parameters = effects.parameters.remove(&range.start).unwrap_or_default();
             graph.attach_accesses(&mut effects, self.source.text());
             graph.capture_reads(range, prior);
             if graph.function.is_some() {
@@ -238,6 +263,29 @@ struct Lowering<'walk, 'a, 'b> {
 }
 
 impl<'a> Lowering<'_, 'a, '_> {
+    fn lower(mut self, declaration: Node<'a>) {
+        self.visit(declaration);
+        let body = self.body;
+        for parameter in body.access.parameters.values() {
+            let contract = Contract {
+                name: parameter.name.range(),
+                function: parameter.function.map(Token::range),
+                word: if parameter.variadic {
+                    Some("read")
+                } else {
+                    parameter.word
+                },
+                copyable: parameter.ty.is_some_and(|ty| self.copyable(ty)),
+                independent_copy: parameter.ty.is_some_and(|ty| self.supports_copy(ty)),
+            };
+            self.effects
+                .parameters
+                .entry(parameter.body)
+                .or_default()
+                .push(contract);
+        }
+    }
+
     fn visit(&mut self, root: Node<'a>) {
         use self::Use as Demand;
         use NodeKind::*;

@@ -53,6 +53,7 @@ pub struct Checked {
     occurrences: Occurrences,
     undecided: Vec<Undecided>,
     left_out: Vec<Undecided>,
+    parameter_accesses: BTreeMap<u32, &'static str>,
     /// Source-located control flow and operations for each checked body.
     bodies: Vec<(Range<u32>, names::Graph)>,
     types: types::Table,
@@ -90,6 +91,11 @@ impl Checked {
     /// The first reason, per function, that prevents its ownership check.
     pub fn left_out(&self) -> &[Undecided] {
         &self.left_out
+    }
+
+    /// The ownership contract of the parameter whose name begins at this byte.
+    pub fn parameter_access(&self, offset: u32) -> Option<&'static str> {
+        self.parameter_accesses.get(&offset).copied()
     }
 }
 
@@ -152,6 +158,7 @@ fn check_tree(source: &Arc<Source>, parsed: &Parsed, ownership: bool) -> Checked
         occurrences: Occurrences::default(),
         undecided: Vec::new(),
         left_out: Vec::new(),
+        parameter_accesses: BTreeMap::new(),
         bodies: Vec::new(),
         types: types::Table::default(),
     };

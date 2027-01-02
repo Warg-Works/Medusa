@@ -2,7 +2,7 @@
 
 use super::{
     Body,
-    access::{Access, Effects, Note},
+    access::{Access, Contract, Effects, Note},
     child,
     context::function_values,
     declaration_name, nodes,
@@ -131,6 +131,7 @@ pub(crate) struct Graph {
     pub(super) function: Option<u32>,
     pub(super) readiness: Readiness,
     pub(super) denied: Vec<Diagnostic>,
+    pub(super) parameters: Vec<Contract>,
     captures: Vec<Access>,
     runtime_jumps: Vec<(BlockId, BlockId)>,
     pub(super) back_edges: HashSet<BlockId>,
@@ -391,6 +392,7 @@ impl Graph {
             function: None,
             readiness: Readiness::default(),
             denied: Vec::new(),
+            parameters: Vec::new(),
             captures: Vec::new(),
             runtime_jumps: Vec::new(),
             back_edges: HashSet::new(),

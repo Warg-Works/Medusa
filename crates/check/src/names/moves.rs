@@ -1,14 +1,14 @@
 //! Find reads of moved or uninitialized bindings after their flow states settle.
 
 use super::{
-    access::{Access, Note},
+    access::{Access, Contract, Note},
     flow::{BlockId, BranchSite, Exit, Graph, GraphEntry},
 };
 use crate::Checked;
 use report::{Diagnostic, Source, Span};
 use std::{
     cmp::Reverse,
-    collections::{BinaryHeap, HashMap, VecDeque},
+    collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque},
     ops::Range,
     sync::Arc,
 };
@@ -22,22 +22,59 @@ pub(super) fn check(source: &Arc<Source>, checked: &mut Checked) {
         .filter_map(|(index, (_, body))| (body.function.is_some()).then_some(index))
         .collect();
     while let Some(index) = bodies.pop() {
-        let graph = &mut checked.bodies[index].1;
+        let (body, graph) = &mut checked.bodies[index];
         if graph.readiness.type_error || graph.readiness.reason.is_some() {
             continue;
         }
         diagnostics.append(&mut graph.denied);
+        parameter_accesses(graph, &mut checked.parameter_accesses);
         bodies.extend(graph.operations.iter().filter_map(|entry| match entry {
             GraphEntry::Closure { body, .. } => Some(*body),
             _ => None,
         }));
         if let Some(mut moves) = Moves::new(graph) {
             moves.solve();
-            moves.report(source, &mut diagnostics);
+            moves.report(source, body.end, &mut diagnostics);
         }
     }
     diagnostics.sort_by_key(|error| error.span.as_ref().map(|span| span.start));
     checked.diagnostics.extend(diagnostics);
+}
+
+fn parameter_accesses(graph: &Graph, out: &mut BTreeMap<u32, &'static str>) {
+    if graph.parameters.is_empty() {
+        return;
+    }
+    let takes: HashSet<_> = graph
+        .operations
+        .iter()
+        .filter_map(|entry| match entry {
+            GraphEntry::Access {
+                access,
+                note,
+                block,
+                ..
+            } if access.projection().is_empty()
+                && tracks_move(access, note.as_ref())
+                && graph.reachable(*block) =>
+            {
+                Some(access.variable.start)
+            }
+            _ => None,
+        })
+        .collect();
+    for parameter in &graph.parameters {
+        let access = parameter.word.unwrap_or_else(|| {
+            if takes.contains(&parameter.name.start) {
+                "owned"
+            } else if parameter.copyable {
+                "copy"
+            } else {
+                "read"
+            }
+        });
+        out.insert(parameter.name.start, access);
+    }
 }
 
 /// Dense sets of possible live bindings, missing initializations and last moves.
@@ -128,6 +165,8 @@ struct Moves<'a> {
     events: Vec<Vec<Event<'a>>>,
     origins: Vec<Range<usize>>,
     origin_places: Vec<usize>,
+    origin_accesses: Vec<Option<&'a Access>>,
+    write_parameters: Vec<(usize, &'a Contract)>,
     paths: Vec<&'a str>,
     places: Vec<Vec<usize>>,
     entries: Vec<Option<State>>,
@@ -167,6 +206,19 @@ impl<'a> Moves<'a> {
             .collect();
         let mut next: Vec<_> = origins.iter().map(|range| range.start).collect();
         let mut origin_places = vec![0; origins.last().map_or(0, |range| range.end)];
+        let mut origin_accesses = vec![None; origin_places.len()];
+        let mut write_parameters = Vec::new();
+        let mut kept = vec![false; ids.len()];
+        for parameter in graph
+            .parameters
+            .iter()
+            .filter(|parameter| parameter.word == Some("write"))
+        {
+            if let Some(&binding) = ids.get(&parameter.name.start) {
+                kept[binding] = true;
+                write_parameters.push((binding, parameter));
+            }
+        }
         let mut paths = Vec::new();
         let mut slots = HashMap::new();
         let mut places = vec![Vec::new(); ids.len()];
@@ -197,6 +249,7 @@ impl<'a> Moves<'a> {
                             let origin = next[binding];
                             next[binding] += 1;
                             origin_places[origin] = place;
+                            origin_accesses[origin] = Some(access);
                             Effect::Move(origin)
                         } else if *store {
                             Effect::Store
@@ -214,7 +267,9 @@ impl<'a> Moves<'a> {
                 }
                 GraphEntry::Leave(exit) => {
                     for place in &exit.bindings {
-                        if let Some(&binding) = ids.get(&place.start) {
+                        if let Some(&binding) = ids.get(&place.start)
+                            && !kept[binding]
+                        {
                             events[exit.block].push(Event {
                                 binding,
                                 place: 0,
@@ -246,6 +301,8 @@ impl<'a> Moves<'a> {
             events,
             origins,
             origin_places,
+            origin_accesses,
+            write_parameters,
             paths,
             places,
             entries,
@@ -341,9 +398,10 @@ impl<'a> Moves<'a> {
         }
     }
 
-    fn report(&self, source: &Arc<Source>, diagnostics: &mut Vec<Diagnostic>) {
+    fn report(&self, source: &Arc<Source>, end: u32, diagnostics: &mut Vec<Diagnostic>) {
         let mut uses = Vec::new();
         let mut active = vec![false; self.origins.last().map_or(0, |range| range.end)];
+        let mut missing_at_exit = vec![None; active.len()];
         for (block, entry) in self.entries.iter().enumerate() {
             let Some(mut state) = entry.clone() else {
                 continue;
@@ -373,6 +431,14 @@ impl<'a> Moves<'a> {
                     }
                 }
                 self.apply(event, &mut state);
+            }
+            self.find_missing_at_exit(block, end, &state, &mut missing_at_exit);
+        }
+        for (origin, failure) in missing_at_exit.into_iter().enumerate() {
+            if let Some((parameter, at, explicit)) = failure
+                && let Some(access) = self.origin_accesses[origin]
+            {
+                diagnostics.push(missing_write_value(source, parameter, access, at, explicit));
             }
         }
         uses.sort_unstable_by_key(|&(order, ..)| order);
@@ -419,6 +485,40 @@ impl<'a> Moves<'a> {
                     },
                 };
                 diagnostics.push(witness.diagnostic(source, access, note, maybe));
+            }
+        }
+    }
+
+    fn find_missing_at_exit(
+        &self,
+        block: BlockId,
+        end: u32,
+        state: &State,
+        missing: &mut [Option<(&'a Contract, Range<u32>, bool)>],
+    ) {
+        if self.write_parameters.is_empty() {
+            return;
+        }
+        let (at, explicit) = match self.exits[block] {
+            Exit::Return(at) => (at.clone(), true),
+            Exit::Fallthrough => (end..end, false),
+            _ => return,
+        };
+        // Prefer the first explicit return if the same take can reach several exits.
+        let order = (explicit, Reverse(at.start));
+        for &(binding, parameter) in &self.write_parameters {
+            for origin in self.origins[binding]
+                .clone()
+                .filter(|&id| contains(&state.gone, id))
+            {
+                if missing[origin]
+                    .as_ref()
+                    .is_none_or(|(_, earlier, was_explicit)| {
+                        order > (*was_explicit, Reverse(earlier.start))
+                    })
+                {
+                    missing[origin] = Some((parameter, at.clone(), explicit));
+                }
             }
         }
     }
@@ -691,6 +791,61 @@ fn uninitialized(
         _ => diagnostic
             .with_cause(format!("The declaration gives {name} a type but no value."))
             .with_help(format!("Assign a value to {name} before reading it.")),
+    }
+}
+
+fn missing_write_value(
+    source: &Arc<Source>,
+    parameter: &Contract,
+    access: &Access,
+    exit: Range<u32>,
+    explicit: bool,
+) -> Diagnostic {
+    let name = spelling(source, &parameter.name);
+    let whole = access.projection().is_empty();
+    let moved = place_spelling(source, access);
+    let missing = if whole { "a value" } else { moved };
+    let function = parameter
+        .function
+        .as_ref()
+        .map_or("the closure", |range| spelling(source, range));
+    let returned = spelling(source, &exit)
+        .strip_prefix("return")
+        .filter(|rest| {
+            rest.is_empty()
+                || rest.starts_with(|character: char| character.is_whitespace() || character == '(')
+        });
+    let returns_this =
+        explicit && (exit == access.range || returned.is_some_and(|value| value.trim() == moved));
+    let at = if explicit && returned.is_some() {
+        exit.start..exit.start + "return".len() as u32
+    } else {
+        exit
+    };
+    let error = Diagnostic::error(
+        "M3110",
+        format!("Cannot leave write parameter {name} without {missing}"),
+    )
+    .at(Span::new(source, access.range.clone()))
+    .with_related("parameter", Span::new(source, parameter.name.clone()))
+    .with_related("exit", Span::new(source, at));
+    if explicit {
+        let error = error.with_cause(format!(
+            "The caller needs a value for {name} when {function} returns."
+        ));
+        if returns_this && whole && parameter.independent_copy {
+            error.with_help(format!(
+                "Return {name}.copy() to leave the caller's value intact."
+            ))
+        } else {
+            error.with_help(format!("Give {moved} a new value before this return."))
+        }
+    } else {
+        error
+            .with_cause(format!("The function can end without restoring {moved}."))
+            .with_help(format!(
+                "Give {moved} a new value before the function ends."
+            ))
     }
 }
 

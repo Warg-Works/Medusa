@@ -154,8 +154,8 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 .with_cause("A constant must keep its value.");
             self.copy_help(error, taken, ty, unpack)
         } else if let Some(access) = self.body.access.parameters.get(&place.variable.start)
-            && !matches!(access.word, Some("owned" | "copy"))
-            && (part || access.word == Some("read"))
+            && !matches!(access.word, Some("owned" | "copy" | "write"))
+            && (part || access.word == Some("read") || (access.word.is_none() && access.public))
         {
             let error = if part {
                 self.error(
@@ -168,7 +168,11 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 ))
             } else {
                 self.error("M3107", place, format!("Cannot move parameter {root}"))
-                    .with_cause(format!("The parameter read {root} only lends the value."))
+                    .with_cause(if access.word == Some("read") {
+                        format!("The parameter read {root} only lends the value.")
+                    } else {
+                        format!("A public function must declare that it takes ownership of {root}.")
+                    })
             }
             .with_related(
                 "parameter",
@@ -587,7 +591,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         }
     }
 
-    fn supports_copy(&mut self, ty: ValueType) -> bool {
+    pub(super) fn supports_copy(&mut self, ty: ValueType) -> bool {
         self.body.types.same(ty, ValueType::STR)
             || matches!(builtin_name(&ty), "bytes")
             || self
