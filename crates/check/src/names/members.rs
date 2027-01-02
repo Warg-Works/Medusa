@@ -741,6 +741,20 @@ impl<'a> Postfix<'a> {
         {
             body.settle_read_item(value, &expected);
         }
+        if link.part.kind() == NodeKind::Brackets
+            && let [index] = values.as_slice()
+            && super::indexing::as_range(*index).is_none()
+            && let Some(key) = self
+                .ty
+                .and_then(|ty| body.types.dictionary_parts(&ty))
+                .map(|(key, _)| key)
+                .or_else(|| match body.inference.shape(receiver?) {
+                    Some(crate::inference::Shape::Dict(key, _, true)) => Some(*key),
+                    _ => None,
+                })
+        {
+            body.apply_list_context(*index, &key, None);
+        }
         let inputs: Vec<_> = receiver
             .into_iter()
             .chain(body.open_inputs([link.part]))

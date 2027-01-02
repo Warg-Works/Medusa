@@ -269,37 +269,13 @@ impl<'a> Body<'a, '_> {
                 }
                 (TypeState::Open(input), TypeState::Known(ty))
                 | (TypeState::Known(ty), TypeState::Open(input)) => {
-                    if self.inference.is_open_list(input)
-                        && self.open_list_clash(input, &ty).is_none()
+                    if self.open_list_clash(input, &ty).is_none()
+                        && (self.inference.has_form(input)
+                            || self.inference.element_owner(input).is_some())
                     {
                         contracts.push((input, ty));
                     } else {
-                        match self.inference.shape(input) {
-                            Some(Shape::Tuple(parts)) => {
-                                let Some(types) = self
-                                    .types
-                                    .tuple_parts(&ty)
-                                    .filter(|types| types.len() == parts.len())
-                                else {
-                                    return false;
-                                };
-                                work.extend(
-                                    parts
-                                        .iter()
-                                        .cloned()
-                                        .zip(types.into_iter().map(TypeState::Known)),
-                                );
-                            }
-                            Some(Shape::Dict(key, value, true)) => {
-                                let Some((_, item)) = dictionary(self.types, &ty)
-                                    .filter(|(other, _)| self.types.same(*key, *other))
-                                else {
-                                    return false;
-                                };
-                                work.push((value.clone(), TypeState::Known(item)));
-                            }
-                            _ => return false,
-                        }
+                        return false;
                     }
                 }
                 (TypeState::Known(a), TypeState::Known(b)) if self.types.same(a, b) => {}
@@ -668,7 +644,7 @@ impl<'a> Body<'a, '_> {
             || !items.iter().all(|&item| {
                 item.kind() != NodeKind::Generator
                     && matches!(self.type_state(item), TypeState::Open(input)
-                        if self.inference.partial_type(input).is_some())
+                        if self.inference.has_form(input))
             })
         {
             return false;
@@ -701,6 +677,11 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         if let Some(cause) = self.failed_operand(items.clone().chain(nodes(node).skip(1))) {
+            for item in items {
+                if let TypeState::Open(input) = self.type_state(item) {
+                    self.inference.abandon_anonymous_list(input, cause);
+                }
+            }
             self.states.set(node, TypeState::Failed(cause));
             return None;
         }

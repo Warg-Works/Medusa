@@ -540,6 +540,9 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 
     pub(super) fn read_dictionary_key(&mut self, input: Pending) -> Option<TypeState> {
+        if let Some(Shape::Dict(key, _, true)) = self.shape(input) {
+            return Some(TypeState::Known(*key));
+        }
         let OpenItems::Dictionary(key, _) = self.collection_kind(input)? else {
             return None;
         };
@@ -909,6 +912,13 @@ impl<'a, 'b> Inference<'a, 'b> {
             }
         }
         types.pop().filter(|&ty| ty != hole)
+    }
+
+    /// A nested list has a form even while its innermost item is open.
+    pub(super) fn has_form(&self, input: Pending) -> bool {
+        self.list(input)
+            .is_some_and(|list| self.nested(list).is_some())
+            || self.partial_type(input).is_some()
     }
 
     pub(super) fn same_known_type(&self, a: ValueType, b: ValueType) -> bool {

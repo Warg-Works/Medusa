@@ -357,33 +357,39 @@ impl<'a> Body<'a, '_> {
         from: ExpectedFrom,
     ) {
         use crate::inference::Shape;
-        if from == ExpectedFrom::Peer && !self.collection_peer(expected) {
-            return;
-        }
         let mut work = vec![(input, *expected)];
         let mut seen = HashSet::new();
         while let Some((input, ty)) = work.pop() {
-            if !seen.insert((input, self.types.canonical(ty))) {
+            if self.inference.known(input).is_some()
+                || !seen.insert((input, self.types.canonical(ty)))
+            {
                 continue;
             }
             if let Some(Shape::DictionaryKey(owner)) = self.inference.shape(input) {
-                if let Some(ty) = self.exact_item_contract(ty) {
+                if from == ExpectedFrom::Place
+                    && let Some(ty) = self.exact_item_contract(ty)
+                {
                     self.inference
                         .give_dictionary_key(*owner, ty, place.clone());
                 }
                 continue;
             }
-            if let Some(owner) = self.inference.contextual_element_owner(input).or_else(|| {
-                (from == ExpectedFrom::Place)
-                    .then(|| self.inference.element_owner(input))
-                    .flatten()
-            }) {
+            if (from == ExpectedFrom::Place || self.collection_peer(&ty))
+                && let Some(owner) = self
+                    .inference
+                    .contextual_element_owner(input)
+                    .or_else(|| self.inference.element_owner(input))
+            {
                 if let Some(ty) = self.exact_item_contract(ty) {
                     self.inference.give_element(owner, ty, place.clone());
                 }
                 continue;
             }
-            let ty = self.wrapped_collection_contract(input, &ty).unwrap_or(ty);
+            let ty = if from == ExpectedFrom::Place {
+                self.wrapped_collection_contract(input, &ty).unwrap_or(ty)
+            } else {
+                ty
+            };
             if self.inference.collection_kind(input).is_some() {
                 self.inference
                     .give_collection_context(input, ty, place.clone());
@@ -410,7 +416,7 @@ impl<'a> Body<'a, '_> {
                         }
                     }
                     Shape::Dict(_, TypeState::Open(value), true) => {
-                        if let Some((_, ty)) = super::indexing::dictionary(self.types, &ty) {
+                        if let Some((_, ty)) = self.types.dictionary_parts(&ty) {
                             work.push((*value, ty));
                         }
                     }
@@ -453,9 +459,10 @@ impl<'a> Body<'a, '_> {
                 None if matches!(self.inference.shape(input), Some(Shape::Slice(..))) => {
                     self.types.has_head(target, "slice")
                 }
-                None => {
-                    self.inference.is_open_list(input) && self.types.list_element(target).is_some()
+                None if self.inference.is_open_list(input) => {
+                    self.types.list_element(target).is_some()
                 }
+                None => shape.is_some(),
             };
             fits_head && shape.is_none_or(|shape| self.types.parts_can_match(shape, *target))
         });

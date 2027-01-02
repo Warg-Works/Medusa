@@ -2196,6 +2196,22 @@ impl<'a, 'b> Body<'a, 'b> {
             self.remember_pending(node, reader);
             return None;
         }
+        // A generated item with a form of its own can be used like a literal item.
+        // A bare deferred read is not a link back through a filtered comprehension.
+        if node.kind() == NodeKind::List
+            && let [generator] = &*values
+            && generator.kind() == NodeKind::Generator
+            && let TypeState::Open(output) = self.type_state(*generator)
+            && let Some(crate::inference::Shape::Generator(TypeState::Open(item))) =
+                self.inference.shape(output)
+            && self.inference.has_form(*item)
+            && let Some(value) = nodes(*generator).next()
+        {
+            let list = self.inference.list_literal(node);
+            self.remember_pending(node, list);
+            self.element_evidence(list, value);
+            return None;
+        }
         if self.open_list_literal(node, expected, &values) {
             return None;
         }
