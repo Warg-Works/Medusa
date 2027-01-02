@@ -51,6 +51,7 @@ pub struct Undecided {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Exit {
     pub range: Range<u32>,
+    /// An owner is `maybe` when it is present only on some paths or only if a dictionary entry exists.
     pub owners: Vec<(Range<u32>, String, &'static str)>,
 }
 

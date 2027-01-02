@@ -146,6 +146,7 @@ pub(crate) struct Graph {
     pub(super) short_closure: bool,
     pub(super) function: Option<u32>,
     pub(super) constant: Option<u32>,
+    pub(super) dictionary_replacements: HashSet<Range<u32>>,
     pub(super) readiness: Readiness,
     pub(super) denied: Vec<Diagnostic>,
     pub(super) parameters: Vec<Contract>,
@@ -331,9 +332,10 @@ impl Graph {
                     };
                     let ty = match op.ty {
                         OperationType::Resolved(ty)
-                            if !op
-                                .binding
-                                .is_some_and(|binding| effects.lent.contains(&binding)) =>
+                            if matches!(op.kind, OperationKind::Write)
+                                || !op
+                                    .binding
+                                    .is_some_and(|binding| effects.lent.contains(&binding)) =>
                         {
                             ty
                         }
@@ -383,6 +385,9 @@ impl Graph {
             self.operations.extend(select);
             if let Some((access, block, store, ty)) = attached {
                 self.attach_denial(effects, &access.range, block);
+                if store && effects.dictionary_replacements.remove(&access.range) {
+                    self.dictionary_replacements.insert(access.range.clone());
+                }
                 let note = effects.notes.remove(&access.range);
                 self.operations.push(GraphEntry::Access {
                     access,
@@ -542,6 +547,7 @@ impl Graph {
             short_closure: false,
             function: None,
             constant: None,
+            dictionary_replacements: HashSet::new(),
             readiness: Readiness::default(),
             denied: Vec::new(),
             parameters: Vec::new(),

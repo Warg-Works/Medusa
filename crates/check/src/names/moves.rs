@@ -174,7 +174,9 @@ struct State {
     live: Vec<u64>,
     uninitialized: Vec<u64>,
     gone: Vec<u64>,
+    // Replacements change the current type without changing cleanup order.
     births: Vec<u64>,
+    first_births: Vec<u64>,
 }
 
 impl State {
@@ -184,6 +186,7 @@ impl State {
             uninitialized: vec![0; bindings.div_ceil(64)],
             gone: vec![0; moves.div_ceil(64)],
             births: Vec::new(),
+            first_births: Vec::new(),
         }
     }
 
@@ -195,13 +198,15 @@ impl State {
             .chain(&mut self.uninitialized)
             .chain(&mut self.gone)
             .chain(&mut self.births)
+            .chain(&mut self.first_births)
             .zip(
                 other
                     .live
                     .iter()
                     .chain(&other.uninitialized)
                     .chain(&other.gone)
-                    .chain(&other.births),
+                    .chain(&other.births)
+                    .chain(&other.first_births),
             )
         {
             changed |= *word | *other != *word;
@@ -294,6 +299,12 @@ impl<'a> Moves<'a> {
                     usize::from(tracks_move(access, note.as_ref())),
                 ),
                 GraphEntry::Uninitialized { name, .. } => (name, 0),
+                GraphEntry::Access {
+                    access,
+                    store: true,
+                    ty: Some(_),
+                    ..
+                } if cleanup.is_some() && !access.projection().is_empty() => (&access.variable, 0),
                 _ => continue,
             };
             let id = *ids.entry(place.start).or_insert_with(|| {
@@ -575,11 +586,22 @@ impl<'a> Moves<'a> {
         let id = event.binding;
         match event.action {
             Action::Reset => self.reset(id, state, false),
-            Action::DeclareEmpty => self.reset(id, state, true),
+            Action::DeclareEmpty => {
+                self.reset(id, state, true);
+                if let Some(range) = self.birth_ranges.get(id) {
+                    for birth in range.clone() {
+                        set(&mut state.first_births, birth, false);
+                    }
+                }
+            }
             Action::Initialize(birth, _) => {
+                let first = contains(&state.uninitialized, id);
                 self.reset(id, state, birth.is_none());
                 if let Some(birth) = birth {
                     set(&mut state.births, birth, true);
+                    if first {
+                        set(&mut state.first_births, birth, true);
+                    }
                 }
             }
             Action::Use(_, _, Effect::Move(origin)) if contains(&state.live, event.place) => {
@@ -646,12 +668,14 @@ impl<'a> Moves<'a> {
         let mut entry = State::entry(self.origins.len(), self.neighbors.len(), count);
         if let Some(cleanup) = self.cleanup {
             entry.births.resize(cleanup.births.len().div_ceil(64), 0);
+            entry.first_births.resize(entry.births.len(), 0);
             for &at in cleanup.ranges.keys() {
                 let binding = self.ids[&at];
                 let birth = cleanup.parameters.get(&at).copied();
                 self.reset(binding, &mut entry, birth.is_none());
                 if let Some(birth) = birth {
                     set(&mut entry.births, birth, true);
+                    set(&mut entry.first_births, birth, true);
                 }
             }
         }

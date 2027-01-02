@@ -150,6 +150,7 @@ pub(super) struct Effects {
     pub(super) values: HashMap<usize, Access>,
     pub(super) unpacked: HashMap<usize, Vec<Access>>,
     pub(super) writes: HashMap<usize, (Access, bool)>,
+    pub(super) dictionary_replacements: HashSet<Range<u32>>,
     pub(super) postfix: HashMap<usize, Access>,
     pub(super) postfix_denials: HashMap<usize, report::Diagnostic>,
     pub(super) selected_postfix: HashMap<usize, Vec<(usize, Access)>>,
@@ -902,6 +903,9 @@ impl<'a> Lowering<'_, 'a, '_> {
                 .is_some_and(|ty| self.body.types.dictionary_parts(&ty).is_some())
             && let Some(key) = nodes(index).next()
         {
+            if let Some(place) = self.place(target) {
+                self.effects.dictionary_replacements.insert(place.range);
+            }
             self.copy_note(key, node.range(), None);
         }
     }

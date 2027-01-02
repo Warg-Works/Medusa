@@ -131,13 +131,19 @@ impl Bindings {
         bindings
     }
 
-    fn earliest(&self, at: u32, state: &State) -> Option<&Birth> {
-        self.ranges
-            .get(&at)?
+    fn current(&self, at: u32, state: &State) -> Option<(&Birth, u32)> {
+        let range = self.ranges.get(&at)?.clone();
+        let current = range
             .clone()
             .filter(|&id| contains(&state.births, id))
             .map(|id| &self.births[id])
-            .min_by_key(|birth| birth.at)
+            .min_by_key(|birth| birth.at)?;
+        let order = range
+            .filter(|&id| contains(&state.first_births, id))
+            .map(|id| self.births[id].at)
+            .min()
+            .unwrap_or(current.at);
+        Some((current, order))
     }
 }
 
@@ -230,8 +236,15 @@ fn collect_exits(
                         if bindings.caller_owned.contains(&declaration.start) {
                             continue;
                         }
-                        if let Some(birth) = bindings.earliest(declaration.start, &state) {
-                            remaining(moves, &state, types, birth, "", birth.ty, &mut owners);
+                        if let Some(current) = bindings.current(declaration.start, &state) {
+                            remaining(
+                                moves,
+                                &state,
+                                types,
+                                current,
+                                ("", current.0.ty, false),
+                                &mut owners,
+                            );
                         }
                     }
                     for &at in &exit.loops {
@@ -242,25 +255,46 @@ fn collect_exits(
                     Some(exit.range.clone())
                 }
                 Action::Initialize(_, access) => {
-                    if let Some(birth) = bindings.earliest(access.variable.start, &state) {
-                        remaining(moves, &state, types, birth, "", birth.ty, &mut owners);
-                    }
-                    Some(access.range.clone())
-                }
-                Action::Use(access, _, Effect::Store) => {
-                    if let Some(birth) = bindings.earliest(access.variable.start, &state)
-                        && let GraphEntry::Access { ty: Some(ty), .. } =
-                            &graph.operations[event.order]
-                    {
+                    if let Some(current) = bindings.current(access.variable.start, &state) {
                         remaining(
                             moves,
                             &state,
                             types,
-                            birth,
-                            access.projection(),
-                            *ty,
+                            current,
+                            ("", current.0.ty, false),
                             &mut owners,
                         );
+                    }
+                    Some(access.range.clone())
+                }
+                Action::Use(access, _, Effect::Store) => {
+                    if let GraphEntry::Access { ty: Some(ty), .. } = &graph.operations[event.order]
+                    {
+                        let at = access.variable.start;
+                        let maybe = graph.dictionary_replacements.contains(&access.range);
+                        if let Some(current) = bindings.current(at, &state) {
+                            remaining(
+                                moves,
+                                &state,
+                                types,
+                                current,
+                                (access.projection(), *ty, maybe),
+                                &mut owners,
+                            );
+                        } else if !bindings.ranges.contains_key(&at)
+                            && !access.projection().is_empty()
+                            && owns(types, *ty)
+                        {
+                            // A lent address can replace its owner's value but has no birth here.
+                            owners.push((
+                                at,
+                                (
+                                    access.variable.clone(),
+                                    access.place.clone(),
+                                    presence(maybe),
+                                ),
+                            ));
+                        }
                     }
                     Some(access.range.clone())
                 }
@@ -293,9 +327,8 @@ fn remaining(
     moves: &Moves<'_>,
     state: &State,
     types: &HashMap<ValueType, CleanupType>,
-    birth: &Birth,
-    path: &str,
-    ty: ValueType,
+    (birth, order): (&Birth, u32),
+    (path, ty, conditional): (&str, ValueType, bool),
     out: &mut Vec<Owner>,
 ) {
     let binding = moves.ids[&birth.declaration.start];
@@ -320,16 +353,21 @@ fn remaining(
                     .map(|(suffix, ty)| (path.clone() + suffix, *ty)),
             );
         } else if contains(&state.live, place) {
-            let maybe = contains(&state.uninitialized, binding)
+            let maybe = conditional
+                || contains(&state.uninitialized, binding)
                 || moves.moves_in(moves.overlapping(binding, place)).any(moved);
             out.push((
-                birth.at,
+                order,
                 (
                     birth.declaration.clone(),
                     birth.name.clone() + &path,
-                    if maybe { "maybe" } else { "live" },
+                    presence(maybe),
                 ),
             ));
         }
     }
+}
+
+fn presence(maybe: bool) -> &'static str {
+    if maybe { "maybe" } else { "live" }
 }
