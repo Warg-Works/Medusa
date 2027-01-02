@@ -316,7 +316,21 @@ impl Graph {
                             id.and_then(|id| effects.values.remove(&id))
                                 .map(|access| (access, false))
                         }
-                        OperationKind::Write => id.and_then(|id| effects.writes.remove(&id)),
+                        OperationKind::Write => {
+                            let write = id.and_then(|id| effects.writes.remove(&id));
+                            if write.is_none()
+                                && self.reachable(op.block)
+                                && op.binding.is_some()
+                                && matches!(op.ty, OperationType::Resolved(Some(_)))
+                            {
+                                debug_assert!(false, "typed write has no access: {:?}", op.source);
+                                self.readiness.leave_out(Undecided {
+                                    range: op.source.clone(),
+                                    module: "M4",
+                                });
+                            }
+                            write
+                        }
                         OperationKind::Declare
                             if !effects.initialized.contains(&op.source.start) =>
                         {
