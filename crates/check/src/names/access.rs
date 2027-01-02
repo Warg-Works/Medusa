@@ -21,6 +21,8 @@ use std::{
 };
 use syntax::{Element, Node, NodeKind, Token};
 
+mod lending;
+
 /// One use of a storage place and the declaration that owns its identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Access {
@@ -39,6 +41,7 @@ impl Access {
 }
 
 /// Source facts for explaining where a move happened and how to avoid it.
+#[derive(Clone)]
 pub(super) enum Note {
     Generator,
     ExplicitCopy,
@@ -96,11 +99,14 @@ impl Use {
 #[derive(Default)]
 pub(super) struct Facts<'a> {
     pub(super) names: HashMap<usize, Token<'a>>,
+    pub(super) assignment_targets: HashMap<u32, Token<'a>>,
     pub(super) initialized: HashSet<u32>,
     pub(super) arguments: HashMap<usize, Use>,
     pub(super) methods: HashMap<usize, methods::Access>,
     pub(super) indices: HashMap<usize, TypeState>,
     pub(super) callees: HashMap<usize, u32>,
+    pub(super) iterations: HashMap<u32, Node<'a>>,
+    pub(super) parameters: HashMap<u32, Option<Token<'a>>>,
 }
 
 /// Accesses indexed by their existing graph operations, not by source order.
@@ -114,9 +120,11 @@ pub(super) struct Effects {
     pub(super) dependencies: HashMap<usize, Vec<Dependency>>,
     pub(super) obstacles: Vec<Undecided>,
     pub(super) notes: HashMap<Range<u32>, Note>,
+    pub(super) denied: HashMap<Range<u32>, report::Diagnostic>,
 }
 
 /// A source address from a declaration to a field, tuple part or collection item.
+#[derive(Clone)]
 struct Place {
     range: Range<u32>,
     variable: Range<u32>,
@@ -165,6 +173,7 @@ impl<'a> Body<'a, '_> {
             body: self,
             effects: &mut effects,
             copies: HashMap::new(),
+            lending: lending::Lending::default(),
         }
         .visit(declaration);
         effects
@@ -196,6 +205,7 @@ struct Lowering<'walk, 'a, 'b> {
     body: &'walk Body<'a, 'b>,
     effects: &'walk mut Effects,
     copies: HashMap<ValueType, bool>,
+    lending: lending::Lending<'a>,
 }
 
 impl<'a> Lowering<'_, 'a, '_> {
@@ -215,6 +225,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                 Chain => self.chain(node, role, &mut work),
                 Assignment => {
                     self.assignment_notes(node);
+                    self.lending_assignment(node);
                     let unpacked = super::multiple::Multiple::read(node)
                         .and_then(|multiple| multiple.unpacked_value());
                     let mut target = true;
@@ -326,6 +337,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                 | Brackets | Dimension | Alternatives | Destructure => {}
             }
         }
+        self.finish_lending();
     }
 
     fn find_obstacle(&mut self, node: Node<'a>) {
@@ -376,7 +388,13 @@ impl<'a> Lowering<'_, 'a, '_> {
         if matches!(self.body.type_state(node), TypeState::NoValue) {
             return None;
         }
-        let variable = self.body.access.names.get(&node.id())?.range();
+        let variable = self
+            .body
+            .access
+            .names
+            .get(&node.id())
+            .or_else(|| self.body.access.assignment_targets.get(&node.range().start))?
+            .range();
         Some(Place {
             range: node.range(),
             variable,
@@ -394,20 +412,30 @@ impl<'a> Lowering<'_, 'a, '_> {
             let accesses = parts
                 .into_iter()
                 .enumerate()
-                .map(|(index, ty)| Access {
-                    range: place.range.clone(),
-                    variable: place.variable.clone(),
-                    place: format!("{}[{index}]", place.name),
-                    kind: if self.copyable(ty) { "copy" } else { "move" },
+                .map(|(index, ty)| {
+                    let kind = if self.copyable(ty) {
+                        "copy"
+                    } else if self.deny_take(&place, ty, true) {
+                        "read"
+                    } else {
+                        "move"
+                    };
+                    Access {
+                        range: place.range.clone(),
+                        variable: place.variable.clone(),
+                        place: format!("{}[{index}]", place.name),
+                        kind,
+                    }
                 })
                 .collect();
             self.effects.unpacked.insert(node.id(), accesses);
             return;
         }
-        let kind = match role {
+        let mut kind = match role {
             Use::Address { store } => {
                 if store {
                     let kind = place.write_kind(role);
+                    self.deny_change(&place, kind == "assign");
                     self.effects
                         .writes
                         .insert(node.id(), (place.access(kind), true));
@@ -415,6 +443,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                 return;
             }
             Use::Update => {
+                self.deny_change(&place, !place.name.contains(['.', '[']));
                 self.effects.writes.insert(
                     node.id(),
                     (
@@ -463,6 +492,9 @@ impl<'a> Lowering<'_, 'a, '_> {
         if kind == "move"
             && let Ok(ty) = self.body.type_state(node).answer()
         {
+            if place.destructor.is_none() && self.deny_take(&place, ty, false) {
+                kind = "read";
+            }
             let note = if place.destructor.is_some() {
                 place.destructor.take()
             } else if self.body.types.has_head(&ty, "generator") {
@@ -560,6 +592,8 @@ impl<'a> Lowering<'_, 'a, '_> {
                 .types
                 .type_named(base.text())
                 .is_some_and(|ty| self.body.records.has_type(&ty));
+        let mut direct = true;
+        let mut temporary_collection = None;
         while let Some(part) = parts.next() {
             match part.kind() {
                 NodeKind::Member
@@ -583,9 +617,26 @@ impl<'a> Lowering<'_, 'a, '_> {
                     );
                     if let Some(place) = &mut place {
                         self.index(place, part);
+                    } else if temporary_collection.is_none()
+                        && nodes(part)
+                            .next()
+                            .is_some_and(|index| as_range(index).is_none())
+                        && self
+                            .index_receiver(part)
+                            .is_some_and(|ty| !self.body.types.is_interned_tuple(&ty))
+                    {
+                        temporary_collection = Some(node.range().start..part.range().start);
                     }
                 }
                 NodeKind::Arguments => {
+                    temporary_collection = None;
+                    if direct
+                        && prelude
+                        && parts.peek().is_none()
+                        && matches!(base.text(), "min" | "max")
+                    {
+                        self.lending_extremum(node, base, part, role);
+                    }
                     for argument in nodes(part).filter_map(argument_value) {
                         let role = self
                             .body
@@ -642,15 +693,21 @@ impl<'a> Lowering<'_, 'a, '_> {
                             Some(methods::Access::Write) => "change",
                             _ => "read",
                         };
+                        if kind == "change" {
+                            self.deny_change(&place, false);
+                        }
                         self.effects.calls.insert(part.id(), place.access(kind));
                     }
                     constructor = false;
                 }
                 _ => place = None,
             }
+            direct = false;
         }
         if let Some(place) = place {
             self.value(node, place, role);
+        } else if let Some(collection) = temporary_collection {
+            self.deny_temporary_element(node, collection, role);
         }
     }
 

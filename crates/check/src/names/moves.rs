@@ -22,10 +22,11 @@ pub(super) fn check(source: &Arc<Source>, checked: &mut Checked) {
         .filter_map(|(index, (_, body))| (body.function.is_some()).then_some(index))
         .collect();
     while let Some(index) = bodies.pop() {
-        let graph = &checked.bodies[index].1;
+        let graph = &mut checked.bodies[index].1;
         if graph.readiness.type_error || graph.readiness.reason.is_some() {
             continue;
         }
+        diagnostics.append(&mut graph.denied);
         bodies.extend(graph.operations.iter().filter_map(|entry| match entry {
             GraphEntry::Closure { body, .. } => Some(*body),
             _ => None,

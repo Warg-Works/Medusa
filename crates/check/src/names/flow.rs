@@ -130,6 +130,7 @@ pub(crate) struct Graph {
     pub(super) inline: bool,
     pub(super) function: Option<u32>,
     pub(super) readiness: Readiness,
+    pub(super) denied: Vec<Diagnostic>,
     captures: Vec<Access>,
     runtime_jumps: Vec<(BlockId, BlockId)>,
     pub(super) back_edges: HashSet<BlockId>,
@@ -205,6 +206,15 @@ impl Graph {
             let mut unpacked = None;
             let attached = match &entry {
                 GraphEntry::Recorded(op) => {
+                    if matches!(
+                        op.kind,
+                        OperationKind::Evaluate
+                            | OperationKind::Write
+                            | OperationKind::Assign
+                            | OperationKind::Retype
+                    ) {
+                        self.attach_denial(effects, &op.source, op.block);
+                    }
                     let id = match op.site {
                         Some(Site::Expression(id)) => Some(id),
                         _ => None,
@@ -256,6 +266,7 @@ impl Graph {
             };
             self.operations.push(entry);
             if let Some((access, block, store)) = attached {
+                self.attach_denial(effects, &access.range, block);
                 let note = effects.notes.remove(&access.range);
                 self.operations.push(GraphEntry::Access {
                     access,
@@ -273,6 +284,14 @@ impl Graph {
                         note: None,
                     }));
             }
+        }
+    }
+
+    fn attach_denial(&mut self, effects: &mut Effects, range: &Range<u32>, block: BlockId) {
+        if self.reachable(block)
+            && let Some(error) = effects.denied.remove(range)
+        {
+            self.denied.push(error);
         }
     }
 
@@ -371,6 +390,7 @@ impl Graph {
             inline: false,
             function: None,
             readiness: Readiness::default(),
+            denied: Vec::new(),
             captures: Vec::new(),
             runtime_jumps: Vec::new(),
             back_edges: HashSet::new(),

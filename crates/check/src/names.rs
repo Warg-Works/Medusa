@@ -877,7 +877,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                     } else {
                                         TypeState::Later("M6")
                                     };
-                                    self.bind_pattern(target, state, true);
+                                    self.bind_pattern(target, state, true, None);
                                 } else if let Some(iterable) = parts.next().filter(|iterable| {
                                     !matches!(iterable.kind(), Suite | Error)
                                         && !has_syntax_error(*iterable, self.syntax_errors)
@@ -892,6 +892,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                         target,
                                         TypeState::Failed(Failure::Syntax),
                                         false,
+                                        None,
                                     );
                                 }
                             }
@@ -1033,7 +1034,12 @@ impl<'a, 'b> Body<'a, 'b> {
                     frame.path.start_iteration(self);
                     self.block = frame.path.end.unwrap_or_else(|| self.graph.detached());
                 }
-                self.bind_pattern(pattern.target, state, frame.node.kind() == NodeKind::Clause);
+                self.bind_pattern(
+                    pattern.target,
+                    state,
+                    frame.node.kind() == NodeKind::Clause,
+                    Some(iterable),
+                );
             }
             let child = frame.children.next();
             if let Some(postfix) = &mut frame.postfix {
@@ -1359,7 +1365,13 @@ impl<'a, 'b> Body<'a, 'b> {
         site
     }
 
-    fn bind_pattern(&mut self, pattern: Node<'a>, state: TypeState, initialized: bool) {
+    fn bind_pattern(
+        &mut self,
+        pattern: Node<'a>,
+        state: TypeState,
+        initialized: bool,
+        iterable: Option<Node<'a>>,
+    ) {
         let mut pending = vec![(pattern, state)];
         while let Some((node, state)) = pending.pop() {
             match node.kind() {
@@ -1374,6 +1386,9 @@ impl<'a, 'b> Body<'a, 'b> {
                         {
                             binding.state = state.clone();
                             self.save_binding_use(name, state);
+                            if let Some(iterable) = iterable {
+                                self.access.iterations.insert(name.range().start, iterable);
+                            }
                             if initialized {
                                 self.access.initialized.insert(name.range().start);
                             }
@@ -2652,6 +2667,11 @@ impl<'a, 'b> Body<'a, 'b> {
                 _ => None,
             };
             let origin = binding.origin.map(|origin| origin.range().start);
+            if let Some(origin) = binding.origin {
+                self.access
+                    .assignment_targets
+                    .insert(name.range().start, origin);
+            }
             let state = write_later.map_or_else(|| binding.state.clone(), TypeState::Later);
             let site = self.save_binding_use(name, state);
             if pending_retype.is_none() {

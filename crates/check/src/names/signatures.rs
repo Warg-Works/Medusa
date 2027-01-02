@@ -238,7 +238,11 @@ impl<'a> Body<'a, '_> {
                 Passing::Variadic => parameter.ty.map(|ty| self.types.apply("slice", [ty])),
                 _ => parameter.ty,
             };
-            self.declare(name, BindingKind::Fixed, ty);
+            if self.declare(name, BindingKind::Fixed, ty) {
+                self.access
+                    .parameters
+                    .insert(name.range().start, parameter.access);
+            }
             if parameter.failed_type
                 && let Some(binding) = self.declared_here(name)
             {
