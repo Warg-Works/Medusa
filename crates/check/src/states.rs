@@ -115,7 +115,9 @@ impl Gaps {
 
     fn add(&mut self, state: TypeState, range: &Range<u32>, recovering: bool) {
         match state {
-            TypeState::Missing if !recovering => self.ranges.push(range.clone()),
+            TypeState::Missing | TypeState::Open(_) if !recovering => {
+                self.ranges.push(range.clone())
+            }
             TypeState::Failed(Failure::Unreported) => self.ranges.push(range.clone()),
             _ => {}
         }

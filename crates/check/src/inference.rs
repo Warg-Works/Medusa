@@ -54,6 +54,7 @@ pub(super) enum Shape {
     Generator(TypeState),
     Slice(TypeState, Pending),
     DictionaryKey(Pending),
+    DictionaryLiteral,
 }
 
 impl Shape {
@@ -64,7 +65,7 @@ impl Shape {
             | Self::Dict(_, value, _)
             | Self::Generator(value)
             | Self::Slice(value, _) => std::slice::from_ref(value),
-            Self::DictionaryKey(_) => &[],
+            Self::DictionaryKey(_) | Self::DictionaryLiteral => &[],
         }
     }
 }
@@ -340,6 +341,25 @@ impl<'a, 'b> Inference<'a, 'b> {
 
     pub(super) fn shape(&self, pending: Pending) -> Option<&Shape> {
         self.variables[self.root(pending).index].shape.as_ref()
+    }
+
+    /// These forms have a length before any of their items have a type.
+    pub(super) fn has_length(&self, pending: Pending) -> bool {
+        self.list(pending).is_some()
+            || matches!(
+                self.collection_kind(pending),
+                Some(OpenItems::Set | OpenItems::Dictionary(..))
+            )
+            || matches!(
+                self.shape(pending),
+                Some(
+                    Shape::Tuple(_)
+                        | Shape::Items("list" | "set", ..)
+                        | Shape::Slice(..)
+                        | Shape::Dict(..)
+                        | Shape::DictionaryLiteral
+                )
+            )
     }
 
     pub(super) fn element_shape(&self, pending: Pending) -> Option<Pending> {
@@ -851,7 +871,7 @@ impl<'a, 'b> Inference<'a, 'b> {
                                 Shape::Generator(_) => Part::Build(input, "generator", 1),
                                 Shape::Slice(..) => Part::Build(input, "slice", 1),
                                 Shape::Value(_) => Part::Build(input, "", 1),
-                                Shape::DictionaryKey(_) => return None,
+                                Shape::DictionaryKey(_) | Shape::DictionaryLiteral => return None,
                             };
                             let parts = match shape {
                                 Shape::Items(_, items, _) => std::slice::from_ref(items.first()?),
@@ -1280,11 +1300,36 @@ impl<'a, 'b> Inference<'a, 'b> {
         labels
     }
 
+    /// Edges from an open input to the values and checks waiting for it.
+    fn waiting_edges(&self) -> Vec<Vec<usize>> {
+        let mut edges = vec![Vec::new(); self.variables.len()];
+        for (index, var) in self.variables.iter().enumerate() {
+            if var.parent != index || var.failure.is_some() {
+                continue;
+            }
+            for action in &var.waiting {
+                let dependent = match *action {
+                    Ready::Append { receiver, .. } => receiver,
+                    Ready::Operation { output, .. } => output,
+                };
+                let dependent = self.root(dependent);
+                if self.known(dependent).is_none()
+                    && !self.failed(dependent)
+                    && self.stopped(dependent).is_none()
+                {
+                    edges[index].push(dependent.index);
+                }
+            }
+        }
+        edges
+    }
+
     pub(super) fn publish(&mut self, source: &Arc<Source>, checked: &mut Checked) -> bool {
         let mut parents = vec![Vec::new(); self.variables.len()];
         let mut children = vec![None; self.variables.len()];
         let mut later = vec![None; self.variables.len()];
         let mut work = VecDeque::new();
+        let waiting = self.waiting_edges();
         for (index, var) in self.variables.iter().enumerate() {
             if index != var.parent || var.failure.is_some() {
                 continue;
@@ -1305,7 +1350,12 @@ impl<'a, 'b> Inference<'a, 'b> {
         }
         // A later use of an inner list also leaves its still-open outer lists undecided.
         while let Some(index) = work.pop_front() {
-            for next in parents[index].iter().copied().chain(children[index]) {
+            for next in parents[index]
+                .iter()
+                .copied()
+                .chain(children[index])
+                .chain(waiting[index].iter().copied())
+            {
                 let pending = Pending {
                     index: next,
                     element: false,
@@ -1336,8 +1386,39 @@ impl<'a, 'b> Inference<'a, 'b> {
             }
         }
         let mut messages = Vec::new();
+        // A dependency cycle has no leaf. Explain it once at its first unresolved value.
+        let mut in_cycle = vec![false; self.variables.len()];
+        for cycle in waiting_cycles(&waiting, &later) {
+            for &index in &cycle {
+                in_cycle[index] = true;
+            }
+            if cycle.iter().any(|&index| self.variables[index].reported) {
+                continue;
+            }
+            let first = cycle
+                .into_iter()
+                .filter_map(|index| {
+                    let name = labels[index];
+                    let (origin, kind) = match &self.variables[index].kind {
+                        VariableKind::List { .. } => {
+                            (origins[index].iter().min_by_key(|at| at.start), None)
+                        }
+                        VariableKind::Collection { origin, kind, .. } => {
+                            (Some(origin), Some(*kind))
+                        }
+                        _ => return None,
+                    };
+                    let place = name.map(|name| name.range()).or_else(|| origin.cloned())?;
+                    Some((place, name, kind))
+                })
+                .min_by_key(|(place, ..)| place.start);
+            messages.extend(first);
+        }
         // A list waiting on another part has no independent hole to report.
         for (index, var) in self.variables.iter().enumerate() {
+            if in_cycle[index] {
+                continue;
+            }
             if index == var.parent
                 && var.failure.is_none()
                 && !var.reported
@@ -1403,6 +1484,53 @@ impl<'a, 'b> Inference<'a, 'b> {
         self.final_modules = later;
         unresolved
     }
+}
+
+/// Find strongly connected groups without recursing through the source's dependency chain.
+fn waiting_cycles(edges: &[Vec<usize>], later: &[Option<&str>]) -> Vec<Vec<usize>> {
+    let mut reverse = vec![Vec::new(); edges.len()];
+    let mut seen: Vec<_> = later.iter().map(Option::is_some).collect();
+    for (from, next) in edges.iter().enumerate() {
+        for &to in next {
+            reverse[to].push(from);
+        }
+    }
+    let mut order = Vec::new();
+    let mut work = Vec::new();
+    for root in 0..edges.len() {
+        if seen[root] || edges[root].is_empty() {
+            continue;
+        }
+        work.push((root, false));
+        while let Some((node, finished)) = work.pop() {
+            if finished {
+                order.push(node);
+            } else if !std::mem::replace(&mut seen[node], true) {
+                work.push((node, true));
+                work.extend(edges[node].iter().map(|&next| (next, false)));
+            }
+        }
+    }
+    for node in &order {
+        seen[*node] = false;
+    }
+    let mut cycles = Vec::new();
+    let mut group = Vec::new();
+    let mut visit = Vec::new();
+    for root in order.into_iter().rev() {
+        visit.push(root);
+        while let Some(node) = visit.pop() {
+            if !std::mem::replace(&mut seen[node], true) {
+                group.push(node);
+                visit.extend(reverse[node].iter().copied());
+            }
+        }
+        if group.len() > 1 || (group.len() == 1 && edges[root].contains(&root)) {
+            cycles.push(std::mem::take(&mut group));
+        }
+        group.clear();
+    }
+    cycles
 }
 
 impl<'a> Variable<'a> {

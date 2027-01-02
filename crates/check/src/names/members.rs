@@ -655,6 +655,22 @@ impl<'a> Postfix<'a> {
             self.ty = None;
             return;
         }
+        if link.prelude
+            && self.member.is_none()
+            && link.part.kind() == NodeKind::Arguments
+            && self.base.text() == "len"
+            && let [value] = values.as_slice()
+            && let TypeState::Open(input) = body.type_state(*value)
+            && body.inference.has_length(input)
+        {
+            self.ty = if body.prelude_arguments(self.chain) {
+                Some(ValueType::I64)
+            } else {
+                body.carry_failure(self.chain, link.part);
+                None
+            };
+            return;
+        }
         if link.part.kind() == NodeKind::Arguments
             && let Some(input) = receiver
             && let Some(member) = self.member

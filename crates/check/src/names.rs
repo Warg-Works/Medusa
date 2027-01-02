@@ -2201,7 +2201,11 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         let shape = self
             .open_collection_shape(node, &values)
-            .or_else(|| self.join_value_parts(&peers));
+            .or_else(|| self.join_value_parts(&peers))
+            .or_else(|| {
+                (node.kind() == NodeKind::Dict)
+                    .then_some(crate::inference::Shape::DictionaryLiteral)
+            });
         let late_expected = expected.cloned();
         let peer_clash = match node.kind() {
             NodeKind::Conditional => matches!(values.as_slice(), [first, test, last]
