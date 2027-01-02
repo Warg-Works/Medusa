@@ -495,7 +495,7 @@ impl<'a> Body<'a, '_> {
                 return self.type_state(node).answer();
             }
         }
-        self.type_with_contract(node, Some(peer))
+        self.type_with_expected(node, Some(peer), super::context::ExpectedFrom::Peer)
     }
 
     pub(super) fn select_literal(&mut self, node: Node<'_>, expected: &Expected) {

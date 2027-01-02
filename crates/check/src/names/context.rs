@@ -19,6 +19,13 @@ pub(super) struct Expected {
     pub(super) origin: Option<Range<u32>>,
 }
 
+/// Whether a candidate type comes from a placement contract or a neighbouring value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExpectedFrom {
+    Place,
+    Peer,
+}
+
 /// Arithmetic selects its direct operands with knowledge of the other operand.
 #[derive(Clone)]
 pub(super) enum Direct {

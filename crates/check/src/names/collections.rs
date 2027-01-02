@@ -3,7 +3,7 @@
 use super::{
     Body,
     arithmetic::numeric,
-    context::{Direct, Expected},
+    context::{Direct, Expected, ExpectedFrom},
     deferred::MessageType,
     indexing::dictionary,
     nodes,
@@ -313,7 +313,7 @@ impl<'a> Body<'a, '_> {
             return false;
         }
         for (input, ty) in contracts {
-            self.apply_open_context(input, &ty, place.clone());
+            self.apply_open_context(input, &ty, place.clone(), ExpectedFrom::Peer);
         }
         true
     }
@@ -327,17 +327,17 @@ impl<'a> Body<'a, '_> {
         let context = expected
             .and_then(|expected| {
                 dictionary(self.types, &expected.ty)
-                    .map(|(_, value)| (value, expected.origin.clone()))
+                    .map(|(_, value)| (value, expected.origin.clone(), ExpectedFrom::Place))
             })
             .or_else(|| {
                 items().find_map(|item| match self.type_state(item) {
-                    TypeState::Known(ty) => Some((ty, Some(item.range()))),
+                    TypeState::Known(ty) => Some((ty, Some(item.range()), ExpectedFrom::Peer)),
                     _ => None,
                 })
             });
-        if let Some((ty, origin)) = context {
+        if let Some((ty, origin, from)) = context {
             for item in items() {
-                self.apply_list_context(item, &ty, origin.clone());
+                self.apply_value_evidence(item, &ty, origin.clone(), from);
             }
         } else {
             self.join_value_parts(&items().collect::<Vec<_>>());
@@ -896,6 +896,11 @@ impl<'a> Body<'a, '_> {
         origin: Option<Range<u32>>,
     ) -> Option<ValueType> {
         let items = items.into_iter();
+        let from = if expected.is_some() {
+            ExpectedFrom::Place
+        } else {
+            ExpectedFrom::Peer
+        };
         let first = items.clone().next()?;
         let (ty, origin) = if let Some(expected) = expected {
             (*expected, origin.or_else(|| Some(first.range())))
@@ -911,7 +916,7 @@ impl<'a> Body<'a, '_> {
                 }
                 return None;
             }
-            let actual = self.type_for_contract(item, &ty)?;
+            let actual = self.type_with_expected(item, Some(&ty), from).ok()?;
             if !self.types.same(actual, ty) {
                 self.item_error(owner, item, &ty, &actual, origin);
                 return None;
@@ -970,11 +975,16 @@ impl<'a> Body<'a, '_> {
         } else {
             return expected.map(|_| self.types.list(self.types.open_part()));
         };
+        let from = if supplied.is_some() {
+            ExpectedFrom::Place
+        } else {
+            ExpectedFrom::Peer
+        };
         for item in nodes(literal) {
             if !self.literal_context(item, Some(&element)) {
                 return None;
             }
-            let actual = self.type_for_contract(item, &element)?;
+            let actual = self.type_with_expected(item, Some(&element), from).ok()?;
             if !self.types.same(actual, element) {
                 self.item_error(literal, item, &element, &actual, origin);
                 return None;

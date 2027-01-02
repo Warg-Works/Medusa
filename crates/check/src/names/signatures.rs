@@ -313,8 +313,39 @@ impl<'a> Body<'a, '_> {
         expected: &ValueType,
         origin: Option<Range<u32>>,
     ) {
+        self.apply_value_evidence(node, expected, origin, super::context::ExpectedFrom::Place);
+    }
+
+    pub(super) fn apply_value_evidence(
+        &mut self,
+        node: Node<'_>,
+        expected: &ValueType,
+        origin: Option<Range<u32>>,
+        from: super::context::ExpectedFrom,
+    ) {
         if let TypeState::Open(pending) = self.type_state(node) {
-            self.apply_open_context(pending, expected, origin.unwrap_or_else(|| node.range()));
+            self.apply_open_context(
+                pending,
+                expected,
+                origin.unwrap_or_else(|| node.range()),
+                from,
+            );
+        }
+    }
+
+    fn collection_peer(&self, ty: &ValueType) -> bool {
+        self.types.list_element(ty).is_some()
+            || self.types.has_head(ty, "set")
+            || self.types.dictionary_parts(ty).is_some()
+    }
+
+    /// A wider place can supply an item type only if it has a single collection form.
+    fn exact_item_contract(&self, ty: ValueType) -> Option<ValueType> {
+        use crate::types::RuleParts;
+        match self.types.rule_parts(&ty) {
+            RuleParts::Plain if self.types.refinement_base(&ty).is_none() => Some(ty),
+            RuleParts::Option(item) if self.collection_peer(&item) => Some(item),
+            _ => None,
         }
     }
 
@@ -323,8 +354,12 @@ impl<'a> Body<'a, '_> {
         input: crate::inference::Pending,
         expected: &ValueType,
         place: Range<u32>,
+        from: super::context::ExpectedFrom,
     ) {
         use crate::inference::Shape;
+        if from == super::context::ExpectedFrom::Peer && !self.collection_peer(expected) {
+            return;
+        }
         let mut work = vec![(input, *expected)];
         let mut seen = HashSet::new();
         while let Some((input, ty)) = work.pop() {
@@ -332,12 +367,16 @@ impl<'a> Body<'a, '_> {
                 continue;
             }
             if let Some(Shape::DictionaryKey(owner)) = self.inference.shape(input) {
-                self.inference
-                    .give_dictionary_key(*owner, ty, place.clone());
+                if let Some(ty) = self.exact_item_contract(ty) {
+                    self.inference
+                        .give_dictionary_key(*owner, ty, place.clone());
+                }
                 continue;
             }
             if let Some(owner) = self.inference.contextual_element_owner(input) {
-                self.inference.give_element(owner, ty, place.clone());
+                if let Some(ty) = self.exact_item_contract(ty) {
+                    self.inference.give_element(owner, ty, place.clone());
+                }
                 continue;
             }
             let ty = self.wrapped_collection_contract(input, &ty).unwrap_or(ty);
@@ -463,6 +502,15 @@ impl<'a> Body<'a, '_> {
         node: Node<'a>,
         expected: Option<&ValueType>,
     ) -> CheckResult {
+        self.type_with_expected(node, expected, super::context::ExpectedFrom::Place)
+    }
+
+    pub(super) fn type_with_expected(
+        &mut self,
+        node: Node<'a>,
+        expected: Option<&ValueType>,
+        from: super::context::ExpectedFrom,
+    ) -> CheckResult {
         if self.has_failure(node) {
             return self.type_state(node).answer();
         }
@@ -477,7 +525,7 @@ impl<'a> Body<'a, '_> {
         {
             self.remember(node, ty);
         }
-        self.apply_list_context(node, expected, None);
+        self.apply_value_evidence(node, expected, None, from);
         if let TypeState::Known(ty) = self.type_state(node) {
             return Ok(self.fit_type(
                 node,

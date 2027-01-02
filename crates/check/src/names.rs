@@ -2251,16 +2251,21 @@ impl<'a, 'b> Body<'a, 'b> {
             }),
             _ => return,
         };
+        use context::ExpectedFrom::{Peer, Place};
         let context = match inherited {
-            Some(ty) => Some((ty, expected.and_then(|expected| expected.origin.clone()))),
+            Some(ty) => Some((
+                ty,
+                expected.and_then(|expected| expected.origin.clone()),
+                Place,
+            )),
             None => peers.clone().find_map(|peer| match self.type_state(peer) {
-                TypeState::Known(ty) => Some((ty, Some(peer.range()))),
+                TypeState::Known(ty) => Some((ty, Some(peer.range()), Peer)),
                 _ => None,
             }),
         };
-        if let Some((ty, origin)) = context {
+        if let Some((ty, origin, from)) = context {
             for value in &mut peers {
-                self.apply_list_context(value, &ty, origin.clone());
+                self.apply_value_evidence(value, &ty, origin.clone(), from);
             }
         }
     }
@@ -2433,7 +2438,12 @@ impl<'a, 'b> Body<'a, 'b> {
                             );
                             return;
                         }
-                        self.apply_open_context(list, actual, site.unwrap_or_else(|| name.range()));
+                        self.apply_open_context(
+                            list,
+                            actual,
+                            site.unwrap_or_else(|| name.range()),
+                            context::ExpectedFrom::Place,
+                        );
                         if let Some(expected) = self.inference.known(list) {
                             match self.place_rule(actual, &expected, false) {
                                 rules::Rule::Local => {}
@@ -2757,12 +2767,13 @@ impl<'a, 'b> Body<'a, 'b> {
             && let Some(ty) = &ty
         {
             if let Some(shape) = self.inference.stored_element(receiver) {
-                self.apply_open_context(shape, ty, value.range());
+                // This argument supplies the contract of the list's existing item.
+                self.apply_open_context(shape, ty, value.range(), context::ExpectedFrom::Place);
             }
             if (self.types.is_option(ty) || self.types.is_union(ty))
                 && let Some(element) = self.inference.element(receiver)
             {
-                self.apply_open_context(element, ty, value.range());
+                self.apply_open_context(element, ty, value.range(), context::ExpectedFrom::Place);
                 if let Some(expected) = self.inference.known(element)
                     && matches!(self.place_rule(ty, &expected, false), rules::Rule::Later(_))
                 {

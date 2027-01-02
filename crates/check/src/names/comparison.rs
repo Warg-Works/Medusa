@@ -128,10 +128,20 @@ impl<'a> Body<'a, '_> {
         if matches!(operator.first.text(), "==" | "!=") {
             match (self.type_state(left), self.type_state(right)) {
                 (TypeState::Known(ty), TypeState::Open(_)) => {
-                    self.apply_list_context(right, &ty, Some(left.range()));
+                    self.apply_value_evidence(
+                        right,
+                        &ty,
+                        Some(left.range()),
+                        super::context::ExpectedFrom::Peer,
+                    );
                 }
                 (TypeState::Open(_), TypeState::Known(ty)) => {
-                    self.apply_list_context(left, &ty, Some(right.range()));
+                    self.apply_value_evidence(
+                        left,
+                        &ty,
+                        Some(right.range()),
+                        super::context::ExpectedFrom::Peer,
+                    );
                 }
                 _ => {}
             }

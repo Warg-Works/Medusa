@@ -86,6 +86,8 @@ impl<'a> Body<'a, '_> {
         expected: Option<&Expected>,
     ) -> Option<ValueType> {
         let values = || match_values(node);
+        use super::context::ExpectedFrom::{Peer, Place};
+        let from = if expected.is_some() { Place } else { Peer };
         let context = self.peer_type(values());
         let expected = expected.map(|expected| &expected.ty).or(context.as_ref());
         let mut first: Option<(Node<'_>, ValueType)> = None;
@@ -96,7 +98,7 @@ impl<'a> Body<'a, '_> {
             if self.has_failure(value) || !self.literal_context(value, expected) {
                 return None;
             }
-            let ty = self.type_with_contract(value, expected).ok()?;
+            let ty = self.type_with_expected(value, expected, from).ok()?;
             if let Some((earlier, earlier_ty)) = &first {
                 if !self.types.same(ty, *earlier_ty) {
                     if self.types.applied_generic_alias(earlier_ty)
