@@ -146,7 +146,7 @@ fn unpacking_takes_all_parts() {
 fn paths_that_took_different_parts_both_count() {
     let value = rejects(
         &function(&format!(
-            "{P}\nif c:\n    w = ‹moved|p.tag›\nelse:\n    pass\nq = «p»"
+            "{P}\nif ‹when true|c›:\n    w = ‹moved|p.tag›\nelse:\n    pass\nq = «p»"
         )),
         "M3101",
         &["moved", "when true"],
