@@ -244,6 +244,7 @@ impl<'a> Body<'a, '_> {
                     name,
                     parameter.access,
                     ty,
+                    Some(parameter.annotation),
                     parameter.passing == Passing::Variadic,
                 );
             }

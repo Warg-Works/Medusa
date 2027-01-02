@@ -565,6 +565,18 @@ impl<'a> TypeNames<'a> {
         Some(*result)
     }
 
+    pub(super) fn callable_access(&self, ty: ValueType) -> Option<&'static str> {
+        let table = self.table.borrow();
+        let Form::Callable(head, _, _) = table.form(ty) else {
+            return None;
+        };
+        match head.split_whitespace().next() {
+            Some("owned") => Some("owned"),
+            Some("write") => Some("write"),
+            _ => None,
+        }
+    }
+
     /// `write` before a slice's item says how it may be reached, not what a copy of it is.
     pub(super) fn without_write(&self, ty: ValueType) -> ValueType {
         let table = self.table.borrow();

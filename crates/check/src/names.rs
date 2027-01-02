@@ -1286,14 +1286,14 @@ impl<'a, 'b> Body<'a, 'b> {
                         if name.text() == "_" {
                             continue;
                         }
-                        let ty = nodes(parameter)
-                            .find(|node| node.kind() != Attribute)
-                            .and_then(|annotation| self.types.annotation(annotation));
+                        let annotation = nodes(parameter).find(|node| node.kind() != Attribute);
+                        let ty =
+                            annotation.and_then(|annotation| self.types.annotation(annotation));
                         let word = words(parameter)
                             .next()
                             .filter(|word| word.text() != name.text());
                         let variadic = tokens(parameter).any(|token| token.text() == "*");
-                        self.record_parameter(node, name, word, ty, variadic);
+                        self.record_parameter(node, name, word, ty, annotation, variadic);
                         // For closures and recovered headers, keep the first binding.
                         let scope = self.scopes.last_mut().expect("function scope");
                         scope.entry(name.text()).or_insert(Binding {

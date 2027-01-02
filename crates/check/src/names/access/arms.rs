@@ -47,9 +47,9 @@ pub(super) struct ArmPlace<'a> {
 }
 
 impl<'a> Lowering<'_, 'a, '_> {
-    pub(super) fn arm_places(&self, base: Node<'a>) -> Vec<ArmPlace<'a>> {
+    pub(super) fn arm_places(&self, base: Node<'a>) -> (Vec<ArmPlace<'a>>, Vec<usize>) {
         let Some(arms) = alternatives(base) else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let mut work: Vec<_> = arms
             .into_iter()
@@ -57,6 +57,7 @@ impl<'a> Lowering<'_, 'a, '_> {
             .map(|site| (site, Vec::new()))
             .collect();
         let mut places = Vec::new();
+        let mut leaves = Vec::new();
         while let Some((site, mut suffix)) = work.pop() {
             if let Some(place) = self.place(site) {
                 let mut arm = ArmPlace { site, place };
@@ -64,6 +65,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                     self.project_arms(std::slice::from_mut(&mut arm), base, part);
                 }
                 places.push(arm);
+                leaves.push(site.id());
             } else if site.kind() == NodeKind::Chain {
                 let mut parts = nodes(site);
                 let Some(head) = parts.next() else { continue };
@@ -82,10 +84,14 @@ impl<'a> Lowering<'_, 'a, '_> {
                 {
                     suffix[start..].reverse();
                     work.extend(arms.into_iter().rev().map(|site| (site, suffix.clone())));
+                } else {
+                    leaves.push(site.id());
                 }
+            } else {
+                leaves.push(site.id());
             }
         }
-        places
+        (places, leaves)
     }
 
     pub(super) fn project_arms(&self, places: &mut [ArmPlace<'a>], base: Node<'a>, part: Node<'a>) {
@@ -117,7 +123,8 @@ impl<'a> Lowering<'_, 'a, '_> {
             self.value(site, place, role);
             if let Some(after) = after
                 && let Some(access) = self.effects.values.get(&site.id())
-                && matches!(access.kind, "read" | "copy" | "change")
+                && (matches!(access.kind, "read" | "copy" | "change")
+                    || matches!(role, Use::InvokeOnce(_)))
             {
                 let access = self.effects.values.remove(&site.id()).expect("arm access");
                 self.effects.selections.insert(site.id());

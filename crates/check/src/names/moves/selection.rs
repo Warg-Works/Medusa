@@ -15,16 +15,16 @@ impl Moves<'_> {
         let mut state = self.entries[arm].clone()?;
         let arm_events = &self.events[arm];
         if arm == use_block {
-            for event in &arm_events[..use_at] {
-                self.apply(event, &mut state);
+            for at in 0..use_at {
+                self.apply(arm, at, &mut state);
             }
             return Some(state);
         }
 
         // The normal entry state of the arm already accounts for all paths before the choice.
         // Do not go around to a new evaluation of the receiver, or past the use we are checking.
-        for event in arm_events {
-            self.apply(event, &mut state);
+        for at in 0..arm_events.len() {
+            self.apply(arm, at, &mut state);
         }
         let mut states = HashMap::new();
         let mut work = VecDeque::new();
@@ -51,16 +51,16 @@ impl Moves<'_> {
         }
         while let Some(block) = work.pop_front() {
             let mut out = states[&block].clone();
-            for event in &self.events[block] {
-                self.apply(event, &mut out);
+            for at in 0..self.events[block].len() {
+                self.apply(block, at, &mut out);
             }
             for (to, _) in edges(self.exits[block]) {
                 push(to, &out, &mut states, &mut work);
             }
         }
         let mut state = states.remove(&use_block)?;
-        for event in &self.events[use_block][..use_at] {
-            self.apply(event, &mut state);
+        for at in 0..use_at {
+            self.apply(use_block, at, &mut state);
         }
         Some(state)
     }

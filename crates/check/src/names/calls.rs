@@ -657,6 +657,13 @@ impl<'a, 'b> Body<'a, 'b> {
         value: Option<super::callable_origins::CallableValue>,
         origin: Option<Token<'a>>,
     ) -> Option<Vec<Matched<'a, 'b>>> {
+        if let Some(access) = self.types.callable_access(*receiver) {
+            let use_ = match access {
+                "owned" => Use::InvokeOnce(*receiver),
+                _ => Use::Change,
+            };
+            self.access.call_receivers.insert(arguments.id(), use_);
+        }
         let declaration = value
             .and_then(super::callable_origins::CallableValue::function)
             .and_then(|id| self.signatures.get(&id))

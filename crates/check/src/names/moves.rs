@@ -239,6 +239,7 @@ enum Action<'a> {
     Initialize(Option<usize>, &'a Access),
     Leave(&'a ScopeExit),
     Use(&'a Access, Option<&'a Note>, Effect),
+    CallChoice { first: usize, skip_possible: bool },
 }
 
 /// Evaluation may leave a place alone, take it, or replace its contents.
@@ -442,6 +443,30 @@ impl<'a> Moves<'a> {
                     action: Action::DeclareEmpty,
                     selection: None,
                 }),
+                GraphEntry::CallChoice {
+                    block,
+                    accesses,
+                    choices,
+                } => {
+                    let steps = &mut events[*block];
+                    let first = steps.partition_point(|event| event.order < order - accesses);
+                    if steps[first..]
+                        .iter()
+                        .any(|event| matches!(event.action, Action::Use(_, _, Effect::Move(_))))
+                    {
+                        let skip_possible = *choices > steps.len() - first;
+                        steps.push(Event {
+                            binding: 0,
+                            place: 0,
+                            order,
+                            action: Action::CallChoice {
+                                first,
+                                skip_possible,
+                            },
+                            selection: None,
+                        });
+                    }
+                }
                 _ => {}
             }
         }
@@ -521,7 +546,32 @@ impl<'a> Moves<'a> {
         places.flat_map(move |place| self.neighbors[place].moves.iter().copied())
     }
 
-    fn apply(&self, event: &Event<'_>, state: &mut State) {
+    fn apply(&self, block: BlockId, at: usize, state: &mut State) {
+        let event = &self.events[block][at];
+        if let Action::CallChoice {
+            first,
+            skip_possible,
+        } = event.action
+        {
+            let mut joined = skip_possible.then(|| state.clone());
+            for alternative in &self.events[block][first..at] {
+                let mut out = state.clone();
+                self.apply_effect(alternative, &mut out);
+                if let Some(joined) = &mut joined {
+                    joined.merge(&out);
+                } else {
+                    joined = Some(out);
+                }
+            }
+            *state = joined.expect("a choice has a reachable alternative");
+        } else if event.selection.is_none()
+            || !matches!(event.action, Action::Use(_, _, Effect::Move(_)))
+        {
+            self.apply_effect(event, state);
+        }
+    }
+
+    fn apply_effect(&self, event: &Event<'_>, state: &mut State) {
         let id = event.binding;
         match event.action {
             Action::Reset => self.reset(id, state, false),
@@ -555,7 +605,7 @@ impl<'a> Moves<'a> {
                     }
                 }
             }
-            Action::Use(..) | Action::Leave(_) => {}
+            Action::Use(..) | Action::Leave(_) | Action::CallChoice { .. } => {}
         }
     }
 
@@ -609,8 +659,8 @@ impl<'a> Moves<'a> {
         while let Some(Reverse((_, block))) = work.pop() {
             queued[block] = false;
             let mut out = self.entries[block].as_ref().expect("reached block").clone();
-            for event in &self.events[block] {
-                self.apply(event, &mut out);
+            for at in 0..self.events[block].len() {
+                self.apply(block, at, &mut out);
             }
             for (to, _) in edges(self.exits[block]) {
                 let changed = if let Some(entry) = &mut self.entries[to] {
@@ -654,7 +704,7 @@ impl<'a> Moves<'a> {
                         active[id] = live;
                     }
                 }
-                self.apply(event, &mut state);
+                self.apply(block, at, &mut state);
             }
             self.find_missing_at_exit(block, end, &state, &mut missing_at_exit);
         }
@@ -913,7 +963,11 @@ impl Witness<'_> {
             .at(Span::new(source, at))
             .with_related("moved", Span::new(source, self.access.range.clone()));
         let cause = if self.earlier {
-            if let Some(Note::CopyInto {
+            if matches!(self.note, Some(Note::InvokeOnce(_))) {
+                format!(
+                    "An earlier pass through the loop called {moved}, and its type allows one call."
+                )
+            } else if let Some(Note::CopyInto {
                 local: Some(local), ..
             }) = self.note
             {
@@ -938,6 +992,8 @@ impl Witness<'_> {
                 "fields"
             };
             format!("Using {name} requires all its {parts}.")
+        } else if let Some(Note::InvokeOnce(ty)) = self.note {
+            format!("The type {ty} allows one call, and that call uses {moved} up.")
         } else if let (Some(Note::Call(callee)), Some(Note::Target { statement, value })) =
             (self.note, note)
             && value.contains(&self.access.range.start)
@@ -957,6 +1013,9 @@ impl Witness<'_> {
 
     fn help(&self, source: &Source, name: &str) -> String {
         match self.note {
+            Some(Note::InvokeOnce(_)) => {
+                format!("Use the result of the first call again, or give {name} a new value.")
+            }
             Some(Note::Generator) => "Create a new generator for each pass.".to_owned(),
             Some(Note::ExplicitCopy) => format!("Omit move to copy {name}."),
             Some(Note::CopyInto { statement, local })

@@ -211,6 +211,52 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         true
     }
 
+    pub(super) fn deny_indexed_call(&mut self, place: &Place) {
+        let name = self.place_spelling(place);
+        let root = self.text(&place.variable);
+        let mut error = self
+            .error("M3107", place, format!("Cannot call {name} inside {root}"))
+            .with_related(
+                "collection",
+                Span::new(self.body.source, place.variable.clone()),
+            )
+            .with_cause("The call uses the callable up, and indexing only lends it.");
+        if place.name.strip_prefix(root) == Some("[_]")
+            && place
+                .indexed_from
+                .is_some_and(|ty| self.body.types.list_element(&ty).is_some())
+            && self.may_change(place)
+            && self
+                .parameter_word(place)
+                .is_none_or(|word| word == Some("owned"))
+            && !self
+                .body
+                .access
+                .iterations
+                .contains_key(&place.variable.start)
+        {
+            error = error.with_help(format!("Use for h in move {root} to call each one."));
+        }
+        self.effects.denied.insert(place.at().clone(), error);
+    }
+
+    pub(super) fn deny_temporary_call(
+        &mut self,
+        args: Node<'a>,
+        at: Range<u32>,
+        collection: Range<u32>,
+    ) {
+        let owner = self.text(&collection).trim_end();
+        let value = self.text(&at).trim_end();
+        self.effects.postfix_denials.insert(
+            args.id(),
+            Diagnostic::error("M3107", format!("Cannot call {value} inside {owner}"))
+                .at(Span::new(self.body.source, at))
+                .with_related("collection", Span::new(self.body.source, collection))
+                .with_cause("The call uses the callable up, and indexing only lends it."),
+        );
+    }
+
     pub(super) fn deny_change(&mut self, place: &Place, whole: bool) {
         let Some(&iterable) = self.body.access.iterations.get(&place.variable.start) else {
             self.deny_parameter_change(place, whole);

@@ -217,12 +217,12 @@ fn collect_exits(
     types: &HashMap<ValueType, CleanupType>,
     out: &mut Vec<Exit>,
 ) {
-    for (events, entry) in moves.events.iter().zip(&moves.entries) {
+    for (block, (events, entry)) in moves.events.iter().zip(&moves.entries).enumerate() {
         let Some(mut state) = entry.clone() else {
             continue;
         };
         let mut pending = Vec::<(Range<u32>, Vec<Owner>)>::new();
-        for event in events {
+        for (at, event) in events.iter().enumerate() {
             let mut owners = Vec::new();
             let range = match event.action {
                 Action::Leave(exit) => {
@@ -277,7 +277,7 @@ fn collect_exits(
                     pending.push((range, owners));
                 }
             }
-            moves.apply(event, &mut state);
+            moves.apply(block, at, &mut state);
         }
         out.extend(pending.into_iter().map(|(range, mut owners)| {
             owners.sort_by_key(|(at, _)| Reverse(*at));

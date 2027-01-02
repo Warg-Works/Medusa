@@ -57,6 +57,7 @@ pub(super) enum Note {
         local: Option<Range<u32>>,
     },
     Call(Range<u32>),
+    InvokeOnce(Arc<str>),
     Target {
         statement: Range<u32>,
         value: Range<u32>,
@@ -79,6 +80,7 @@ pub(super) enum Use {
     Iterate,
     Inferred,
     Handover,
+    InvokeOnce(ValueType),
     Address { store: bool },
     Update,
 }
@@ -112,6 +114,7 @@ pub(super) struct Facts<'a> {
     pub(super) arguments: HashMap<usize, Use>,
     pub(super) formals: HashMap<usize, Token<'a>>,
     pub(super) methods: HashMap<usize, methods::Access>,
+    pub(super) call_receivers: HashMap<usize, Use>,
     pub(super) indices: HashMap<usize, TypeState>,
     pub(super) callees: HashMap<usize, u32>,
     pub(super) iterations: HashMap<u32, Node<'a>>,
@@ -126,6 +129,7 @@ struct ParameterAccess<'a> {
     function: Option<Token<'a>>,
     word: Option<&'static str>,
     ty: Option<ValueType>,
+    annotation: Option<Node<'a>>,
     variadic: bool,
     public: bool,
 }
@@ -150,7 +154,9 @@ pub(super) struct Effects {
     pub(super) unpacked: HashMap<usize, Vec<Access>>,
     pub(super) writes: HashMap<usize, (Access, bool)>,
     pub(super) postfix: HashMap<usize, Access>,
+    pub(super) postfix_denials: HashMap<usize, report::Diagnostic>,
     pub(super) selected_postfix: HashMap<usize, Vec<(usize, Access)>>,
+    pub(super) call_choices: HashMap<usize, Vec<usize>>,
     pub(super) selections: HashSet<usize>,
     pub(super) dependencies: HashMap<usize, Vec<Dependency>>,
     pub(super) value_references: HashMap<usize, ValueReference>,
@@ -177,6 +183,7 @@ struct Place {
     variable: Range<u32>,
     name: String,
     ty: Option<ValueType>,
+    indexed_from: Option<ValueType>,
     destructor: Option<Note>,
     arm: Option<(Range<u32>, String)>,
 }
@@ -222,6 +229,7 @@ impl<'a> Body<'a, '_> {
         name: Token<'a>,
         word: Option<Token<'a>>,
         ty: Option<ValueType>,
+        annotation: Option<Node<'a>>,
         variadic: bool,
     ) {
         self.access
@@ -239,6 +247,7 @@ impl<'a> Body<'a, '_> {
                     _ => None,
                 },
                 ty,
+                annotation,
                 variadic,
                 public: tokens(function).any(|token| token.text() == "public")
                     || nodes(function)
@@ -693,12 +702,13 @@ impl<'a> Lowering<'_, 'a, '_> {
             variable,
             name: node.text().to_owned(),
             ty: self.body.type_state(node).answer().ok(),
+            indexed_from: None,
             destructor: None,
             arm: None,
         })
     }
 
-    fn value(&mut self, node: Node<'a>, mut place: Place, role: Use) {
+    fn value(&mut self, node: Node<'a>, place: Place, role: Use) {
         let ty = if place.arm.is_some() {
             place.ty
         } else {
@@ -730,7 +740,7 @@ impl<'a> Lowering<'_, 'a, '_> {
             self.effects.unpacked.insert(node.id(), accesses);
             return;
         }
-        let mut kind = match role {
+        let kind = match role {
             Use::Address { store } => {
                 if store {
                     let kind = place.write_kind(role);
@@ -784,6 +794,7 @@ impl<'a> Lowering<'_, 'a, '_> {
             }
             Use::Copy => "copy",
             Use::Move => "move",
+            Use::InvokeOnce(_) => "move",
             Use::Iterate => {
                 if ty.is_some_and(|ty| self.body.types.has_head(&ty, "generator")) {
                     "move"
@@ -801,26 +812,58 @@ impl<'a> Lowering<'_, 'a, '_> {
                 }
             }
         };
-        if kind == "move"
+        let ty = match role {
+            Use::InvokeOnce(ty) => Some(ty),
+            _ => ty,
+        };
+        let kind = if kind == "move"
             && let Some(ty) = ty
         {
-            if place.destructor.is_none() && self.deny_take(&place, ty, false) {
-                kind = "read";
-            }
-            let note = if place.destructor.is_some() {
-                place.destructor.take()
-            } else if self.body.types.has_head(&ty, "generator") {
-                Some(Note::Generator)
-            } else if matches!(role, Use::Move) && self.copyable(ty) {
-                Some(Note::ExplicitCopy)
+            self.consume(&place, ty, role)
+        } else {
+            kind
+        };
+        self.effects.values.insert(node.id(), place.access(kind));
+    }
+
+    fn consume(&mut self, place: &Place, ty: ValueType, role: Use) -> &'static str {
+        if place.destructor.is_none() {
+            let denied = if matches!(role, Use::InvokeOnce(_)) && place.name.contains("[_]") {
+                self.deny_indexed_call(place);
+                true
             } else {
-                None
+                self.deny_take(place, ty, false)
             };
-            if let Some(note) = note {
-                self.effects.notes.insert(place.at().clone(), note);
+            if denied {
+                return "read";
             }
         }
-        self.effects.values.insert(node.id(), place.access(kind));
+        let note = if place.destructor.is_some() {
+            place.destructor.clone()
+        } else if matches!(role, Use::InvokeOnce(_)) {
+            let written = self
+                .body
+                .access
+                .parameters
+                .get(&place.variable.start)
+                .filter(|parameter| place.name == parameter.name.text())
+                .and_then(|parameter| parameter.annotation)
+                .filter(|annotation| annotation.kind() == NodeKind::FunctionType);
+            Some(Note::InvokeOnce(written.map_or_else(
+                || self.body.types.display(&ty),
+                |annotation| Arc::from(annotation.text()),
+            )))
+        } else if self.body.types.has_head(&ty, "generator") {
+            Some(Note::Generator)
+        } else if matches!(role, Use::Move) && self.copyable(ty) {
+            Some(Note::ExplicitCopy)
+        } else {
+            None
+        };
+        if let Some(note) = note {
+            self.effects.notes.insert(place.at().clone(), note);
+        }
+        "move"
     }
 
     fn assignment_notes(&mut self, node: Node<'a>) {
@@ -886,10 +929,10 @@ impl<'a> Lowering<'_, 'a, '_> {
         let mut parts = nodes(node).peekable();
         let Some(base) = parts.next() else { return };
         let mut place = self.place(base);
-        let mut arms = if place.is_none() {
+        let (mut arms, mut leaves) = if place.is_none() {
             self.arm_places(base)
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let named = arms::unparenthesized(base);
         if parts
@@ -944,6 +987,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                     );
                     if slice {
                         temporary_collection = None;
+                        leaves.clear();
                         if let Some(source) = place.take() {
                             self.effects
                                 .postfix
@@ -966,7 +1010,6 @@ impl<'a> Lowering<'_, 'a, '_> {
                     }
                 }
                 NodeKind::Arguments => {
-                    temporary_collection = None;
                     if direct
                         && prelude
                         && parts.peek().is_none()
@@ -1023,22 +1066,46 @@ impl<'a> Lowering<'_, 'a, '_> {
                     }
                     let receiver = match self.body.access.methods.get(&part.id()) {
                         Some(methods::Access::Write) => Use::Change,
-                        _ => Use::Read,
+                        _ => self
+                            .body
+                            .access
+                            .call_receivers
+                            .get(&part.id())
+                            .copied()
+                            .unwrap_or(Use::Read),
                     };
                     if let Some(place) = place.take() {
-                        let kind = if matches!(receiver, Use::Change) {
-                            self.deny_change(&place, false);
-                            "change"
-                        } else {
-                            "read"
+                        let kind = match receiver {
+                            Use::Change => {
+                                self.deny_change(&place, false);
+                                "change"
+                            }
+                            Use::InvokeOnce(ty) => self.consume(&place, ty, receiver),
+                            _ => "read",
                         };
                         self.effects.postfix.insert(part.id(), place.access(kind));
+                    } else if let Some(collection) = temporary_collection.take()
+                        && matches!(receiver, Use::InvokeOnce(_))
+                    {
+                        self.deny_temporary_call(
+                            part,
+                            base.range().start..part.range().start,
+                            collection,
+                        );
+                    }
+                    if matches!(receiver, Use::InvokeOnce(_)) && !arms.is_empty() {
+                        self.effects.selections.extend(leaves.iter().copied());
+                        self.effects
+                            .call_choices
+                            .insert(part.id(), std::mem::take(&mut leaves));
                     }
                     self.use_arms(std::mem::take(&mut arms), node, receiver, Some(part.id()));
+                    leaves.clear();
                 }
                 _ => {
                     place = None;
                     arms.clear();
+                    leaves.clear();
                 }
             }
             direct = false;
@@ -1098,7 +1165,8 @@ impl<'a> Lowering<'_, 'a, '_> {
     fn index(&self, place: &mut Place, brackets: Node<'a>) {
         place.before_projection(self.body);
         let types = self.body.types;
-        if let Some(ty) = self.index_receiver(brackets)
+        let receiver = self.index_receiver(brackets);
+        if let Some(ty) = receiver
             && types.is_interned_tuple(&ty)
             && let Some(Known::Integer(index)) = nodes(brackets)
                 .next()
@@ -1111,6 +1179,7 @@ impl<'a> Lowering<'_, 'a, '_> {
         } else {
             place.name.push_str("[_]");
             place.ty = None;
+            place.indexed_from = receiver;
         }
         place.range.end = brackets.range().end;
     }

@@ -87,6 +87,12 @@ pub(super) enum GraphEntry {
         site: usize,
         block: BlockId,
     },
+    /// The delayed callable uses above this marker are alternatives, not a sequence.
+    CallChoice {
+        block: BlockId,
+        accesses: usize,
+        choices: usize,
+    },
     Access {
         access: Access,
         block: BlockId,
@@ -230,6 +236,7 @@ impl Graph {
             let mut unpacked = None;
             let mut selected = None;
             let mut select = None;
+            let mut call_choices = None;
             let attached = match &entry {
                 GraphEntry::Recorded(op) => {
                     if matches!(op.kind, OperationKind::Declare)
@@ -335,6 +342,12 @@ impl Graph {
                     found.map(|(access, store)| (access, op.block, store, ty))
                 }
                 GraphEntry::AfterPostfix { site, block } => {
+                    if self.reachable(*block)
+                        && let Some(error) = effects.postfix_denials.remove(site)
+                    {
+                        self.denied.push(error);
+                    }
+                    call_choices = effects.call_choices.remove(site);
                     selected = effects
                         .selected_postfix
                         .remove(site)
@@ -392,6 +405,7 @@ impl Graph {
                     }));
             }
             if let Some((arms, block)) = selected {
+                let first = self.operations.len();
                 self.operations
                     .extend(arms.into_iter().filter_map(|(site, access)| {
                         reachable_selections
@@ -405,6 +419,16 @@ impl Graph {
                                 selection: Some(site),
                             })
                     }));
+                if let Some(leaves) = call_choices {
+                    self.operations.push(GraphEntry::CallChoice {
+                        block,
+                        accesses: self.operations.len() - first,
+                        choices: leaves
+                            .iter()
+                            .filter(|site| reachable_selections.contains(site))
+                            .count(),
+                    });
+                }
             }
         }
     }
@@ -700,6 +724,7 @@ impl Graph {
                     | GraphEntry::Uninitialized { .. }
                     | GraphEntry::AfterPostfix { .. }
                     | GraphEntry::Select { .. }
+                    | GraphEntry::CallChoice { .. }
                     | GraphEntry::Access { .. }),
                 ) => {
                     self.operations.push(entry);
