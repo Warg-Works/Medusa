@@ -1,0 +1,17 @@
+fn table(size: int) -> list[list[int]]:
+    rows: list[list[int]] = []
+    for y in 0 to size:
+        row: list[int] = []
+        for x in 0 to size:
+            row.append(x * y)
+        rows.append(row)
+    return rows
+
+fn main():
+    rows = table(5)
+    for row in rows:
+        line = ""
+        for value in row:
+            line = line + $"{value} "
+        print(line.strip())
+    print(len(rows))

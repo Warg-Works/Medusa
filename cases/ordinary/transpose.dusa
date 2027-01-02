@@ -1,0 +1,15 @@
+fn transpose(grid: list[list[str]]) -> list[list[str]]:
+    result: list[list[str]] = []
+    for x in 0 to len(grid[0]):
+        column: list[str] = []
+        for y in 0 to len(grid):
+            column.append(grid[y][x].copy())
+        result.append(column)
+    return result
+
+fn main():
+    grid = [["a", "b"], ["c", "d"], ["e", "f"]]
+    turned = transpose(grid)
+    for row in turned:
+        print(" ".join(row))
+    print(grid[0][0])

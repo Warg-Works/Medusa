@@ -1,0 +1,16 @@
+fn main():
+    state = "idle"
+    steps = 0
+    coins = 0
+    while state != "done":
+        steps += 1
+        if state == "idle":
+            state = "paying"
+        elif state == "paying":
+            coins += 1
+            if coins == 3:
+                state = "serving"
+        elif state == "serving":
+            print("here you are")
+            state = "done"
+    print($"{steps} {coins} {state}")

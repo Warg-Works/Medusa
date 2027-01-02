@@ -1,0 +1,18 @@
+id = "OWN18"
+requirement = "FR-11"
+gate = 2
+level = ""
+
+# The second pass finds the name moved. A value given before the next pass makes it usable.
+[[run]]
+command = ["check", "main.dusa"]
+exit = 1
+stdout = ""
+codes = ["M3101"]
+at = ["main.dusa:4:17"]
+related = [["main.dusa:4:17"]]
+
+[[run]]
+command = ["check", "second.dusa"]
+stdout = ""
+codes = []

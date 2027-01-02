@@ -1,0 +1,5 @@
+fn bump(count: int):
+    count += 1
+
+fn main():
+    bump(1)

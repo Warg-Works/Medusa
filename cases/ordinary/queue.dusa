@@ -1,0 +1,12 @@
+fn main():
+    waiting = ["print", "scan", "copy"]
+    done: list[str] = []
+    while len(waiting) > 0:
+        job = waiting.remove(0)
+        if job == "scan" and "again" not in done:
+            done.append("again")
+            waiting.append(job)
+        else:
+            done.append(job)
+    for job in done:
+        print(job)

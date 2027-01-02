@@ -1,0 +1,12 @@
+FREEZING: int = 32
+
+fn fahrenheit(celsius: float) -> float:
+    return celsius * 9.0 / 5.0 + f64(FREEZING)
+
+fn main():
+    readings: list[tuple[int, float]] = []
+    for c in 0 to+ 100 step 20:
+        readings.append((c, fahrenheit(f64(c))))
+    for reading in readings:
+        celsius = reading[0]
+        print($"{celsius} = {reading[1]:.1f}")

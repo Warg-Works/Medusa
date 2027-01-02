@@ -1,0 +1,14 @@
+fn totals(numbers: list[int]) -> list[int]:
+    result: list[int] = []
+    total = 0
+    for number in numbers:
+        total += number
+        result.append(total)
+    return result
+
+fn main():
+    numbers = [3, 1, 4, 1, 5, 9, 2, 6]
+    running = totals(numbers)
+    for i in 0 to len(numbers):
+        print($"{numbers[i]} {running[i]}")
+    print(running[-1])

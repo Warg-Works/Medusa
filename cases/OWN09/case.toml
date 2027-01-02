@@ -1,0 +1,18 @@
+id = "OWN09"
+requirement = "FR-12"
+gate = 2
+level = ""
+
+[[run]]
+command = ["check", "main.dusa"]
+exit = 1
+stdout = ""
+stderr = ["error[M3106]: Cannot change parameter count", "--> main.dusa:2:5", "main.dusa:1:9", "help: Use write count", "help: Use copy count", "help: Use owned count"]
+
+[[run]]
+command = ["check", "main.dusa"]
+exit = 1
+stdout = ""
+codes = ["M3106"]
+at = ["main.dusa:2:5"]
+related = [["main.dusa:1:9"]]

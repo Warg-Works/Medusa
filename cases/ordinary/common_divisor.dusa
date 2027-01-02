@@ -1,0 +1,13 @@
+fn gcd(copy a: int, copy b: int) -> int:
+    while b != 0:
+        a, b = b, a % b
+    return a
+
+fn lcm(a: int, b: int) -> int:
+    return a // gcd(a, b) * b
+
+fn main():
+    x = 84
+    y = 36
+    print(gcd(x, y))
+    print(lcm(x, y))

@@ -65,7 +65,7 @@ pub fn said(source: &str) -> Vec<Said> {
 pub fn recorded(text: &str) -> Vec<(usize, &'static str, Option<String>)> {
     let source = Source::new(FILE, text);
     let parsed = syntax::parse(&source);
-    let mut found: Vec<_> = check::check(&source, &parsed)
+    let mut found: Vec<_> = check::types(&source, &parsed)
         .operations()
         .into_iter()
         .map(|o| (at_line(text, o.range.start as usize).0, o.kind, o.ty))

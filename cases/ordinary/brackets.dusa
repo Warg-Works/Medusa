@@ -1,0 +1,16 @@
+fn balanced(text: str) -> bool:
+    stack: list[char] = []
+    for c in chars(text):
+        if c == '(' or c == '[':
+            stack.append(c)
+        elif c == ')' or c == ']':
+            if len(stack) == 0:
+                return False
+            open = stack.remove(len(stack) - 1)
+            if (c == ')' and open != '(') or (c == ']' and open != '['):
+                return False
+    return len(stack) == 0
+
+fn main():
+    for text in ["([])", "(]", "(("]:
+        print(balanced(text))

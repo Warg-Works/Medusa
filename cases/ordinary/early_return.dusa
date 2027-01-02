@@ -1,0 +1,22 @@
+fn is_prime(n: int) -> bool:
+    if n < 2:
+        return False
+    d = 2
+    while d * d <= n:
+        if n % d == 0:
+            return False
+        d += 1
+    return True
+
+fn position(names: list[str], wanted: str) -> int:
+    for i in 0 to len(names):
+        if names[i] == wanted:
+            return i
+    return -1
+
+fn main():
+    for n in 1 to 30:
+        if is_prime(n):
+            print(n)
+    names = ["ann", "bo"]
+    print(position(names, "bo"))

@@ -1,0 +1,16 @@
+fn squares(limit: int) -> list[int]:
+    result: list[int] = []
+    for i in 0 to limit:
+        result.append(i * i)
+    return result
+
+fn even(numbers: list[int]) -> list[int]:
+    return [n for n in numbers if n % 2 == 0]
+
+fn main():
+    numbers = squares(12)
+    chosen = even(numbers)
+    for n in chosen:
+        print(n)
+    print(sum(chosen))
+    print(len(numbers))

@@ -1,0 +1,5 @@
+fn main():
+    name = "Ada"
+    for i in 0 to 2:
+        saved = name
+        name = "Grace"

@@ -1,0 +1,17 @@
+# No methods of dictionaries yet.
+fn sell(write stock: dict[str, int], item: str, count: int) -> bool:
+    if item not in stock:
+        return False
+    if stock[item] < count:
+        return False
+    stock[item] -= count
+    return True
+
+fn main():
+    stock: dict[str, int] = {}
+    stock["nail"] = 100
+    stock["saw"] = 2
+    for item in ["nail", "saw", "saw", "saw"]:
+        if not sell(stock, item, 1):
+            print($"no {item} left")
+    print(stock["nail"])

@@ -12,7 +12,7 @@ pub fn lookup(marked: &str, expected: &[&str], errors: &[&str]) {
     let source = Source::new(FILE, &example.source);
     let parsed = syntax::parse(&source);
     assert!(parsed.diagnostics.is_empty(), "invalid fixture: {marked}");
-    let checked = check::check(&source, &parsed);
+    let checked = check::types(&source, &parsed);
     let codes: Vec<_> = checked.diagnostics.iter().map(|d| d.code).collect();
     assert_eq!(codes, errors, "{marked}");
     assert_eq!(example.primary.len(), expected.len());

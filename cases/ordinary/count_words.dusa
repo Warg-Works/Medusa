@@ -1,0 +1,14 @@
+# No methods of dictionaries yet: the keys are gone over in a loop.
+fn count(words: list[str]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for word in words:
+        if word in counts:
+            counts[word] += 1
+        else:
+            counts[word.copy()] = 1
+    return counts
+
+fn main():
+    counts = count("to be or not to be".split(" "))
+    for word in counts:
+        print($"{word}: {counts[word]}")

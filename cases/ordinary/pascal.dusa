@@ -1,0 +1,17 @@
+fn triangle(height: int) -> list[list[int]]:
+    rows = [[1]]
+    for n in 1 to height:
+        row = [1]
+        last = len(rows) - 1
+        for i in 1 to n:
+            row.append(rows[last][i - 1] + rows[last][i])
+        row.append(1)
+        rows.append(row)
+    return rows
+
+fn main():
+    for row in triangle(6):
+        line = ""
+        for value in row:
+            line = line + $"{value} "
+        print(line)
