@@ -407,7 +407,16 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         written: &Range<u32>,
         change: ChangeKind,
     ) {
-        let Some(limit) = self.change_limit(origin, change) else {
+        let mut sources = Vec::new();
+        let limit = self.change_limit(origin, change, &mut sources);
+        if !sources.is_empty() {
+            self.effects
+                .change_sources
+                .entry(site.id())
+                .or_default()
+                .extend(sources);
+        }
+        let Some(limit) = limit else {
             return;
         };
         match limit {
@@ -487,7 +496,12 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         }
     }
 
-    fn change_limit(&mut self, origin: &Origin<'a>, change: ChangeKind) -> Option<ChangeLimit<'a>> {
+    fn change_limit(
+        &mut self,
+        origin: &Origin<'a>,
+        change: ChangeKind,
+        sources: &mut Vec<u32>,
+    ) -> Option<ChangeLimit<'a>> {
         let mut work = Vec::<(Origin<'a>, Option<ValueType>)>::new();
         let mut seen = std::collections::HashSet::new();
         let mut current = Some((origin, change, None));
@@ -565,11 +579,14 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                         }
                     }
                 }
-            } else if !self.may_change(place)
-                && !(view_at_root && view.is_some() && self.parameter_word(place) == Some(None))
-                && self.parameter_word(place).is_some()
-            {
-                return Some(ChangeLimit::Parameter(place.clone()));
+            } else {
+                sources.push(place.variable.start);
+                if !self.may_change(place)
+                    && !(view_at_root && view.is_some() && self.parameter_word(place) == Some(None))
+                    && self.parameter_word(place).is_some()
+                {
+                    return Some(ChangeLimit::Parameter(place.clone()));
+                }
             }
         }
     }

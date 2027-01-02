@@ -157,7 +157,8 @@ pub(super) struct Effects {
     pub(super) selected_postfix: HashMap<usize, Vec<(usize, Access)>>,
     pub(super) call_choices: HashMap<usize, Vec<usize>>,
     pub(super) selections: HashSet<usize>,
-    pub(super) dependencies: HashMap<usize, Vec<Dependency>>,
+    pub(super) dependencies: HashMap<usize, Vec<(usize, Dependency)>>,
+    pub(super) change_sources: HashMap<usize, Vec<u32>>,
     pub(super) value_references: HashMap<usize, ValueReference>,
     pub(super) obstacles: Vec<Undecided>,
     pub(super) notes: HashMap<usize, Note>,
@@ -280,7 +281,7 @@ impl<'a> Body<'a, '_> {
             let (prior, rest) = self.checked.bodies.split_at_mut(index);
             let (range, graph) = &mut rest[0];
             graph.parameters = effects.parameters.remove(&range.start).unwrap_or_default();
-            graph.attach_accesses(&mut effects, self.source.text());
+            graph.attach_accesses(&mut effects, self.source.text(), range);
             graph.capture_reads(range, prior);
             if graph.function.is_some() {
                 let first = effects

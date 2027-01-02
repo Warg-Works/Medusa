@@ -229,7 +229,12 @@ impl Graph {
         accesses
     }
 
-    pub(super) fn attach_accesses(&mut self, effects: &mut Effects, source: &str) {
+    pub(super) fn attach_accesses(
+        &mut self,
+        effects: &mut Effects,
+        source: &str,
+        body: &Range<u32>,
+    ) {
         let entries = self.runtime_order();
         let mut reachable_selections = HashSet::new();
         let mut reachable_arguments = HashSet::new();
@@ -255,6 +260,17 @@ impl Graph {
                     };
                     if let Some(id) = id {
                         self.attach_denial(effects, id, op.block);
+                        if let Some(sources) = effects.change_sources.remove(&id)
+                            && self.inline
+                            && self.reachable(op.block)
+                            && sources.iter().any(|name| !body.contains(name))
+                        {
+                            // The access is to a lent local, but it changes storage outside this closure.
+                            self.readiness.leave_out(Undecided {
+                                range: op.source.clone(),
+                                module: "M10",
+                            });
+                        }
                     }
                     let found = match op.kind {
                         OperationKind::Evaluate => {
@@ -343,8 +359,14 @@ impl Graph {
                         .selected_postfix
                         .remove(site)
                         .map(|arms| (arms, *block));
-                    if let Some(dependencies) = effects.dependencies.remove(site) {
-                        self.readiness.calls.extend(dependencies);
+                    if let Some(dependencies) = effects.dependencies.remove(site)
+                        && self.reachable(*block)
+                    {
+                        self.readiness
+                            .calls
+                            .extend(dependencies.into_iter().filter_map(|(at, dependency)| {
+                                reachable_arguments.contains(&at).then_some(dependency)
+                            }));
                     }
                     if let Some(handovers) = effects.handovers.remove(site)
                         && self.reachable(*block)

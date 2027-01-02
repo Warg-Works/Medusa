@@ -93,15 +93,19 @@ impl<'a> Lowering<'_, 'a, '_> {
             } else {
                 argument.range()
             };
+            self.effects.handover_sites.insert(site.id());
             if let Some(callee) = callee {
                 self.effects
                     .dependencies
                     .entry(args.id())
                     .or_default()
-                    .push(Dependency {
-                        callee,
-                        argument: written.clone(),
-                    });
+                    .push((
+                        site.id(),
+                        Dependency {
+                            callee,
+                            argument: written.clone(),
+                        },
+                    ));
             }
             if let Some(destination) = destination.clone() {
                 let place = origin.access_place(site, &written);
@@ -117,7 +121,6 @@ impl<'a> Lowering<'_, 'a, '_> {
                         .arm_spelling
                         .unwrap_or_else(|| self.text(&origin.written).to_owned())
                 });
-                self.effects.handover_sites.insert(site.id());
                 self.effects
                     .handovers
                     .entry(args.id())
