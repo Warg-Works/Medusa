@@ -32,6 +32,20 @@ impl ElementAccess {
     }
 }
 
+/// Replacing a binding is not the same as mutating the value reached through it.
+#[derive(Clone, Copy)]
+pub(super) enum ChangeKind {
+    WholeStore,
+    WholeValue,
+    Part,
+}
+
+impl ChangeKind {
+    pub(super) fn store(whole: bool) -> Self {
+        if whole { Self::WholeStore } else { Self::Part }
+    }
+}
+
 impl<'a, 'b> Lowering<'_, 'a, 'b> {
     pub(super) fn lending_assignment(&mut self, node: Node<'a>) {
         if let Some((target, operator, value)) = assignment(node) {
@@ -200,7 +214,16 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 error
             };
             error.with_help(if part {
-                format!("Use owned {root} to take the whole record from the caller.")
+                let aggregate = if unpack
+                    || place
+                        .ty
+                        .is_some_and(|ty| self.body.types.is_interned_tuple(&ty))
+                {
+                    "tuple"
+                } else {
+                    "record"
+                };
+                format!("Use owned {root} to take the whole {aggregate} from the caller.")
             } else {
                 format!("Use owned {root} to take ownership from the caller.")
             })
@@ -257,29 +280,49 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         );
     }
 
-    pub(super) fn deny_change(&mut self, place: &Place, whole: bool) {
-        let Some(&iterable) = self.body.access.iterations.get(&place.variable.start) else {
-            self.deny_parameter_change(place, whole);
+    pub(super) fn deny_change(&mut self, place: &Place, change: ChangeKind) {
+        let Some(&source) = self.body.access.iterations.get(&place.variable.start) else {
+            self.deny_parameter_change(place, !matches!(change, ChangeKind::Part));
             return;
         };
-        let Some((iterable, access)) = self.element_access(place.variable.start, iterable) else {
+        let Some((iterable, access)) = self.element_access(place.variable.start, source) else {
             return;
         };
         let root = self.text(&place.variable);
         let changed = self.text(&place.range);
         let error = match access {
-            ElementAccess::Copied if whole => return,
+            ElementAccess::Copied if !matches!(change, ChangeKind::Part) => return,
             ElementAccess::Copied => {
                 let collection = iterable.text();
-                let suffix = changed.strip_prefix(root).unwrap_or("");
-                let projected = format!("{collection}[i]{suffix}");
-                let help = if let Some(value) = self.lending.replacements.get(&place.range) {
-                    format!(
-                        "Loop over indices and assign to {projected}, as in {projected} = {}.",
-                        value.text()
-                    )
+                let list = self
+                    .body
+                    .type_state(iterable)
+                    .answer()
+                    .is_ok_and(|ty| self.body.types.list_element(&ty).is_some());
+                let indexed = list && unparenthesized(source).kind() == NodeKind::Name;
+                let help = if indexed
+                    && let Some(mut owner) = self.unchangeable_iteration_owner(iterable)
+                {
+                    if self.parameter_word(&owner).is_some() {
+                        owner.range = place.range.clone();
+                        owner.arm = place.arm.clone();
+                        self.deny_parameter_change(&owner, false);
+                        return;
+                    }
+                    "Store the changed value in a new local variable.".to_owned()
+                } else if indexed {
+                    let suffix = changed.strip_prefix(root).unwrap_or("");
+                    let projected = format!("{collection}[i]{suffix}");
+                    if let Some(value) = self.lending.replacements.get(&place.range) {
+                        format!(
+                            "Loop over indices and assign to {projected}, as in {projected} = {}.",
+                            value.text()
+                        )
+                    } else {
+                        format!("Loop over indices and change {projected} directly.")
+                    }
                 } else {
-                    format!("Loop over indices and change {projected} directly.")
+                    "Store the changed value in a new local variable.".to_owned()
                 };
                 self.error(
                     "M3106",
@@ -298,7 +341,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             ElementAccess::Key(cause) => self
                 .loop_error(place, iterable, format!("Cannot change {root}"), cause)
                 .with_help("Store the changed value in a new local variable."),
-            ElementAccess::Lent if whole => {
+            ElementAccess::Lent if matches!(change, ChangeKind::WholeStore) => {
                 let help = match self.lending.replacements.get(&place.range) {
                     Some(value) => {
                         let name = if value.text().ends_with(".strip()") {
@@ -319,9 +362,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 .with_help(help)
             }
             ElementAccess::Lent => {
-                let Some(owner) = self.unchangeable_iteration_owner(
-                    self.body.access.iterations[&place.variable.start],
-                ) else {
+                let Some(owner) = self.unchangeable_iteration_owner(source) else {
                     return;
                 };
                 let collection = self.text(&owner.variable);
@@ -342,7 +383,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                     .with_cause(format!(
                         "Changing {root} would change the parameter {collection}."
                     ));
-                if self.parameter_word(&owner).is_some() {
+                if self.parameter_word(&owner).is_some() && !self.variadic_parameter(&owner) {
                     report
                         .with_help(format!(
                             "Use write {collection} to change the caller's value."
@@ -454,6 +495,9 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
     }
 
     fn may_change_iteration_source(&self, source: Node<'a>, owner: &Place) -> bool {
+        if self.variadic_parameter(owner) {
+            return false;
+        }
         let types = self.body.types;
         let view = self.body.type_state(source).answer().ok().and_then(|ty| {
             ["slice", "ref"]
@@ -519,6 +563,14 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             .parameters
             .get(&place.variable.start)
             .map(|parameter| parameter.word)
+    }
+
+    fn variadic_parameter(&self, place: &Place) -> bool {
+        self.body
+            .access
+            .parameters
+            .get(&place.variable.start)
+            .is_some_and(|parameter| parameter.variadic)
     }
 
     fn deny_parameter_change(&mut self, place: &Place, whole: bool) {

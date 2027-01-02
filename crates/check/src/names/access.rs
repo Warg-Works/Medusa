@@ -25,6 +25,7 @@ mod copying;
 pub(super) mod handover;
 mod lending;
 pub(super) use copying::check_copy_contracts;
+use lending::ChangeKind;
 
 /// One use of a storage place and the declaration that owns its identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +56,7 @@ pub(super) enum Note {
     },
     Call(Range<u32>),
     InvokeOnce(Arc<str>),
+    UnpackWhole(usize),
     Target {
         statement: Range<u32>,
         value: Range<u32>,
@@ -266,6 +268,7 @@ impl<'a> Body<'a, '_> {
             lending: lending::Lending::default(),
             judged_arguments: HashSet::new(),
             directly_called: HashSet::new(),
+            default: None,
         };
         lowering.lower(declaration);
         lowering.cleanup_types(first, &mut types);
@@ -303,6 +306,7 @@ struct Lowering<'walk, 'a, 'b> {
     lending: lending::Lending<'a>,
     judged_arguments: HashSet<usize>,
     directly_called: HashSet<usize>,
+    default: Option<Range<u32>>,
 }
 
 impl<'a> Lowering<'_, 'a, '_> {
@@ -392,7 +396,17 @@ impl<'a> Lowering<'_, 'a, '_> {
         use self::Use as Demand;
         use NodeKind::*;
         let mut work = vec![(root, Demand::Read)];
+        let mut defaults = HashSet::new();
         while let Some((node, role)) = work.pop() {
+            if defaults.remove(&node.id()) {
+                self.default = Some(node.range());
+            } else if self
+                .default
+                .as_ref()
+                .is_some_and(|range| !range.contains(&node.range().start))
+            {
+                self.default = None;
+            }
             let role = if self.judged_arguments.remove(&node.id()) {
                 Demand::Handover
             } else {
@@ -448,11 +462,12 @@ impl<'a> Lowering<'_, 'a, '_> {
                     let parts = nodes(node).filter(|part| part.kind() != Attribute);
                     let annotated =
                         node.kind() != Constant || tokens(node).any(|token| token.text() == ":");
-                    work.extend(
-                        parts
-                            .skip(usize::from(annotated))
-                            .map(|part| (part, Demand::Take)),
-                    );
+                    for part in parts.skip(usize::from(annotated)) {
+                        if matches!(node.kind(), Field | Parameter) {
+                            defaults.insert(part.id());
+                        }
+                        work.push((part, Demand::Take));
+                    }
                 }
                 For | Clause => {
                     let mut parts = nodes(node);
@@ -742,7 +757,7 @@ impl<'a> Lowering<'_, 'a, '_> {
             Use::Address { store } => {
                 if store {
                     let kind = place.write_kind(role);
-                    self.deny_change(&place, kind == "assign");
+                    self.deny_change(&place, ChangeKind::store(kind == "assign"));
                     self.effects
                         .writes
                         .insert(node.id(), (place.access(kind), true));
@@ -750,7 +765,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                 return;
             }
             Use::Update => {
-                self.deny_change(&place, !place.name.contains(['.', '[']));
+                self.deny_change(&place, ChangeKind::store(!place.name.contains(['.', '['])));
                 self.effects.writes.insert(
                     node.id(),
                     (
@@ -767,7 +782,12 @@ impl<'a> Lowering<'_, 'a, '_> {
             }
             Use::Read => "read",
             Use::Change => {
-                self.deny_change(&place, !place.name.contains(['.', '[']));
+                let change = if place.name.contains(['.', '[']) {
+                    ChangeKind::Part
+                } else {
+                    ChangeKind::WholeValue
+                };
+                self.deny_change(&place, change);
                 "change"
             }
             Use::Handover => {
@@ -825,6 +845,19 @@ impl<'a> Lowering<'_, 'a, '_> {
     }
 
     fn consume(&mut self, place: &Place, ty: ValueType, role: Use) -> &'static str {
+        // A default is instantiated for each call; it does not empty the constant.
+        if self
+            .default
+            .as_ref()
+            .is_some_and(|range| range.contains(&place.range.start))
+            && self
+                .body
+                .headers
+                .get(self.text(&place.variable))
+                .is_some_and(|header| header.constant && header.first.range() == place.variable)
+        {
+            return "read";
+        }
         if place.destructor.is_none() {
             let denied = if matches!(role, Use::InvokeOnce(_)) && place.name.contains("[_]") {
                 self.deny_indexed_call(place);
@@ -1078,7 +1111,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                     if let Some(place) = place.take() {
                         let kind = match receiver {
                             Use::Change => {
-                                self.deny_change(&place, false);
+                                self.deny_change(&place, ChangeKind::Part);
                                 "change"
                             }
                             Use::InvokeOnce(ty) => self.consume(&place, ty, receiver),

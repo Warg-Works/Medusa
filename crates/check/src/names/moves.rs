@@ -271,13 +271,16 @@ struct Neighbors {
     moves: Vec<usize>,
 }
 
+type MoveSite<'a> = (&'a Access, Option<&'a Note>);
+type MissingWrite<'a> = (&'a Contract, Range<u32>, bool);
+
 /// Block-local events and the states of exactly those blocks the entry can reach.
 struct Moves<'a> {
     exits: Vec<&'a Exit>,
     incoming: Vec<Vec<Incoming>>,
     events: Vec<Vec<Event<'a>>>,
     origins: Vec<Range<usize>>,
-    origin_accesses: Vec<Option<&'a Access>>,
+    origin_sites: Vec<Option<MoveSite<'a>>>,
     write_parameters: Vec<(usize, &'a Contract)>,
     places: Vec<Vec<usize>>,
     neighbors: Vec<Neighbors>,
@@ -336,7 +339,7 @@ impl<'a> Moves<'a> {
             .collect();
         let mut next: Vec<_> = origins.iter().map(|range| range.start).collect();
         let mut origin_places = vec![0; origins.last().map_or(0, |range| range.end)];
-        let mut origin_accesses = vec![None; origin_places.len()];
+        let mut origin_sites = vec![None; origin_places.len()];
         let mut write_parameters = Vec::new();
         let mut kept = vec![false; ids.len()];
         for parameter in graph
@@ -403,7 +406,7 @@ impl<'a> Moves<'a> {
                             let origin = next[binding];
                             next[binding] += 1;
                             origin_places[origin] = place;
-                            origin_accesses[origin] = Some(access);
+                            origin_sites[origin] = Some((access, note.as_ref()));
                             Effect::Move(origin)
                         } else if *store {
                             Effect::Store
@@ -519,7 +522,7 @@ impl<'a> Moves<'a> {
             incoming,
             events,
             origins,
-            origin_accesses,
+            origin_sites,
             write_parameters,
             places,
             neighbors,
@@ -733,13 +736,7 @@ impl<'a> Moves<'a> {
             }
             self.find_missing_at_exit(block, end, &state, &mut missing_at_exit);
         }
-        for (origin, failure) in missing_at_exit.into_iter().enumerate() {
-            if let Some((parameter, at, explicit)) = failure
-                && let Some(access) = self.origin_accesses[origin]
-            {
-                diagnostics.push(missing_write_value(source, parameter, access, at, explicit));
-            }
-        }
+        self.report_missing_write_values(source, missing_at_exit, diagnostics);
         uses.sort_unstable_by_key(|&(order, ..)| order);
         let mut reported = vec![false; active.len()];
         let mut reported_uninitialized = vec![false; self.origins.len()];
@@ -784,6 +781,46 @@ impl<'a> Moves<'a> {
         }
     }
 
+    fn report_missing_write_values(
+        &self,
+        source: &Arc<Source>,
+        failures: Vec<Option<MissingWrite<'a>>>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let mut groups = HashMap::new();
+        for (site, failure) in self.origin_sites.iter().zip(&failures) {
+            if let (Some((access, Some(Note::UnpackWhole(_)))), Some((_, at, _))) = (site, failure)
+            {
+                *groups
+                    .entry((access.range.clone(), at.clone()))
+                    .or_insert(0) += 1;
+            }
+        }
+        for (site, failure) in self.origin_sites.iter().zip(failures) {
+            let (Some((access, note)), Some((parameter, at, explicit))) = (site, failure) else {
+                continue;
+            };
+            let whole = if let Some(Note::UnpackWhole(parts)) = note {
+                let seen = groups
+                    .get_mut(&(access.range.clone(), at.clone()))
+                    .expect("counted take");
+                if *seen == 0 {
+                    continue;
+                }
+                let whole = *seen == *parts;
+                if whole {
+                    *seen = 0;
+                }
+                whole
+            } else {
+                access.projection().is_empty()
+            };
+            diagnostics.push(missing_write_value(
+                source, parameter, access, at, explicit, whole,
+            ));
+        }
+    }
+
     fn use_state(
         &self,
         event: &Event<'_>,
@@ -812,7 +849,7 @@ impl<'a> Moves<'a> {
         block: BlockId,
         end: u32,
         state: &State,
-        missing: &mut [Option<(&'a Contract, Range<u32>, bool)>],
+        missing: &mut [Option<MissingWrite<'a>>],
     ) {
         if self.write_parameters.is_empty() {
             return;
@@ -1114,10 +1151,14 @@ fn missing_write_value(
     access: &Access,
     exit: Range<u32>,
     explicit: bool,
+    whole: bool,
 ) -> Diagnostic {
     let name = spelling(source, &parameter.name);
-    let whole = access.projection().is_empty();
-    let moved = place_spelling(source, access);
+    let moved = if whole {
+        name
+    } else {
+        place_spelling(source, access)
+    };
     let missing = if whole { "a value" } else { moved };
     let function = parameter
         .function

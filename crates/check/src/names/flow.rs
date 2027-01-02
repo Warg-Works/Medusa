@@ -399,13 +399,15 @@ impl Graph {
                 });
             }
             if let Some((parts, block)) = unpacked {
+                let all_moved = parts.iter().all(|part| part.kind == "move");
+                let count = parts.len();
                 self.operations
                     .extend(parts.into_iter().map(|access| GraphEntry::Access {
                         access,
                         block,
                         store: false,
                         ty: None,
-                        note: None,
+                        note: all_moved.then_some(Note::UnpackWhole(count)),
                         selection: None,
                     }));
             }
