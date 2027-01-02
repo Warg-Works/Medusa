@@ -77,7 +77,7 @@ pub(super) enum GraphEntry {
         block: BlockId,
         name: Range<u32>,
     },
-    AfterCall {
+    AfterPostfix {
         site: usize,
         block: BlockId,
     },
@@ -267,7 +267,7 @@ impl Graph {
                     };
                     found.map(|(access, store)| (access, op.block, store, ty))
                 }
-                GraphEntry::AfterCall { site, block } => {
+                GraphEntry::AfterPostfix { site, block } => {
                     if let Some(dependencies) = effects.dependencies.remove(site) {
                         self.readiness.calls.extend(dependencies);
                     }
@@ -277,7 +277,7 @@ impl Graph {
                         self.handovers.extend(handovers);
                     }
                     effects
-                        .calls
+                        .postfix
                         .remove(site)
                         .map(|access| (access, *block, false, None))
                 }
@@ -598,7 +598,7 @@ impl Graph {
                     | GraphEntry::Leave(_)
                     | GraphEntry::Assignment(_)
                     | GraphEntry::Uninitialized { .. }
-                    | GraphEntry::AfterCall { .. }
+                    | GraphEntry::AfterPostfix { .. }
                     | GraphEntry::Access { .. }),
                 ) => {
                     self.operations.push(entry);

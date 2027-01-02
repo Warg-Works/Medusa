@@ -396,11 +396,25 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 {
                     work.extend(self.lending_sources(outer).into_iter().rev());
                 }
-                _ if !self.may_change(&owner) => return Some(owner),
+                _ if !self.may_change_iteration_source(source, &owner) => return Some(owner),
                 _ => {}
             }
         }
         None
+    }
+
+    fn may_change_iteration_source(&self, source: Node<'a>, owner: &Place) -> bool {
+        let types = self.body.types;
+        let view = self.body.type_state(source).answer().ok().and_then(|ty| {
+            ["slice", "ref"]
+                .iter()
+                .find_map(|head| types.applied_part(&ty, head, 0))
+        });
+        if let Some(item) = view {
+            types.without_write(item) != item && self.parameter_word(owner) != Some(Some("read"))
+        } else {
+            self.may_change(owner)
+        }
     }
 
     pub(super) fn iteration_remainder(

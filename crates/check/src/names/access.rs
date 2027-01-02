@@ -146,7 +146,7 @@ pub(super) struct Effects {
     pub(super) values: HashMap<usize, Access>,
     pub(super) unpacked: HashMap<usize, Vec<Access>>,
     pub(super) writes: HashMap<usize, (Access, bool)>,
-    pub(super) calls: HashMap<usize, Access>,
+    pub(super) postfix: HashMap<usize, Access>,
     pub(super) dependencies: HashMap<usize, Vec<Dependency>>,
     pub(super) obstacles: Vec<Undecided>,
     pub(super) notes: HashMap<Range<u32>, Note>,
@@ -802,6 +802,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                     self.project_arms(&mut arms, base, part);
                 }
                 NodeKind::Brackets => {
+                    let slice = is_slice(part);
                     let stores_key = parts.peek().is_none()
                         && matches!(role, Use::Address { store: true })
                         && self
@@ -811,22 +812,25 @@ impl<'a> Lowering<'_, 'a, '_> {
                         nodes(part)
                             .map(|index| (index, if stores_key { Use::Take } else { Use::Read })),
                     );
-                    if let Some(place) = &mut place {
+                    if slice {
+                        temporary_collection = None;
+                        if let Some(source) = place.take() {
+                            self.effects
+                                .postfix
+                                .insert(part.id(), source.access("read"));
+                        }
+                        self.use_arms(std::mem::take(&mut arms), node, Use::Read);
+                    } else if let Some(place) = &mut place {
                         self.index(place, part);
                     } else if arms.is_empty()
                         && temporary_collection.is_none()
-                        && nodes(part)
-                            .next()
-                            .is_some_and(|index| as_range(index).is_none())
                         && self
                             .index_receiver(part)
                             .is_some_and(|ty| !self.body.types.is_interned_tuple(&ty))
                     {
                         temporary_collection = Some(node.range().start..part.range().start);
                     }
-                    if nodes(part).any(|index| as_range(index).is_some()) {
-                        self.use_arms(std::mem::take(&mut arms), node, Use::Read);
-                    } else {
+                    if !slice {
                         self.project_arms(&mut arms, base, part);
                     }
                 }
@@ -890,7 +894,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                         } else {
                             "read"
                         };
-                        self.effects.calls.insert(part.id(), place.access(kind));
+                        self.effects.postfix.insert(part.id(), place.access(kind));
                     }
                     self.use_arms(std::mem::take(&mut arms), node, receiver);
                 }
@@ -920,7 +924,9 @@ impl<'a> Lowering<'_, 'a, '_> {
                     node = parts.next()?;
                     let start = suffixes.len();
                     for part in parts {
-                        if !matches!(part.kind(), NodeKind::Member | NodeKind::Brackets) {
+                        if !matches!(part.kind(), NodeKind::Member | NodeKind::Brackets)
+                            || is_slice(part)
+                        {
                             return None;
                         }
                         suffixes.push(part);
@@ -964,7 +970,7 @@ impl<'a> Lowering<'_, 'a, '_> {
         {
             let _ = write!(place.name, "[{position}]");
             place.ty = Some(item);
-        } else if !nodes(brackets).any(|index| as_range(index).is_some()) {
+        } else {
             place.name.push_str("[_]");
             place.ty = None;
         }
@@ -994,7 +1000,13 @@ impl<'a> Lowering<'_, 'a, '_> {
                 continue;
             }
             let types = self.body.types;
-            if scalar_type(builtin_name(&part)) || matches!(part, ValueType::BOOL | ValueType::UNIT)
+            if scalar_type(builtin_name(&part))
+                || matches!(part, ValueType::BOOL | ValueType::UNIT)
+                || ["slice", "ref"].iter().any(|head| {
+                    types
+                        .applied_part(&part, head, 0)
+                        .is_some_and(|item| types.without_write(item) == item)
+                })
             {
                 continue;
             }
@@ -1022,4 +1034,8 @@ impl<'a> Lowering<'_, 'a, '_> {
             .tuple_parts(&ty)
             .or_else(|| self.body.records.copy_fields(&ty))
     }
+}
+
+fn is_slice(part: Node<'_>) -> bool {
+    part.kind() == NodeKind::Brackets && nodes(part).any(|index| as_range(index).is_some())
 }

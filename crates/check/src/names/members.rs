@@ -487,10 +487,6 @@ impl<'a> Postfix<'a> {
             if let Some(call) = &self.method_call {
                 body.access.methods.insert(part.id(), call.method.receiver);
             }
-            body.graph_entry(super::flow::GraphEntry::AfterCall {
-                site: part.id(),
-                block: body.block,
-            });
         } else if part.kind() == NodeKind::Brackets {
             let receiver = self
                 .ty
@@ -499,6 +495,12 @@ impl<'a> Postfix<'a> {
             if let Some(receiver) = receiver {
                 body.access.indices.insert(part.id(), receiver);
             }
+        }
+        if matches!(part.kind(), NodeKind::Arguments | NodeKind::Brackets) {
+            body.graph_entry(super::flow::GraphEntry::AfterPostfix {
+                site: part.id(),
+                block: body.block,
+            });
         }
         let last = child.is_none();
         let values: Vec<_> = match part.kind() {
