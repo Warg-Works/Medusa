@@ -495,7 +495,7 @@ fn a_method_that_takes_and_gives_no_item_decides_nothing() {
         "_ = x.is_empty()",
     ] {
         rejects(
-            &format!("fn f():\n    x = «[]»\n    {method}\n"),
+            &format!("fn f():\n    «x» = []\n    {method}\n"),
             "M2007",
             &[],
         );

@@ -32,6 +32,7 @@ mod indexing;
 mod joins;
 mod literals;
 mod members;
+mod methods;
 mod multiple;
 mod rules;
 mod signatures;
@@ -914,17 +915,17 @@ impl<'a, 'b> Body<'a, 'b> {
                                 match_suite,
                             )
                         };
+                        let guard_miss = parent.and_then(|frame| frame.path.next_arm_block());
                         let call = levels
-                            .last()
+                            .last_mut()
                             .filter(|_| kind == Arguments)
-                            .and_then(|frame| frame.postfix.as_ref())
+                            .and_then(|frame| frame.postfix.as_mut())
                             .and_then(|postfix| postfix.bind(self, node));
                         let function = match kind {
                             Function => Some(node),
                             Closure => None,
                             _ => levels.last().and_then(|frame| frame.function),
                         };
-                        let guard_miss = parent.and_then(|frame| frame.path.next_arm_block());
                         levels.push(Frame {
                             node,
                             children: evaluation_children(
@@ -1046,13 +1047,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                 .and_then(|(route, expected)| route.expected(node, expected))
                         })
                         .or_else(|| frame.call.as_mut().and_then(|call| call.context(node)))
-                        .or_else(|| self.fixed_assignment_context(frame.node, node))
-                        .or_else(|| {
-                            frame
-                                .postfix
-                                .as_ref()
-                                .and_then(|postfix| postfix.context(self, node))
-                        });
+                        .or_else(|| self.fixed_assignment_context(frame.node, node));
                     let entry = frame.path.enter(self, frame.node, node);
                     next = Some((node, expected, entry));
                 }
@@ -2670,62 +2665,6 @@ impl<'a, 'b> Body<'a, 'b> {
                 }
             }
         });
-    }
-
-    fn collect_list_evidence(&mut self, node: Node<'a>) {
-        let mut parts = nodes(node);
-        let Some(receiver) = parts.next() else { return };
-        let Some(operation) = parts.next() else {
-            return;
-        };
-        let TypeState::Open(pending) = self.states.at(receiver) else {
-            return;
-        };
-        if self.inference.known(pending).is_some() {
-            return;
-        }
-        let Some(member) = words(operation)
-            .next()
-            .filter(|word| operation.kind() == NodeKind::Member && word.text() == "append")
-        else {
-            return;
-        };
-        let Some(arguments) = parts
-            .next()
-            .filter(|args| args.kind() == NodeKind::Arguments)
-        else {
-            return;
-        };
-        if self.has_failure(arguments)
-            && matches!(
-                self.inference.shape(pending),
-                Some(crate::inference::Shape::Slice(..))
-            )
-        {
-            self.inference.report_type_error(pending);
-            return;
-        }
-        // Only a list takes evidence. Another value with a known head has its own message.
-        if self
-            .inference
-            .partial_type(pending)
-            .is_some_and(|ty| self.types.list_element(&ty).is_none())
-        {
-            return;
-        }
-        if !self.has_failure(arguments)
-            && !self.check_builtin_arguments(member, arguments, builtins::APPEND)
-        {
-            self.inference.report_type_error(pending);
-            return;
-        }
-        let Some(evidence) = builtins::append_argument(arguments) else {
-            return;
-        };
-        self.element_evidence(pending, evidence);
-        if let Some(cause) = self.inference.failure(pending) {
-            self.mark_failed(node, cause);
-        }
     }
 
     fn element_evidence(&mut self, receiver: Pending, value: Node<'a>) {

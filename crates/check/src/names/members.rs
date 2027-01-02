@@ -7,11 +7,7 @@ use super::{
     calls::{ArgumentExpected, callable_result},
     child, declaration_name, nodes, tokens, words,
 };
-use super::{
-    builtins::{APPEND, append_argument, policy},
-    context::{Direct, Expected},
-    rules::Rule,
-};
+use super::{builtins::policy, methods, rules::Rule};
 use crate::states::{CheckResult, Failure, Stop, TypeState};
 use crate::types::{RuleParts, TypeNames, ValueType, integer_layout};
 use report::{Diagnostic, Span};
@@ -239,6 +235,7 @@ pub(super) struct Postfix<'a> {
     base: Node<'a>,
     previous: Option<Node<'a>>,
     member: Option<Token<'a>>,
+    method_call: Option<methods::Call<'a>>,
     ty: Option<ValueType>,
     pending: Option<crate::inference::Pending>,
     projected: Option<crate::inference::Pending>,
@@ -270,6 +267,7 @@ impl<'a> Postfix<'a> {
             base,
             previous: None,
             member: None,
+            method_call: None,
             ty: None,
             pending: None,
             projected: None,
@@ -372,8 +370,9 @@ impl<'a> Postfix<'a> {
             return;
         }
         if part.kind() == NodeKind::Arguments
-            && let Some(cause) = self.check_constant_list_write(body, part)
+            && let Some(place) = self.constant_list_write(body)
         {
+            let cause = body.constant_write(place, false, None);
             self.failed = true;
             body.mark_failed(self.chain, cause);
             self.member = None;
@@ -396,32 +395,8 @@ impl<'a> Postfix<'a> {
             reachable,
         };
         self.end = part.range().end;
-        if part.kind() == NodeKind::Arguments
-            && self.member.is_some_and(|member| member.text() == "append")
-            && let Some(receiver) = self.pending.or(self.projected)
-            && let Some(value) = append_argument(part)
-        {
-            body.inference.write_to(value.range(), receiver);
-        }
-        if direct && matches!(part.kind(), NodeKind::Arguments | NodeKind::Brackets) {
-            body.collect_list_evidence(self.chain);
-            (self.ty, self.pending) = match body.type_state(self.base) {
-                TypeState::Known(ty) => (Some(ty), None),
-                TypeState::Open(pending) => (None, Some(pending)),
-                _ => (None, None),
-            };
-        } else if part.kind() == NodeKind::Arguments
-            && self.member.is_some_and(|member| member.text() == "append")
-            && self.ty.is_none()
-            && let Some(receiver) = self.projected.or(self.pending)
-            && let Some(value) = append_argument(part)
-        {
-            body.element_evidence(receiver, value);
-            if let Some(cause) = body.inference.failure(receiver) {
-                body.mark_failed(self.chain, cause);
-            }
-            self.ty = body.inference.known(receiver);
-            self.pending = self.ty.is_none().then_some(receiver);
+        if part.kind() == NodeKind::Arguments {
+            self.prepare_method(body, part);
         }
         let last = child.is_none();
         let values: Vec<_> = match part.kind() {
@@ -450,34 +425,46 @@ impl<'a> Postfix<'a> {
 
     fn constant_list_write(&self, body: &Body<'a, '_>) -> Option<super::writes::ConstantPlace<'a>> {
         let place = self.constant?;
-        let member = self.member?;
-        if !list_write(member.text()) {
-            return None;
-        }
-        if let Some(ty) = &self.ty {
-            return body.types.list_element(ty).is_some().then_some(place);
-        }
-        self.pending?;
-        body.inference.is_open_list(place.pending?).then_some(place)
+        let receiver = self.receiver_shape(body)?;
+        let method = methods::lookup(body.types, receiver, self.member?.text())?;
+        (body.types.list_element(&receiver).is_some() && method.receiver == methods::Access::Write)
+            .then_some(place)
     }
 
-    fn check_constant_list_write(
-        &self,
-        body: &mut Body<'a, '_>,
-        args: Node<'a>,
-    ) -> Option<Failure> {
-        let (member, place) = (self.member?, self.constant_list_write(body)?);
-        // Reject a malformed append call before reporting a write to the constant.
-        if member.text() != "append"
-            || body.has_failure(args)
-            || body.check_builtin_arguments(member, args, APPEND)
+    fn receiver_shape(&self, body: &Body<'a, '_>) -> Option<ValueType> {
+        self.ty
+            .or_else(|| body.inference.partial_type(self.pending?))
+    }
+
+    fn prepare_method(&mut self, body: &mut Body<'a, '_>, args: Node<'a>) {
+        let Some(call) = &self.method_call else {
+            return;
+        };
+        let Some(shape) = self.receiver_shape(body) else {
+            return;
+        };
+        if !body.has_failure(args) {
+            call.check_inputs(body, self.chain, args, shape);
+        }
+        if body.has_failure(args) {
+            if let Some(input) = self.pending {
+                body.inference.report_type_error(input);
+            }
+            body.report_list_operands(nodes(args).filter_map(super::argument_value));
+            body.carry_failure(self.chain, args);
+            return;
+        }
+        if let Some(input) = self
+            .pending
+            .filter(|&input| body.inference.is_open_list(input))
         {
-            return Some(body.constant_write(place, false, None));
+            call.supply_evidence(body, input);
+            if let Some(cause) = body.inference.failure(input) {
+                body.mark_failed(self.chain, cause);
+            }
+            self.ty = body.inference.known(input);
+            self.pending = self.ty.is_none().then_some(input);
         }
-        if let Some(pending) = place.pending {
-            body.inference.report_type_error(pending);
-        }
-        body.failure(args)
     }
 
     fn convert(
@@ -699,21 +686,21 @@ impl<'a> Postfix<'a> {
                 self.callable = None;
                 return;
             }
-            if member.text() == "append"
-                && append_argument(link.part).is_none()
-                && body
-                    .inference
-                    .partial_type(input)
-                    .is_some_and(|ty| body.types.list_element(&ty).is_some())
+            if self
+                .method_call
+                .as_ref()
+                .is_some_and(|call| call.method.reads_item())
+                && values
+                    .iter()
+                    .all(|&value| matches!(body.type_state(value), TypeState::Known(_)))
+                && let Some(item) = body.inference.read_element(input)
             {
-                body.check_builtin_arguments(member, link.part, APPEND);
-                body.inference.report_type_error(input);
-                body.carry_failure(self.chain, link.part);
+                self.pending = Some(item);
+                self.member = None;
+                self.method_call = None;
                 self.ty = None;
+                self.callable = None;
                 return;
-            }
-            if member.text() != "append" && list_write(member.text()) {
-                body.inference.list_may_need(input, "M8");
             }
         }
         if link.prelude
@@ -733,13 +720,6 @@ impl<'a> Postfix<'a> {
                 self.ty = None;
                 return;
             }
-        }
-        if link.part.kind() == NodeKind::Arguments
-            && self.member.is_some_and(|member| member.text() == "append")
-            && let Some(expected) = self.ty.and_then(|ty| body.types.list_element(&ty))
-            && let Some(value) = append_argument(link.part)
-        {
-            body.settle_read_item(value, &expected);
         }
         if link.part.kind() == NodeKind::Brackets
             && let [index] = values.as_slice()
@@ -771,20 +751,11 @@ impl<'a> Postfix<'a> {
                     })
                     .filter_map(|value| match body.type_state(value) {
                         TypeState::Open(pending) => {
-                            let incompatible_append =
-                                self.member.is_some_and(|member| member.text() == "append")
-                                    && self
-                                        .ty
-                                        .as_ref()
-                                        .and_then(|ty| body.types.list_element(ty))
-                                        .is_some_and(|item| {
-                                            body.open_list_clash(pending, &item).is_some()
-                                        });
                             let incompatible_index = link.part.kind() == NodeKind::Brackets
                                 && self.ty.is_some_and(|ty| {
                                     body.open_index_refused(ty, link.part, value)
                                 });
-                            (!incompatible_append && !incompatible_index).then_some(pending)
+                            (!incompatible_index).then_some(pending)
                         }
                         _ => None,
                     }),
@@ -873,7 +844,8 @@ impl<'a> Postfix<'a> {
                 if let Some(receiver) = receiver {
                     prefix.ty = body.inference.known(receiver);
                     if link.part.kind() == NodeKind::Arguments {
-                        if let Some(cause) = prefix.check_constant_list_write(body, link.part) {
+                        if let Some(place) = prefix.constant_list_write(body) {
+                            let cause = body.constant_write(place, false, None);
                             body.mark_failed(prefix.chain, cause);
                             return None;
                         }
@@ -893,6 +865,7 @@ impl<'a> Postfix<'a> {
         }
         self.pending = Some(output);
         self.member = None;
+        self.method_call = None;
         self.ty = None;
         self.callable = None;
     }
@@ -967,6 +940,7 @@ impl<'a> Postfix<'a> {
         }: Link<'a>,
     ) -> Option<ValueType> {
         let member = self.member.take();
+        let method_call = self.method_call.take();
         let callable = self.callable.take();
         if prelude
             && super::builtin(self.base.text())
@@ -1121,7 +1095,7 @@ impl<'a> Postfix<'a> {
             if let Some(field) = body.records.field(receiver, member.text()) {
                 self.origin = Some(field.name);
             }
-            return body.member_result(self.chain, receiver, member, args);
+            return body.member_result(self.chain, receiver, member, args, method_call);
         }
         let receiver = self.ty.as_ref()?;
         match part.kind() {
@@ -1150,7 +1124,7 @@ impl<'a> Postfix<'a> {
     }
 
     pub(super) fn bind<'b>(
-        &self,
+        &mut self,
         body: &mut Body<'a, 'b>,
         arguments: Node<'a>,
     ) -> Option<super::calls::BoundCall<'a, 'b>> {
@@ -1162,6 +1136,20 @@ impl<'a> Postfix<'a> {
             return None;
         }
         if let Some(member) = self.member {
+            if let Some(receiver) = self.receiver_shape(body)
+                && let Some(method) = methods::lookup(body.types, receiver, member.text())
+            {
+                let (call, context) = body.bind_method(
+                    member,
+                    arguments,
+                    method,
+                    receiver,
+                    self.origin.map(Token::range),
+                    self.pending.or(self.projected),
+                );
+                self.method_call = Some(call);
+                return Some(context);
+            }
             let field = body.records.field(self.ty.as_ref()?, member.text())?;
             let ty = field.ty?;
             return body.postfix_arguments(arguments, &ty, None, Some(field.name));
@@ -1170,29 +1158,6 @@ impl<'a> Postfix<'a> {
             return body.direct_call(self.chain, arguments);
         }
         body.postfix_arguments(arguments, self.ty.as_ref()?, self.callable, None)
-    }
-
-    pub(super) fn context(&self, body: &Body<'a, '_>, arguments: Node<'a>) -> Option<Expected> {
-        if self.failed
-            || arguments.kind() != NodeKind::Arguments
-            || self.constant_list_write(body).is_some()
-            || self.member?.text() != "append"
-            || self
-                .propagation
-                .is_some_and(|stop| stop <= arguments.range().start)
-        {
-            return None;
-        }
-        let value = append_argument(arguments)?;
-        let origin = body
-            .inference
-            .receiver_place(value.range())
-            .or_else(|| self.origin.map(Token::range));
-        Some(Expected {
-            ty: body.types.list_element(self.ty.as_ref()?)?,
-            direct: Direct::Append,
-            origin,
-        })
     }
 
     pub(super) fn result(self, body: &mut Body<'a, '_>) -> Option<ValueType> {
@@ -1566,6 +1531,7 @@ impl<'a> Body<'a, '_> {
         receiver: &ValueType,
         member: Token<'a>,
         args: Option<Node<'a>>,
+        method_call: Option<methods::Call<'a>>,
     ) -> Option<ValueType> {
         let name = member.text();
         if self.types.is_declared_application(receiver) {
@@ -1639,6 +1605,21 @@ impl<'a> Body<'a, '_> {
             self.mark_failed(chain, cause);
             return None;
         }
+        if let Some(method) = methods::lookup(self.types, *receiver, name) {
+            let Some(args) = args else {
+                self.leave_to(chain, library_module(self.types, receiver));
+                return None;
+            };
+            let call = method_call.unwrap_or_else(|| {
+                self.bind_method(member, args, method, *receiver, None, None)
+                    .0
+            });
+            if self.has_failure(args) {
+                self.carry_failure(chain, args);
+                return None;
+            }
+            return call.result(self, chain, member, args, *receiver);
+        }
         if library_family(self.types, receiver, library_members)
             .flatten()
             .is_some()
@@ -1655,9 +1636,6 @@ impl<'a> Body<'a, '_> {
                     "is_empty" => self
                         .check_builtin_arguments(member, args, &[])
                         .then_some(ValueType::BOOL),
-                    "append" => {
-                        self.list_append(chain, member, args, &self.types.list_element(receiver)?)
-                    }
                     _ => {
                         self.leave_to(chain, library_module(self.types, receiver));
                         None
@@ -1683,17 +1661,12 @@ impl<'a> Body<'a, '_> {
                 && !library_has_member(self.types, receiver, name)
     }
 
-    fn list_append(
+    pub(super) fn list_item_argument(
         &mut self,
         chain: Node<'a>,
-        member: Token<'a>,
-        args: Node<'a>,
+        value: Node<'a>,
         expected: &ValueType,
-    ) -> Option<ValueType> {
-        if !self.check_builtin_arguments(member, args, APPEND) {
-            return None;
-        }
-        let value = append_argument(args)?;
+    ) -> bool {
         if let Some(actual) = self.type_for_contract(value, expected)
             && !self.types.same(actual, *expected)
         {
@@ -1730,14 +1703,14 @@ impl<'a> Body<'a, '_> {
                 },
             );
             self.mark_failed(chain, cause);
-            return None;
+            return false;
         }
-        Some(ValueType::UNIT)
+        true
     }
 
     /// A list takes exactly one type, so appending an item that was only read from an
     /// open list, such as `z[0]`, settles that list (D-46).
-    fn settle_read_item(&mut self, value: Node<'a>, expected: &ValueType) {
+    pub(super) fn settle_read_item(&mut self, value: Node<'a>, expected: &ValueType) {
         // An option, a union, a refined type and `dyn` take other types too.
         if matches!(self.types.rule_parts(expected), RuleParts::Plain)
             && self.types.refinement_base(expected).is_none()
@@ -1767,10 +1740,10 @@ impl<'a> Body<'a, '_> {
 }
 
 fn library_has_member(types: &TypeNames<'_>, receiver: &ValueType, name: &str) -> bool {
-    library_family(types, receiver, library_members)
-        .flatten()
-        .is_some_and(|names| names.split_ascii_whitespace().any(|known| known == name))
-        || (list_write(name) && types.list_element(receiver).is_some())
+    methods::lookup(types, *receiver, name).is_some()
+        || library_family(types, receiver, library_members)
+            .flatten()
+            .is_some_and(|names| names.split_ascii_whitespace().any(|known| known == name))
 }
 
 fn constructor_help(name: &str) -> Option<&'static str> {
@@ -1806,15 +1779,11 @@ fn library_family<T>(
 
 fn library_members(family: &str) -> Option<&'static str> {
     Some(match family {
-        "str" => {
-            "copy is_empty starts_with ends_with contains find byte_slice split lines strip lower upper replace join"
-        }
-        "list" => "copy is_empty",
+        "str" | "list" | "slice" => "",
         "dict" => "copy is_empty insert remove keys values items clear",
         "set" => "copy is_empty add remove union intersection difference clear",
         "generator" | "StatsError" => "",
         "array" | "tuple" | "bytes" => "copy is_empty",
-        "slice" => "copy stride",
         "buffer" => "copy is_empty filled uninit",
         "uninit_buffer" => "put into_initialized try_into_initialized",
         "option" => "is_some is_none unwrap ok_or map",
@@ -1828,25 +1797,6 @@ fn library_members(family: &str) -> Option<&'static str> {
         "cell" => "get replace try_borrow try_borrow_write",
         _ => return None,
     })
-}
-
-fn list_write(name: &str) -> bool {
-    matches!(
-        name,
-        "append"
-            | "insert"
-            | "pop"
-            | "remove"
-            | "replace"
-            | "swap"
-            | "extend"
-            | "clear"
-            | "reverse"
-            | "sort"
-            | "sort_by"
-            | "reserve"
-            | "try_reserve"
-    )
 }
 
 fn library_module(types: &TypeNames<'_>, ty: &ValueType) -> &'static str {

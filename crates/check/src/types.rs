@@ -453,6 +453,12 @@ impl<'a> TypeNames<'a> {
         self.apply("list", [element])
     }
 
+    pub(super) fn optional(&self, inner: ValueType) -> ValueType {
+        self.table
+            .borrow_mut()
+            .intern(Form::Option(inner, OptionSpelling::Suffix))
+    }
+
     pub(super) fn open_part(&self) -> ValueType {
         self.table.borrow_mut().intern(Form::Open)
     }
@@ -535,6 +541,15 @@ impl<'a> TypeNames<'a> {
             return None;
         };
         Some(*result)
+    }
+
+    /// `write` before a slice's item says how it may be reached, not what a copy of it is.
+    pub(super) fn without_write(&self, ty: ValueType) -> ValueType {
+        let table = self.table.borrow();
+        match table.form(ty) {
+            Form::Write(inner) => *inner,
+            _ => ty,
+        }
     }
 
     pub(super) fn list_element(&self, ty: &ValueType) -> Option<ValueType> {
