@@ -192,6 +192,11 @@ impl<'a, 'b> Body<'a, 'b> {
             return None;
         }
         let matches = if let Some(signature) = self.named_signature(callee) {
+            if let Some(header) = self.headers.get(callee.text()) {
+                self.access
+                    .callees
+                    .insert(arguments.id(), header.first.range().start);
+            }
             if signature.failed_type {
                 return None;
             }

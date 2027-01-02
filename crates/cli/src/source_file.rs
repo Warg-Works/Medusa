@@ -56,7 +56,7 @@ pub(super) fn run(args: &[OsString], format: bool) -> Result<(u8, Vec<Diagnostic
     })?;
     let mut parsed = syntax::parse(&source);
     if !format {
-        let checked = check::check(&source, &parsed);
+        let checked = check::check_for_cli(&source, &parsed);
         let internal_fault = checked.has_internal_fault();
         parsed.diagnostics.extend(checked.diagnostics);
         if internal_fault {

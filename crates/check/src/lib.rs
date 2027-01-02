@@ -52,6 +52,7 @@ pub struct Checked {
     pub diagnostics: Vec<Diagnostic>,
     occurrences: Occurrences,
     undecided: Vec<Undecided>,
+    left_out: Vec<Undecided>,
     /// Source-located control flow and operations for each checked body.
     bodies: Vec<(Range<u32>, names::Graph)>,
     types: types::Table,
@@ -85,10 +86,36 @@ impl Checked {
     pub fn undecided(&self) -> &[Undecided] {
         &self.undecided
     }
+
+    /// The first reason, per function, that prevents its ownership check.
+    pub fn left_out(&self) -> &[Undecided] {
+        &self.left_out
+    }
 }
 
 /// Check the tree using the original source. Parsing diagnostics stay in `parsed`.
 pub fn check(source: &Arc<Source>, parsed: &Parsed) -> Checked {
+    check_tree(source, parsed, true)
+}
+
+/// Check names and types without running the ownership stages.
+pub fn types(source: &Arc<Source>, parsed: &Parsed) -> Checked {
+    check_tree(source, parsed, false)
+}
+
+/// Only a testing build accepts the type-only switch used by compiler tests.
+#[doc(hidden)]
+pub fn check_for_cli(source: &Arc<Source>, parsed: &Parsed) -> Checked {
+    if cfg!(feature = "testing")
+        && std::env::var_os("MEDUSA_TEST_STAGE").is_some_and(|stage| stage == "types")
+    {
+        types(source, parsed)
+    } else {
+        check(source, parsed)
+    }
+}
+
+fn check_tree(source: &Arc<Source>, parsed: &Parsed, ownership: bool) -> Checked {
     let mut diagnostics = Vec::new();
     let mut syntax_errors: Vec<_> = parsed
         .diagnostics
@@ -124,11 +151,12 @@ pub fn check(source: &Arc<Source>, parsed: &Parsed) -> Checked {
         diagnostics,
         occurrences: Occurrences::default(),
         undecided: Vec::new(),
+        left_out: Vec::new(),
         bodies: Vec::new(),
         types: types::Table::default(),
     };
     availability::check(source, root, &syntax_errors, &mut checked.diagnostics);
-    names::check(source, root, &mut checked, &syntax_errors);
+    names::check(source, root, &mut checked, &syntax_errors, ownership);
     checked
         .undecided
         .sort_unstable_by_key(|place| (place.range.start, place.range.end, place.module));

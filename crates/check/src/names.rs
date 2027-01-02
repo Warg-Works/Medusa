@@ -35,6 +35,7 @@ mod literals;
 mod members;
 mod methods;
 mod multiple;
+mod readiness;
 mod rules;
 mod signatures;
 mod undecided;
@@ -64,6 +65,7 @@ pub(super) fn check(
     root: Node<'_>,
     checked: &mut Checked,
     syntax_errors: &[u32],
+    ownership: bool,
 ) {
     let mut declarations = Vec::new();
     let mut levels = vec![nodes(root)];
@@ -274,7 +276,9 @@ pub(super) fn check(
                     ));
                 }
                 body.publish_late_operations(first_graph);
-                body.publish_accesses(declaration, first_graph);
+                if ownership {
+                    body.publish_accesses(declaration, first_graph);
+                }
                 body.publish_undecided();
                 drop(body);
                 if let Some((name, state, known)) = constant
@@ -311,6 +315,9 @@ pub(super) fn check(
                 .with_cause("This is a fault in Medusa, not in your program.")
                 .with_help("Report it with this line and your version of Medusa.")
         }));
+    if ownership {
+        readiness::resolve(checked, syntax_errors);
+    }
     checked.types = types.into_table();
 }
 
@@ -1189,6 +1196,10 @@ impl<'a, 'b> Body<'a, 'b> {
                         let mut graph = std::mem::replace(&mut self.graph, outer.graph);
                         let inline = value_expression(frame.node);
                         graph.inline = inline;
+                        graph.function = (kind == Function)
+                            .then(|| declaration_name(frame.node))
+                            .flatten()
+                            .map(|name| name.range().start);
                         let body = self.checked.bodies.len();
                         self.checked.bodies.push((frame.node.range(), graph));
                         self.block = outer.block;

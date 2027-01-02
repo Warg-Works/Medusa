@@ -2,9 +2,10 @@
 
 use super::{
     Body, argument_value, child, context::function_values, indexing::as_range, methods, nodes,
-    tokens, words,
+    readiness::Dependency, tokens, words,
 };
 use crate::{
+    Undecided,
     scalar::Known,
     states::TypeState,
     types::{RuleParts, ValueType, builtin_name, scalar_type},
@@ -66,6 +67,7 @@ pub(super) struct Facts<'a> {
     pub(super) arguments: HashMap<usize, Use>,
     pub(super) methods: HashMap<usize, methods::Access>,
     pub(super) indices: HashMap<usize, TypeState>,
+    pub(super) callees: HashMap<usize, u32>,
 }
 
 /// Accesses indexed by their existing graph operations, not by source order.
@@ -75,6 +77,8 @@ pub(super) struct Effects {
     pub(super) values: HashMap<usize, Access>,
     pub(super) writes: HashMap<usize, Access>,
     pub(super) calls: HashMap<usize, Access>,
+    pub(super) dependencies: HashMap<usize, Vec<Dependency>>,
+    pub(super) obstacles: Vec<Undecided>,
 }
 
 /// A source address from a declaration to a field, tuple part or collection item.
@@ -115,8 +119,26 @@ impl<'a> Body<'a, '_> {
             copies: HashMap::new(),
         }
         .visit(declaration);
-        for (_, graph) in &mut self.checked.bodies[first..] {
+        effects
+            .obstacles
+            .sort_unstable_by_key(|place| (place.range.start, place.range.end));
+        for index in first..self.checked.bodies.len() {
+            let (prior, rest) = self.checked.bodies.split_at_mut(index);
+            let (range, graph) = &mut rest[0];
             graph.attach_accesses(&mut effects, self.source.text());
+            graph.capture_reads(range, prior);
+            if graph.function.is_some() {
+                let first = effects
+                    .obstacles
+                    .partition_point(|place| place.range.start < range.start);
+                if let Some(place) = effects
+                    .obstacles
+                    .get(first)
+                    .filter(|place| range.contains(&place.range.start))
+                {
+                    graph.readiness.leave_out(place.clone());
+                }
+            }
         }
     }
 }
@@ -134,6 +156,7 @@ impl<'a> Lowering<'_, 'a, '_> {
         use NodeKind::*;
         let mut work = vec![(root, Demand::Read)];
         while let Some((node, role)) = work.pop() {
+            self.find_obstacle(node);
             let mut all = |role| work.extend(nodes(node).map(|part| (part, role)));
             match node.kind() {
                 Name => {
@@ -246,6 +269,50 @@ impl<'a> Lowering<'_, 'a, '_> {
                 | Include | Rename | Delegate | Continue | Pass | Literal | Member | Arguments
                 | Brackets | Dimension | Alternatives | Destructure => {}
             }
+        }
+    }
+
+    fn find_obstacle(&mut self, node: Node<'a>) {
+        use NodeKind::*;
+        let module = match node.kind() {
+            Defer => Some("M6"),
+            Scope => match words(node).next().map(Token::text) {
+                Some("parallel" | "task_group") => Some("M14"),
+                Some("unsafe") => Some("M7"),
+                Some("checked") => Some("M29"),
+                Some("on") => Some("M19"),
+                Some("async") => Some("M18"),
+                _ => Some("M6"),
+            },
+            For | Clause if words(node).next().is_some_and(|word| word.text() == "parallel") => Some("M14"),
+            Prefix if tokens(node).next().is_some_and(|word| word.text() == "borrow") => Some("M29"),
+            Name if node.text() == "self" => Some("M6"),
+            _ => match self.body.states.at(node).final_state(&self.body.inference) {
+                TypeState::Later(module)
+                    if !nodes(node).any(|part| matches!(self.body.states.at(part).final_state(&self.body.inference), TypeState::Later(other) if other == module)) =>
+                {
+                    Some(module)
+                }
+                _ => None,
+            },
+        };
+        if let Some(module) = module {
+            self.effects.obstacles.push(Undecided {
+                range: node.range(),
+                module,
+            });
+        }
+        if node.kind() == Function
+            && let Some(signature) = self.body.signatures.get(&node.id())
+            && let Some(parameter) = signature
+                .parameters
+                .iter()
+                .find(|parameter| parameter.generic)
+        {
+            self.effects.obstacles.push(Undecided {
+                range: parameter.name.range(),
+                module: "M7",
+            });
         }
     }
 
@@ -379,6 +446,24 @@ impl<'a> Lowering<'_, 'a, '_> {
                                     Use::Read
                                 },
                             );
+                        if matches!(role, Use::Inferred)
+                            && let Some(&callee) = self.body.access.callees.get(&part.id())
+                            && self.place(argument).is_some()
+                            && self
+                                .body
+                                .type_state(argument)
+                                .answer()
+                                .is_ok_and(|ty| !self.copyable(ty))
+                        {
+                            self.effects
+                                .dependencies
+                                .entry(part.id())
+                                .or_default()
+                                .push(Dependency {
+                                    callee,
+                                    argument: argument.range(),
+                                });
+                        }
                         work.push((argument, role));
                     }
                     if let Some(place) = place.take() {

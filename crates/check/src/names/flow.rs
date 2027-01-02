@@ -5,16 +5,21 @@ use super::{
     access::{Access, Effects},
     child,
     context::function_values,
-    declaration_name, nodes, tokens,
+    declaration_name, nodes,
+    readiness::Readiness,
+    tokens,
 };
 use crate::{
-    Recorded, has_syntax_error,
+    Recorded, Undecided, has_syntax_error,
     inference::{Inference, Pending},
     states::{Failure, Site, States, TypeState},
     types::{Table, TypeNames, ValueType},
 };
 use report::{Diagnostic, Span};
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 use syntax::{Node, NodeKind};
 
 pub(super) type BlockId = usize;
@@ -52,7 +57,6 @@ pub(super) enum GraphEntry {
     Waiting(Pending),
     /// The closure value is made here; the body has independent control flow.
     Closure {
-        #[allow(dead_code)]
         block: BlockId,
         body: usize,
     },
@@ -101,6 +105,9 @@ pub(crate) struct Graph {
     blocks: Vec<Block>,
     operations: Vec<GraphEntry>,
     pub(super) inline: bool,
+    pub(super) function: Option<u32>,
+    pub(super) readiness: Readiness,
+    captures: Vec<Access>,
 }
 
 impl Graph {
@@ -108,15 +115,19 @@ impl Graph {
         !self.operations.is_empty()
     }
 
-    fn visit(bodies: &[(Range<u32>, Self)], mut visit: impl FnMut(&GraphEntry)) {
+    fn visit(
+        bodies: &[(Range<u32>, Self)],
+        mut visit: impl FnMut(&GraphEntry, Option<&Range<u32>>),
+    ) {
         for (_, root) in bodies.iter().filter(|(_, graph)| !graph.inline) {
-            let mut frames = vec![root.operations.iter()];
-            while let Some(entries) = frames.last_mut() {
+            let mut frames = vec![(root.operations.iter(), None)];
+            while let Some((entries, closure)) = frames.last_mut() {
                 match entries.next() {
                     Some(GraphEntry::Closure { body, .. }) => {
-                        frames.push(bodies[*body].1.operations.iter());
+                        let (range, graph) = &bodies[*body];
+                        frames.push((graph.operations.iter(), Some(range)));
                     }
-                    Some(entry) => visit(entry),
+                    Some(entry) => visit(entry, *closure),
                     None => {
                         frames.pop();
                     }
@@ -127,7 +138,7 @@ impl Graph {
 
     pub(crate) fn recorded(bodies: &[(Range<u32>, Self)], types: &Table) -> Vec<Recorded> {
         let mut recorded = Vec::new();
-        Self::visit(bodies, |entry| {
+        Self::visit(bodies, |entry, _| {
             let GraphEntry::Recorded(operation) = entry else {
                 return;
             };
@@ -153,8 +164,10 @@ impl Graph {
 
     pub(crate) fn accesses(bodies: &[(Range<u32>, Self)]) -> Vec<Access> {
         let mut accesses = Vec::new();
-        Self::visit(bodies, |entry| {
-            if let GraphEntry::Access { access, .. } = entry {
+        Self::visit(bodies, |entry, closure| {
+            if let GraphEntry::Access { access, .. } = entry
+                && closure.is_none_or(|range| range.contains(&access.variable.start))
+            {
                 accesses.push(access.clone());
             }
         });
@@ -195,6 +208,9 @@ impl Graph {
                     found.map(|access| (access, op.block))
                 }
                 GraphEntry::AfterCall { site, block } => {
+                    if let Some(dependencies) = effects.dependencies.remove(site) {
+                        self.readiness.calls.extend(dependencies);
+                    }
                     effects.calls.remove(site).map(|access| (access, *block))
                 }
                 _ => None,
@@ -205,6 +221,63 @@ impl Graph {
             }
         }
     }
+
+    pub(super) fn capture_reads(&mut self, range: &Range<u32>, prior: &[(Range<u32>, Self)]) {
+        if !self.inline
+            && !self
+                .operations
+                .iter()
+                .any(|entry| matches!(entry, GraphEntry::Closure { .. }))
+        {
+            return;
+        }
+        let mut seen = HashSet::new();
+        for entry in std::mem::take(&mut self.operations) {
+            let closure = if let GraphEntry::Closure { block, body } = &entry {
+                Some((*block, &prior[*body].1))
+            } else {
+                None
+            };
+            if self.inline
+                && let GraphEntry::Access { access, .. } = &entry
+                && !range.contains(&access.variable.start)
+            {
+                if matches!(access.kind, "move" | "change" | "assign") {
+                    self.readiness.leave_out(Undecided {
+                        range: access.range.clone(),
+                        module: "M10",
+                    });
+                }
+                if seen.insert(access.variable.start) {
+                    let mut read = access.clone();
+                    read.kind = "read";
+                    self.captures.push(read);
+                }
+            }
+            if let Some((block, closure)) = closure {
+                if let Some(reason) = &closure.readiness.reason {
+                    self.readiness.leave_out(reason.clone());
+                }
+                self.readiness
+                    .calls
+                    .extend(closure.readiness.calls.iter().cloned());
+                for access in &closure.captures {
+                    if self.inline
+                        && !range.contains(&access.variable.start)
+                        && seen.insert(access.variable.start)
+                    {
+                        self.captures.push(access.clone());
+                    }
+                    self.operations.push(GraphEntry::Access {
+                        access: access.clone(),
+                        block,
+                    });
+                }
+            }
+            self.operations.push(entry);
+        }
+    }
+
     pub(super) fn new() -> Self {
         Self {
             blocks: vec![Block {
@@ -215,6 +288,9 @@ impl Graph {
             }],
             operations: Vec::new(),
             inline: false,
+            function: None,
+            readiness: Readiness::default(),
+            captures: Vec::new(),
         }
     }
 
