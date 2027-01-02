@@ -523,6 +523,8 @@ Decisions from D-33 on stand in files of their own:
 - [D-48](specification/decisions/D-48.md): A loop lends its elements, unless it was given the collection
 - [D-49](specification/decisions/D-49.md): A call that takes a value over says `move`, an insertion does not
 - [D-50](specification/decisions/D-50.md): Ownership is checked when the types of a function are settled
+- [D-51](specification/decisions/D-51.md): The shared engine comes with its second analysis
+- [D-52](specification/decisions/D-52.md): The type of a function value says what a call takes
 
 ### D-1 Infer routine facts, keep properties optional
 
@@ -1038,3 +1040,4 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2027-01-01 | Added D-46: a type that is found holds as if it were written, and only a use that allows exactly one type decides it (2.10). | The quality check and the review of M27: right programs were refused because of `a == 1` or `k: int? = a` |
 | 2027-01-01 | Added D-47: a use decides each empty list inside a value on its own, also inside a tuple, and the key of a dictionary decides (2.10). | The second review of M27: a list of tuples with one empty list inside was refused |
 | 2027-01-01 | Added D-48, D-49 and D-50: what a loop does with elements that move, where `move` has to stand, and that ownership is checked after the types (3.1, 3.2, 3.6). | Planning of the ownership checker: 3.2 and 3.6 left these open |
+| 2027-01-02 | Added D-51 and D-52: the engine is taken out of the move check with the loans, and a function that takes a value over without saying so is no function value (1.20, 3.2). A conditional argument carries `move` in each arm, and a loop over one lends unless each arm is handed over (3.2, 3.6). | Quality check and review of the ownership checker: 16 urgent findings with four roots |
