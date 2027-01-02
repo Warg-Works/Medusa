@@ -5,7 +5,7 @@
 //! answers may not change when M29 takes the engine out.
 //! @spec FR-11, FR-12
 use report::Source;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 /// A type of the value that has the arms, with a fresh value of it.
@@ -288,10 +288,27 @@ fn written_out(reader: &Reader, arms: &[Arm; 2], form: Form) -> String {
 struct Answer {
     left_out: bool,
     codes: BTreeSet<&'static str>,
-    /// The arm that the first message names.
-    first: Option<usize>,
+    /// The arm that the first message of each code names. Messages stand in the order of
+    /// the source, and the written out form repeats the whole statement, so its order says
+    /// nothing about messages for two parts of one statement.
+    first: BTreeMap<&'static str, usize>,
     /// What the end of a correct function has to clean up.
     owners: BTreeSet<(String, &'static str)>,
+}
+
+/// The arm that a message blames. Two messages only quote source text: the result of `max`
+/// and `min` is lent whatever they get (D-48), and a temporary value is no place of an arm
+/// (M4.8.1).
+fn blamed(message: &str) -> Option<usize> {
+    let temporary = message
+        .rsplit_once(" out of ")
+        .is_some_and(|(_, owner)| owner.starts_with('('));
+    if temporary || message.starts_with("Cannot move the result of ") {
+        return None;
+    }
+    message
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .find_map(|word| (0..2).find(|&side| NAMES[side].contains(&word) || WRITTEN[side] == word))
 }
 
 fn answer(source: &str, returns: bool) -> Answer {
@@ -305,13 +322,12 @@ fn answer(source: &str, returns: bool) -> Answer {
     let checked = check::check(&file, &parsed);
     let mut messages: Vec<_> = checked.diagnostics.iter().collect();
     messages.sort_by_key(|d| d.span.as_ref().map(|span| span.start));
-    let first = messages.first().and_then(|d| {
-        d.message
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .find_map(|word| {
-                (0..2).find(|&side| NAMES[side].contains(&word) || WRITTEN[side] == word)
-            })
-    });
+    let mut first = BTreeMap::new();
+    for d in &messages {
+        if let Some(side) = blamed(&d.message) {
+            first.entry(d.code).or_insert(side);
+        }
+    }
     let left_out = !checked.left_out().is_empty();
     let codes: BTreeSet<_> = messages.iter().map(|d| d.code).collect();
     // The last statement of the function is `_ = n`: what ends behind it is the function.
