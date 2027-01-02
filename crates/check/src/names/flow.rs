@@ -258,7 +258,12 @@ impl Graph {
                         Some(Site::Expression(id)) => Some(id),
                         _ => None,
                     };
-                    if let Some(id) = id {
+                    let denial_site = id.or_else(|| {
+                        matches!(op.kind, OperationKind::Assign | OperationKind::Retype)
+                            .then(|| effects.denied_bindings.remove(&op.source.start))
+                            .flatten()
+                    });
+                    if let Some(id) = denial_site {
                         self.attach_denial(effects, id, op.block);
                         if let Some(sources) = effects.change_sources.remove(&id)
                             && self.inline

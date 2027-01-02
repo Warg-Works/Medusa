@@ -1,6 +1,6 @@
 //! Trace the value of each selectable arm through its projections.
 
-use super::{Lowering, Place, is_slice, nodes, tokens};
+use super::{Lowering, Note, Place, is_slice, nodes, tokens};
 use crate::{scalar::Known, types::ValueType};
 use std::ops::Range;
 use syntax::{Node, NodeKind};
@@ -58,6 +58,7 @@ impl Origin<'_> {
 struct Suffix<'a> {
     part: Node<'a>,
     next: Option<usize>,
+    arm: Option<usize>,
 }
 
 impl<'a> Lowering<'_, 'a, '_> {
@@ -70,7 +71,13 @@ impl<'a> Lowering<'_, 'a, '_> {
             let root = match node.kind() {
                 Paren => {
                     if let Some(item) = nodes(node).next() {
-                        work.push((item, suffix, arm));
+                        let at = suffixes.len();
+                        suffixes.push(Suffix {
+                            part: node,
+                            next: suffix,
+                            arm: arm.map(Node::id),
+                        });
+                        work.push((item, Some(at), arm));
                         continue;
                     }
                     Root::Waits("M4")
@@ -114,7 +121,11 @@ impl<'a> Lowering<'_, 'a, '_> {
                     let mut next = suffix;
                     for &part in parts[start..].iter().rev() {
                         let at = suffixes.len();
-                        suffixes.push(Suffix { part, next });
+                        suffixes.push(Suffix {
+                            part,
+                            next,
+                            arm: None,
+                        });
                         next = Some(at);
                     }
                     if let Some(call) = call {
@@ -171,7 +182,17 @@ impl<'a> Lowering<'_, 'a, '_> {
     ) {
         while let Some(index) = next {
             let step = &suffixes[index];
-            self.project_origin(origin, step.part);
+            if step.part.kind() == NodeKind::Paren {
+                if origin.chosen && step.arm == Some(origin.site.id()) {
+                    if let Some(spelling) = &mut origin.arm_spelling {
+                        *spelling = format!("({spelling})");
+                    }
+                } else if !origin.chosen {
+                    origin.written = step.part.range();
+                }
+            } else {
+                self.project_origin(origin, step.part);
+            }
             next = step.next;
         }
     }
@@ -223,8 +244,20 @@ impl<'a> Lowering<'_, 'a, '_> {
     pub(super) fn project_origin(&self, origin: &mut Origin<'a>, part: Node<'a>) {
         let receiver = self.index_receiver(part);
         if origin.destructor.is_none()
-            && let Some(declaration) = receiver.and_then(|ty| self.body.records.destructor(ty))
+            && let Some(declaration) = origin
+                .place
+                .as_ref()
+                .and_then(|p| p.ty)
+                .or(receiver)
+                .and_then(|ty| self.body.records.destructor(ty))
         {
+            if let Some(place) = &mut origin.place {
+                place.destructor = Some(Note::Destructor {
+                    declaration: declaration.clone(),
+                    owner: origin.written.clone(),
+                    spelling: None,
+                });
+            }
             origin.destructor = Some((declaration, origin.written.clone()));
         }
         if part.kind() == NodeKind::Brackets {

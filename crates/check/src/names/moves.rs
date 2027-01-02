@@ -764,8 +764,20 @@ impl<'a> Moves<'a> {
                         .flatten()
                         .map(|why| (why.site, why.truth));
                     diagnostics.push(uninitialized(source, access, branch));
-                } else if !empty && let Some(Note::Destructor { declaration, owner }) = note {
-                    diagnostics.push(destructor(source, &access.range, declaration, owner));
+                } else if !empty
+                    && let Some(Note::Destructor {
+                        declaration,
+                        owner,
+                        spelling,
+                    }) = note
+                {
+                    diagnostics.push(destructor(
+                        source,
+                        &access.range,
+                        declaration,
+                        owner,
+                        spelling.as_deref(),
+                    ));
                 }
                 continue;
             }
@@ -1112,8 +1124,9 @@ pub(super) fn destructor(
     range: &Range<u32>,
     declaration: &Range<u32>,
     owner: &Range<u32>,
+    written: Option<&str>,
 ) -> Diagnostic {
-    let place = spelling(source, range);
+    let place = written.unwrap_or_else(|| spelling(source, range));
     let owner = spelling(source, owner);
     Diagnostic::error("M3107", format!("Cannot move {place} out of {owner}"))
         .at(Span::new(source, range.clone()))

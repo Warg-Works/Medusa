@@ -157,9 +157,10 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             && let Some((iterable, access)) = self.element_access(place.variable.start, iterable)
             && !matches!(access, ElementAccess::Copied)
         {
-            let owner = self.single_address(iterable);
-            let collection = owner
-                .as_ref()
+            let collection = self
+                .origins(iterable)
+                .into_iter()
+                .find_map(|origin| origin.place)
                 .map_or(iterable.text(), |owner| self.text(&owner.variable));
             let mut error = self.loop_error(
                 place,
@@ -173,13 +174,10 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             if self.supports_copy(ty) && !unpack {
                 error = error.with_help(format!("Use {written}.copy() for an independent copy."));
             }
-            if iterable.kind() == NodeKind::Name
-                && let Some(owner) = owner
-                && self.may_give(&owner)
+            if let Some(help) =
+                self.move_iteration_help(root, self.body.access.iterations[&place.variable.start])
             {
-                error = error.with_help(format!(
-                    "Use for {root} in move {collection} to take each {root}. You cannot use {collection} afterward."
-                ));
+                error = error.with_help(help);
             }
             error
         } else if self
@@ -253,6 +251,37 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         Some(error)
     }
 
+    fn move_iteration_help(&self, element: &str, iterable: Node<'a>) -> Option<String> {
+        let iterable = unparenthesized(iterable);
+        let mut arms = Vec::new();
+        let mut names = Vec::new();
+        for origin in self.origins(iterable) {
+            let place = origin.address()?;
+            if place.name.contains(['.', '[']) || !self.may_give(place) {
+                return None;
+            }
+            let name = self.text(&place.variable);
+            // Insert before the name, inside any parentheses around this arm.
+            arms.push(place.range.start - iterable.range().start);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        if arms.is_empty() {
+            return None;
+        }
+        let mut source = iterable.text().to_owned();
+        arms.sort_unstable();
+        arms.dedup();
+        for at in arms.into_iter().rev() {
+            source.insert_str(at as usize, "move ");
+        }
+        let names = names.join(" or ");
+        Some(format!(
+            "Use for {element} in {source} to take each {element}. You cannot use {names} afterward."
+        ))
+    }
+
     pub(super) fn deny_indexed_call(&mut self, place: &Place) {
         let name = self.place_spelling(place);
         let root = self.text(&place.variable);
@@ -284,7 +313,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
 
     fn loop_change(&mut self, place: &Place, iterable: Node<'a>, access: ElementAccess) {
         let root = self.text(&place.variable);
-        let changed = self.text(&place.range);
+        let changed = self.place_spelling(place);
         let error = match access {
             ElementAccess::Copied => {
                 let collection = iterable.text();
@@ -294,15 +323,24 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                     .answer()
                     .is_ok_and(|ty| self.body.types.list_element(&ty).is_some());
                 let indexed = list && unparenthesized(iterable).kind() == NodeKind::Name;
-                let help = if indexed
-                    && let Some(mut owner) = self.single_address(iterable)
-                    && !self.may_change(&owner)
-                {
-                    if self.parameter_word(&owner).is_some() {
-                        owner.range = place.range.clone();
-                        owner.arm = place.arm.clone();
-                        owner.site = place.site;
-                        self.deny_parameter_change(&owner, false);
+                let mut error = self
+                    .error(
+                        "M3106",
+                        place,
+                        format!("Cannot change {changed} on a copy of a loop element"),
+                    )
+                    .with_related(
+                        "copied here",
+                        Span::new(self.body.source, place.variable.clone()),
+                    )
+                    .with_cause(format!(
+                        "Changing {changed} would leave {collection} unchanged."
+                    ));
+                let owner = indexed.then(|| self.single_address(iterable)).flatten();
+                let help = if let Some(owner) = owner.filter(|owner| !self.may_change(owner)) {
+                    if let Some(parameter) = self.parameter_change(&owner, false) {
+                        error.help = parameter.help;
+                        self.refuse(place.site, error);
                         return;
                     }
                     "Store the changed value in a new local variable.".to_owned()
@@ -320,19 +358,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 } else {
                     "Store the changed value in a new local variable.".to_owned()
                 };
-                self.error(
-                    "M3106",
-                    place,
-                    format!("Cannot change {changed} on a copy of a loop element"),
-                )
-                .with_related(
-                    "copied here",
-                    Span::new(self.body.source, place.variable.clone()),
-                )
-                .with_cause(format!(
-                    "Changing {changed} would leave {collection} unchanged."
-                ))
-                .with_help(help)
+                error.with_help(help)
             }
             ElementAccess::Key(cause) => self
                 .loop_error(place, iterable, format!("Cannot change {root}"), cause)
@@ -432,7 +458,11 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 {
                     self.loop_parameter_change(place, &owner, None);
                 } else {
-                    self.deny_parameter_change(&owner, !matches!(change, ChangeKind::Part));
+                    if let Some(error) =
+                        self.parameter_change(&owner, !matches!(change, ChangeKind::Part))
+                    {
+                        self.refuse(site.id(), error);
+                    }
                 }
             }
             ChangeLimit::View(owner, ty) => {
@@ -558,7 +588,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             {
                 match access {
                     ElementAccess::Copied if matches!(change, ChangeKind::Part) => {
-                        return Some(ChangeLimit::Copied(place.clone(), source));
+                        return Some(ChangeLimit::Copied(place.clone(), iterable));
                     }
                     ElementAccess::Copied => {}
                     ElementAccess::Key(cause) => {
@@ -633,7 +663,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
     fn view_help(&self, ty: ValueType, owner: Option<&Place>) -> (String, String) {
         let parameter = owner.and_then(|p| self.body.access.parameters.get(&p.variable.start));
         let shown = parameter.and_then(|p| p.annotation).map_or_else(
-            || self.body.types.display(&ty).to_string(),
+            || default_type_spelling(&self.body.types.display(&ty)),
             |ty| ty.text().to_owned(),
         );
         if let Some(parameter) = parameter {
@@ -712,16 +742,13 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             .is_some_and(|parameter| parameter.variadic)
     }
 
-    fn deny_parameter_change(&mut self, place: &Place, whole: bool) {
-        let Some(parameter) = self
+    fn parameter_change(&mut self, place: &Place, whole: bool) -> Option<Diagnostic> {
+        let parameter = self
             .body
             .access
             .parameters
             .get(&place.variable.start)
-            .copied()
-        else {
-            return;
-        };
+            .copied()?;
         let ty = parameter.ty;
         let types = self.body.types;
         if !parameter.variadic
@@ -733,7 +760,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                         .and_then(|ty| types.applied_part(&ty, "slice", 0))
                         .is_some_and(|item| types.without_write(item) != item)))
         {
-            return;
+            return None;
         }
         let name = self.text(&place.variable);
         let function = parameter
@@ -788,7 +815,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             };
             error = error.with_help(change("owned", &purpose));
         }
-        self.refuse(place.site, error);
+        Some(error)
     }
 
     fn may_change(&self, place: &Place) -> bool {
@@ -868,6 +895,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 range,
                 declaration,
                 owner,
+                origin.arm_spelling.as_deref(),
             ));
         }
         if let Root::Extremum(base, args) = origin.root {
@@ -947,13 +975,17 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         place: &Place,
         ty: ValueType,
     ) -> Option<Diagnostic> {
-        if let Some(Note::Destructor { declaration, owner }) = &place.destructor {
-            let mut error =
-                super::super::moves::destructor(self.body.source, &place.range, declaration, owner);
-            if let Some(spelling) = &origin.arm_spelling {
-                error.message = format!("Cannot move {spelling} out of {}", self.text(owner));
-            }
-            return Some(error);
+        if let Some(Note::Destructor {
+            declaration, owner, ..
+        }) = &place.destructor
+        {
+            return Some(super::super::moves::destructor(
+                self.body.source,
+                &place.range,
+                declaration,
+                owner,
+                origin.arm_spelling.as_deref(),
+            ));
         }
         if place.name.contains("[_]") {
             let value = self.place_spelling(place);
@@ -1024,6 +1056,30 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             .with_related("loop variable", Span::new(source, place.variable.clone()))
             .with_related("iterable", Span::new(source, iterable.range()))
             .with_cause(cause.into())
+    }
+}
+
+/// Use the language's usual spellings when no written annotation is available.
+fn default_type_spelling(ty: &str) -> String {
+    let mut out = String::new();
+    let mut start = 0;
+    for (at, ch) in ty.char_indices() {
+        if ch.is_alphanumeric() || ch == '_' {
+            continue;
+        }
+        out.push_str(default_scalar(&ty[start..at]));
+        out.push(ch);
+        start = at + ch.len_utf8();
+    }
+    out.push_str(default_scalar(&ty[start..]));
+    out
+}
+
+fn default_scalar(word: &str) -> &str {
+    match word {
+        "i64" => "int",
+        "f64" => "float",
+        _ => word,
     }
 }
 

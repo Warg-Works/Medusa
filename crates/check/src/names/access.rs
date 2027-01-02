@@ -65,6 +65,7 @@ pub(super) enum Note {
     Destructor {
         declaration: Range<u32>,
         owner: Range<u32>,
+        spelling: Option<String>,
     },
 }
 
@@ -163,6 +164,7 @@ pub(super) struct Effects {
     pub(super) obstacles: Vec<Undecided>,
     pub(super) notes: HashMap<usize, Note>,
     pub(super) denied: HashMap<usize, Vec<report::Diagnostic>>,
+    pub(super) denied_bindings: HashMap<u32, usize>,
     parameters: HashMap<u32, Vec<Contract>>,
     pub(super) handovers: HashMap<usize, Vec<handover::Handover>>,
     pub(super) handover_sites: HashSet<usize>,
@@ -208,17 +210,6 @@ impl Place {
             variable: self.variable,
             place: self.name,
             kind,
-        }
-    }
-
-    fn before_projection(&mut self, body: &Body<'_, '_>) {
-        if self.destructor.is_none()
-            && let Some(declaration) = self.ty.and_then(|ty| body.records.destructor(ty))
-        {
-            self.destructor = Some(Note::Destructor {
-                declaration,
-                owner: self.range.clone(),
-            });
         }
     }
 }
@@ -419,6 +410,14 @@ impl<'a> Lowering<'_, 'a, '_> {
                 Name => {
                     if !self.value_reference(node) {
                         self.use_origins(self.origins(node), node, node.range(), role, None);
+                        if matches!(role, Demand::Address { store: true })
+                            && self.effects.denied.contains_key(&node.id())
+                        {
+                            // A named assignment records a binding site, not an expression site.
+                            self.effects
+                                .denied_bindings
+                                .insert(node.range().start, node.id());
+                        }
                     }
                 }
                 Chain => self.chain(node, role, &mut work),
@@ -836,8 +835,15 @@ impl<'a> Lowering<'_, 'a, '_> {
                 return "read";
             }
         }
-        let note = if place.destructor.is_some() {
-            place.destructor.clone()
+        let note = if let Some(Note::Destructor {
+            declaration, owner, ..
+        }) = &place.destructor
+        {
+            Some(Note::Destructor {
+                declaration: declaration.clone(),
+                owner: owner.clone(),
+                spelling: place.arm.as_ref().map(|(_, spelling)| spelling.clone()),
+            })
         } else if matches!(role, Use::InvokeOnce(_)) {
             let written = self
                 .body
@@ -1228,7 +1234,6 @@ impl<'a> Lowering<'_, 'a, '_> {
     }
 
     fn index(&self, place: &mut Place, brackets: Node<'a>) {
-        place.before_projection(self.body);
         let types = self.body.types;
         let receiver = self.index_receiver(brackets);
         if let Some(ty) = receiver
@@ -1251,7 +1256,6 @@ impl<'a> Lowering<'_, 'a, '_> {
 
     fn field(&self, place: &mut Place, member: Node<'a>) {
         if let Some(field) = words(member).next() {
-            place.before_projection(self.body);
             place.ty = place
                 .ty
                 .and_then(|ty| self.body.place_field_type(&ty, field.text()));
