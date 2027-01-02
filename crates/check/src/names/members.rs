@@ -386,7 +386,14 @@ impl<'a> Postfix<'a> {
         if part.kind() == NodeKind::Arguments
             && let Some(place) = self.constant_list_write(body)
         {
-            let cause = body.constant_write(place, false, None);
+            let cause = if let Some(cause) = body.failure(part) {
+                if let Some(input) = place.pending {
+                    body.inference.report_type_error(input);
+                }
+                cause
+            } else {
+                body.constant_write(place, false, None)
+            };
             self.failed = true;
             body.mark_failed(self.chain, cause);
             self.member = None;
@@ -474,16 +481,21 @@ impl<'a> Postfix<'a> {
     }
 
     fn prepare_method(&mut self, body: &mut Body<'a, '_>, args: Node<'a>) {
-        let Some(call) = &self.method_call else {
-            return;
-        };
         let Some(shape) = self.receiver_shape(body) else {
             return;
         };
-        if !body.has_failure(args) {
+        if !body.has_failure(args)
+            && let Some(call) = &self.method_call
+        {
             call.check_inputs(body, self.chain, args, shape);
         }
-        if body.has_failure(args) {
+        if body.has_failure(args)
+            && (self.method_call.is_some()
+                || self.member.is_some()
+                    && library_family(body.types, &shape, library_members)
+                        .flatten()
+                        .is_some())
+        {
             if let Some(input) = self.pending {
                 body.inference.report_type_error(input);
             }
@@ -491,6 +503,9 @@ impl<'a> Postfix<'a> {
             body.carry_failure(self.chain, args);
             return;
         }
+        let Some(call) = &self.method_call else {
+            return;
+        };
         if let Some(input) = self
             .pending
             .filter(|&input| body.inference.is_open_list(input))
@@ -882,7 +897,10 @@ impl<'a> Postfix<'a> {
                     prefix.ty = body.inference.known(receiver);
                     if link.part.kind() == NodeKind::Arguments {
                         if let Some(place) = prefix.constant_list_write(body) {
-                            let cause = body.constant_write(place, false, None);
+                            prefix.bind(body, link.part);
+                            let cause = body
+                                .failure(link.part)
+                                .unwrap_or_else(|| body.constant_write(place, false, None));
                             body.mark_failed(prefix.chain, cause);
                             return None;
                         }
@@ -1173,7 +1191,13 @@ impl<'a> Postfix<'a> {
             return None;
         }
         if let Some(member) = self.member {
-            if let Some(receiver) = self.receiver_shape(body)
+            let receiver = if self.constant_list_write(body).is_some() {
+                // Bind the arguments without letting a forbidden write settle the list.
+                Some(body.types.list(body.types.open_part()))
+            } else {
+                self.receiver_shape(body)
+            };
+            if let Some(receiver) = receiver
                 && let Some(method) = methods::lookup(body.types, receiver, member.text())
             {
                 let (call, context) = body.bind_method(
@@ -1182,7 +1206,11 @@ impl<'a> Postfix<'a> {
                     method,
                     receiver,
                     self.origin.map(Token::range),
-                    self.pending.or(self.projected),
+                    if self.constant_list_write(body).is_some() {
+                        None
+                    } else {
+                        self.pending.or(self.projected)
+                    },
                 );
                 self.method_call = Some(call);
                 return Some(context);
