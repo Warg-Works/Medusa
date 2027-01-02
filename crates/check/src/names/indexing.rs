@@ -151,7 +151,10 @@ impl<'a> Body<'a, '_> {
             }
         }
         self.inference.partial_type(receiver)?;
-        if let Some(item) = self.inference.stored_element(receiver)
+        if let Some(item) = self
+            .inference
+            .stored_element(receiver)
+            .or_else(|| self.inference.element(receiver))
             && matches!(self.type_state(index), TypeState::Known(ty) if integer_type(&ty).is_some())
         {
             return Some((TypeState::Open(item), true));

@@ -307,6 +307,7 @@ impl<'a> Postfix<'a> {
                 TypeState::Open(pending) => (None, Some(pending)),
                 _ => (None, None),
             };
+            self.projected = body.inference_input(part);
             self.constant = body.constant_place(part);
             self.origin = body.origins.get(&part.id()).copied();
             self.callable = body.callable_origins.at(part);
@@ -401,6 +402,13 @@ impl<'a> Postfix<'a> {
             reachable,
         };
         self.end = part.range().end;
+        if part.kind() == NodeKind::Arguments
+            && self.member.is_some_and(|member| member.text() == "append")
+            && let Some(receiver) = self.pending.or(self.projected)
+            && let Some(value) = append_argument(part)
+        {
+            body.inference.write_to(value.range(), receiver);
+        }
         if direct && matches!(part.kind(), NodeKind::Arguments | NodeKind::Brackets) {
             body.collect_list_evidence(self.chain);
             (self.ty, self.pending) = match body.type_state(self.base) {
@@ -410,6 +418,7 @@ impl<'a> Postfix<'a> {
             };
         } else if part.kind() == NodeKind::Arguments
             && self.member.is_some_and(|member| member.text() == "append")
+            && self.ty.is_none()
             && let Some(receiver) = self.projected.or(self.pending)
             && let Some(value) = append_argument(part)
         {
@@ -791,9 +800,23 @@ impl<'a> Postfix<'a> {
             )
             .collect();
         if inputs.is_empty() {
+            let copied = (link.part.kind() == NodeKind::Arguments
+                && member.is_some_and(|member| member.text() == "copy"))
+                || link.part.kind() == NodeKind::Brackets
+                    && nodes(link.part)
+                        .next()
+                        .and_then(super::indexing::as_range)
+                        .is_some();
             self.ty = body
                 .run_value_check(self.chain, |body| self.check_link(body, link))
                 .ok();
+            if copied
+                && self.ty.is_some()
+                && let Some(input) = receiver.or(projected)
+                && body.inference.read_element(input).is_some()
+            {
+                self.projected = Some(input);
+            }
             return;
         }
         let open_slice = receiver.is_some_and(|input| {
@@ -1169,12 +1192,11 @@ impl<'a> Postfix<'a> {
         {
             return None;
         }
-        append_argument(arguments)?;
-        let evidence = match body.states.at(self.base) {
-            TypeState::Open(pending) => body.inference.evidence_place(pending),
-            _ => None,
-        };
-        let origin = evidence.or_else(|| self.origin.map(Token::range));
+        let value = append_argument(arguments)?;
+        let origin = body
+            .inference
+            .receiver_place(value.range())
+            .or_else(|| self.origin.map(Token::range));
         Some(Expected {
             ty: body.types.list_element(self.ty.as_ref()?)?,
             direct: Direct::Append,
@@ -1195,6 +1217,9 @@ impl<'a> Postfix<'a> {
         body.callable_origins.save(self.chain, self.callable);
         if let Some(pending) = self.pending {
             body.remember_pending(self.chain, pending);
+        }
+        if let Some(input) = self.projected {
+            body.inference.alias(self.chain.range(), input);
         }
         self.ty
     }
@@ -1715,9 +1740,7 @@ impl<'a> Body<'a, '_> {
             let origin = nodes(chain)
                 .next()
                 .and_then(|base| self.origins.get(&base.id()).copied());
-            let evidence = nodes(chain)
-                .next()
-                .and_then(|base| self.inferred_origin(base));
+            let evidence = self.inference.receiver_place(value.range());
             let expected = *expected;
             let cause = self.failure_message(
                 chain.range(),

@@ -167,12 +167,18 @@ pub(super) struct Inference<'a, 'b> {
     ready: VecDeque<Ready<'a>>,
     final_modules: Vec<Option<&'static str>>,
     findings: Findings,
+    write_inputs: HashMap<Range<u32>, Pending>,
+    aliases: HashMap<Range<u32>, Pending>,
     next_use: usize,
     dictionary_keys: HashMap<Pending, Pending>,
 }
 
-/// The inferred types of literals, to use from the start of the next walk.
-pub(super) type Findings = HashMap<(u32, u32), Evidence>;
+/// Inferred literal types and the evidence consulted by writes on the next walk.
+#[derive(Clone, Default)]
+pub(super) struct Findings {
+    literals: HashMap<(u32, u32), Evidence>,
+    writes: HashMap<Range<u32>, Range<u32>>,
+}
 
 impl<'a, 'b> Inference<'a, 'b> {
     pub(super) fn new(types: &'b TypeNames<'a>, findings: Findings) -> Self {
@@ -182,6 +188,8 @@ impl<'a, 'b> Inference<'a, 'b> {
             ready: VecDeque::new(),
             final_modules: Vec::new(),
             findings,
+            write_inputs: HashMap::new(),
+            aliases: HashMap::new(),
             next_use: 0,
             dictionary_keys: HashMap::new(),
         }
@@ -215,17 +223,35 @@ impl<'a, 'b> Inference<'a, 'b> {
             };
             if let Some(evidence) = evidence {
                 found
+                    .literals
                     .entry((origin.start, origin.end))
                     .or_insert_with(|| evidence.clone());
             }
         }
-        (found.len() != self.findings.len()).then_some(found)
+        for (site, &input) in &self.write_inputs {
+            if !found.writes.contains_key(site)
+                && let Some(evidence) = self.nested_evidence_place(input)
+            {
+                found.writes.insert(site.clone(), evidence);
+            }
+        }
+        (found.literals.len() != self.findings.literals.len()).then_some(found)
     }
 
-    pub(super) fn inferred_place(&self, span: Range<u32>) -> Option<Range<u32>> {
-        self.findings
-            .get(&(span.start, span.end))
-            .map(|evidence| evidence.place.clone())
+    pub(super) fn write_to(&mut self, site: Range<u32>, input: Pending) {
+        self.write_inputs.insert(site, input);
+    }
+
+    pub(super) fn receiver_place(&self, site: Range<u32>) -> Option<Range<u32>> {
+        self.findings.writes.get(&site).cloned()
+    }
+
+    pub(super) fn alias(&mut self, site: Range<u32>, input: Pending) {
+        self.aliases.insert(site, input);
+    }
+
+    pub(super) fn alias_at(&self, site: Range<u32>) -> Option<Pending> {
+        self.aliases.get(&site).copied()
     }
 
     pub(super) fn list_literal(&mut self, node: Node<'_>) -> Pending {
@@ -234,7 +260,11 @@ impl<'a, 'b> Inference<'a, 'b> {
 
     pub(super) fn open_collection(&mut self, kind: OpenItems, node: Node<'_>) -> Pending {
         let origin = node.range();
-        let evidence = self.findings.get(&(origin.start, origin.end)).cloned();
+        let evidence = self
+            .findings
+            .literals
+            .get(&(origin.start, origin.end))
+            .cloned();
         let kind = if let (OpenItems::Dictionary(..), Some(evidence)) = (kind, &evidence)
             && let Some((key, value)) = self.types.dictionary_parts(&evidence.collection)
         {
@@ -326,7 +356,7 @@ impl<'a, 'b> Inference<'a, 'b> {
     fn list_variable(&mut self, origin: Option<Range<u32>>) -> Pending {
         let evidence = origin
             .as_ref()
-            .and_then(|range| self.findings.get(&(range.start, range.end)))
+            .and_then(|range| self.findings.literals.get(&(range.start, range.end)))
             .cloned();
         self.variable(VariableKind::List {
             name: None,
@@ -783,7 +813,7 @@ impl<'a, 'b> Inference<'a, 'b> {
         }
     }
 
-    pub(super) fn evidence_place(&self, pending: Pending) -> Option<Range<u32>> {
+    fn evidence_place(&self, pending: Pending) -> Option<Range<u32>> {
         let pending = self.root(pending);
         match &self.variables[pending.index].kind {
             VariableKind::List { evidence, .. } => {
@@ -794,7 +824,7 @@ impl<'a, 'b> Inference<'a, 'b> {
         }
     }
 
-    pub(super) fn nested_evidence_place(&self, input: Pending) -> Option<Range<u32>> {
+    fn nested_evidence_place(&self, input: Pending) -> Option<Range<u32>> {
         let mut pending = vec![input];
         let mut seen = HashSet::new();
         let mut first: Option<Range<u32>> = None;
@@ -802,19 +832,16 @@ impl<'a, 'b> Inference<'a, 'b> {
             if !seen.insert(self.root(input)) {
                 continue;
             }
-            if let Some(place) = self.evidence_place(input)
+            let mut parts = self.open_parts(input).peekable();
+            if parts.peek().is_none()
+                && let Some(place) = self.evidence_place(input)
                 && first
                     .as_ref()
                     .is_none_or(|earlier| place.start < earlier.start)
             {
                 first = Some(place);
             }
-            if let Some(shape) = self.shape(input) {
-                pending.extend(shape.parts().iter().filter_map(|part| match part {
-                    TypeState::Open(part) => Some(*part),
-                    _ => None,
-                }));
-            }
+            pending.extend(parts);
         }
         first
     }

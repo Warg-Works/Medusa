@@ -10,7 +10,6 @@ use flow::{BlockId, OperationKind, OperationType};
 use report::{Diagnostic, Source, Span};
 use signatures::Signature;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
-use std::ops::Range;
 use std::sync::Arc;
 use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
@@ -175,7 +174,7 @@ pub(super) fn check(
         if declaration.kind() != NodeKind::Import {
             let first_graph = checked.bodies.len();
             let first_message = checked.diagnostics.len();
-            let mut findings = crate::inference::Findings::new();
+            let mut findings = crate::inference::Findings::default();
             loop {
                 let mut body = Body {
                     source,
@@ -202,7 +201,6 @@ pub(super) fn check(
                     pending_errors: Vec::new(),
                     arithmetic_prefixes: Vec::new(),
                     origins: HashMap::new(),
-                    inferred_origins: HashMap::new(),
                     cast_arguments: HashSet::new(),
                     graph: Graph::new(),
                     late_slot: None,
@@ -533,7 +531,6 @@ struct Body<'a, 'b> {
     pending_errors: Vec<Option<std::ops::Range<u32>>>,
     arithmetic_prefixes: Vec<arithmetic::WaitingPrefix<'a>>,
     origins: HashMap<usize, Token<'a>>,
-    inferred_origins: HashMap<Range<u32>, Range<u32>>,
     cast_arguments: HashSet<usize>,
     graph: Graph,
     late_slot: Option<Pending>,
@@ -625,7 +622,12 @@ impl<'a, 'b> Body<'a, 'b> {
                                         );
                                     }
                                 }
-                                TypeState::Known(ty) => self.remember(node, ty),
+                                TypeState::Known(ty) => {
+                                    self.remember(node, ty);
+                                    if let Some(input) = self.inference_input(node) {
+                                        self.inference.alias(node.range(), input);
+                                    }
+                                }
                                 state => self.states.set(node, state),
                             }
                             self.remember_value(node, known);
@@ -967,15 +969,15 @@ impl<'a, 'b> Body<'a, 'b> {
                     self.block = block;
                 }
                 let inputs = self.open_inputs([iterable]);
-                let item = match (frame.node.kind(), self.states.at(iterable)) {
-                    (NodeKind::For, TypeState::Open(input))
-                        if self.inference.partial_type(input).is_some() =>
-                    {
-                        self.inference
-                            .read_dictionary_key(input)
-                            .or_else(|| self.inference.read_element(input).map(TypeState::Open))
-                    }
-                    _ => None,
+                let item = if frame.node.kind() == NodeKind::For
+                    && let Some(input) = self.inference_input(iterable)
+                    && self.inference.has_form(input)
+                {
+                    self.inference
+                        .read_dictionary_key(input)
+                        .or_else(|| self.inference.read_element(input).map(TypeState::Open))
+                } else {
+                    None
                 };
                 let state = if let Some(item) = item {
                     item
@@ -1135,7 +1137,6 @@ impl<'a, 'b> Body<'a, 'b> {
                     if self.has_failure(frame.node) {
                         self.abandon_failed_literal_inputs(frame.node);
                     }
-                    self.propagate_inferred_origin(frame.node);
                     if frame.scope {
                         self.scopes.pop();
                     }
@@ -1431,60 +1432,15 @@ impl<'a, 'b> Body<'a, 'b> {
         self.observe_expression(node);
     }
 
-    fn inferred_origin(&self, node: Node<'_>) -> Option<Range<u32>> {
-        self.inferred_origin_at(node.range()).or_else(|| {
-            self.origins
-                .get(&node.id())
-                .and_then(|name| self.inferred_origin_at(name.range()))
-        })
-    }
-
-    fn inferred_origin_at(&self, range: Range<u32>) -> Option<Range<u32>> {
-        self.inferred_origins
-            .get(&range)
-            .cloned()
-            .or_else(|| self.inference.inferred_place(range))
-    }
-
-    /// A reader preserves the place that supplied the item type, not its binding.
-    fn propagate_inferred_origin(&mut self, node: Node<'a>) {
-        let mut parts = nodes(node);
-        let input = match node.kind() {
-            NodeKind::Name => Some(node),
-            NodeKind::Paren => parts.next(),
-            NodeKind::List => parts
-                .next()
-                .filter(|part| part.kind() == NodeKind::Generator)
-                .and_then(collections::passthrough_source),
-            NodeKind::Chain => {
-                let Some(base) = parts.next() else { return };
-                match (parts.next(), parts.next(), parts.next()) {
-                    (Some(member), Some(args), None)
-                        if member.kind() == NodeKind::Member
-                            && words(member)
-                                .next()
-                                .is_some_and(|name| name.text() == "copy")
-                            && args.kind() == NodeKind::Arguments
-                            && nodes(args).next().is_none() =>
-                    {
-                        Some(base)
-                    }
-                    (Some(brackets), None, None)
-                        if brackets.kind() == NodeKind::Brackets
-                            && nodes(brackets)
-                                .next()
-                                .and_then(indexing::as_range)
-                                .is_some() =>
-                    {
-                        Some(base)
-                    }
-                    _ => None,
-                }
-            }
+    /// Read the original open value even after its type became known.
+    fn inference_input(&self, node: Node<'_>) -> Option<Pending> {
+        match self.states.at(node) {
+            TypeState::Open(input) => Some(input),
+            TypeState::Known(_) => self.inference.alias_at(node.range()).or_else(|| {
+                let origin = self.origins.get(&node.id())?;
+                self.inference.alias_at(origin.range())
+            }),
             _ => None,
-        };
-        if let Some(place) = input.and_then(|input| self.inferred_origin(input)) {
-            self.inferred_origins.insert(node.range(), place);
         }
     }
 
@@ -1906,6 +1862,9 @@ impl<'a, 'b> Body<'a, 'b> {
                     if let TypeState::Open(pending) = self.states.at(value) {
                         self.remember_pending(node, pending);
                     }
+                    if let Some(input) = self.inference_input(value) {
+                        self.inference.alias(node.range(), input);
+                    }
                 } else if !(values::list_rejecting_prefix(node)
                     && self.open_list_shape(value).is_some())
                     && self.defer_value(node, [value], move |body| {
@@ -2027,6 +1986,15 @@ impl<'a, 'b> Body<'a, 'b> {
         };
         if let Some(ty) = ty {
             self.remember(node, ty);
+            if node.kind() == NodeKind::List
+                && let Some(generator) = nodes(node)
+                    .next()
+                    .filter(|part| part.kind() == NodeKind::Generator)
+                && let Some(source) = collections::passthrough_source(generator)
+                && let Some(input) = self.inference_input(source)
+            {
+                self.inference.alias(node.range(), input);
+            }
         } else {
             self.inherit_undecided(node);
         }
@@ -2430,6 +2398,11 @@ impl<'a, 'b> Body<'a, 'b> {
                 binding.type_origin.or(binding.origin)
             };
             let retyping = can_retype && converted && !failed;
+            if !retyping
+                && let Some(input) = prior.or_else(|| self.inference.alias_at(origin?.range()))
+            {
+                self.inference.write_to(name.range(), input);
+            }
             let mut write_later = None;
             if !failed && !retyping {
                 let prior_open = prior.filter(|&pending| self.inference.known(pending).is_none());
@@ -2618,9 +2591,12 @@ impl<'a, 'b> Body<'a, 'b> {
         {
             if !failed
                 && !never
-                && let Some(place) = site.and_then(|range| self.inferred_origin_at(range))
+                && !converted
+                && let Some(input) = site
+                    .clone()
+                    .and_then(|range| self.inference.alias_at(range))
             {
-                self.inferred_origins.insert(name.range(), place);
+                self.inference.alias(name.range(), input);
             }
             self.declare(
                 name,

@@ -88,7 +88,7 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn fixed_assignment_context(
-        &self,
+        &mut self,
         parent: Node<'_>,
         child: Node<'_>,
     ) -> Option<Expected> {
@@ -98,6 +98,11 @@ impl<'a> Body<'a, '_> {
         let (target, operator, rhs) = assignment(parent)?;
         if rhs.id() != child.id() || target.kind() == NodeKind::Name {
             return None;
+        }
+        if operator.text() == "="
+            && let Some(input) = self.inference_input(target)
+        {
+            self.inference.write_to(target.range(), input);
         }
         let TypeState::Known(ty) = self.type_state(target) else {
             return None;
@@ -109,7 +114,10 @@ impl<'a> Body<'a, '_> {
             } else {
                 compound(operator.text())?
             },
-            origin: self.origins.get(&target.id()).map(|token| token.range()),
+            origin: self
+                .inference
+                .receiver_place(target.range())
+                .or_else(|| self.origins.get(&target.id()).map(|token| token.range())),
         })
     }
 
@@ -212,6 +220,9 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn write_expression(&mut self, target: Node<'a>, value: Node<'a>) {
+        if let Some(input) = self.inference_input(target) {
+            self.inference.write_to(target.range(), input);
+        }
         let owner = match self.type_state(target) {
             TypeState::Open(pending) => self
                 .inference
@@ -272,12 +283,7 @@ impl<'a> Body<'a, '_> {
             && !self.types.same(actual.fallback, *expected)
         {
             let origin = self.origins.get(&target.id()).copied().or(origin);
-            let evidence = place_root(target)
-                .and_then(|root| {
-                    let binding = self.local(root.text())?;
-                    binding.type_origin.or(binding.origin)
-                })
-                .and_then(|origin| self.inferred_origin_at(origin.range()));
+            let evidence = self.inference.receiver_place(target.range());
             let expected = *expected;
             self.type_message([actual], move |body, [actual]| {
                 body.assignment_type_error(
@@ -333,7 +339,8 @@ impl<'a> Body<'a, '_> {
         actual: &ValueType,
         origin: Option<Token<'_>>,
     ) {
-        self.assignment_type_error(name, place, expected, actual, origin, None);
+        let evidence = self.inference.receiver_place(place.clone());
+        self.assignment_type_error(name, place, expected, actual, origin, evidence);
     }
 
     fn assignment_type_error(
