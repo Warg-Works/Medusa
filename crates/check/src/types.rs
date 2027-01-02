@@ -578,13 +578,13 @@ impl<'a> TypeNames<'a> {
         self.applied_part(ty, "list", 0)
     }
 
-    /// Read one interned tuple item without copying or expanding the other items.
+    /// Resolve a tuple index to its position from the start and the item at that position.
     pub(super) fn tuple_item(
         &self,
         ty: &ValueType,
         offset: usize,
         from_end: bool,
-    ) -> Option<ValueType> {
+    ) -> Option<(usize, ValueType)> {
         let table = self.table.borrow();
         let parts = table.tuple_parts(*ty)?;
         let position = if from_end {
@@ -592,7 +592,7 @@ impl<'a> TypeNames<'a> {
         } else {
             offset
         };
-        parts.get(position).copied()
+        Some((position, *parts.get(position)?))
     }
 
     pub(super) fn applied_generic_alias(&self, ty: &ValueType) -> bool {

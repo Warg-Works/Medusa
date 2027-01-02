@@ -352,7 +352,8 @@ impl<'a> Body<'a, '_> {
             };
             let element = usize::try_from(value.magnitude)
                 .ok()
-                .and_then(|offset| self.types.tuple_item(receiver, offset, value.negative));
+                .and_then(|offset| self.types.tuple_item(receiver, offset, value.negative))
+                .map(|(_, item)| item);
             return element.map(Some).ok_or_else(|| {
                 IndexError::at(
                     index,

@@ -32,6 +32,7 @@ mod lending;
 pub struct Access {
     pub range: Range<u32>,
     pub variable: Range<u32>,
+    /// Storage name with tuple indices measured from the start.
     pub place: String,
     pub kind: &'static str,
 }
@@ -955,19 +956,17 @@ impl<'a> Lowering<'_, 'a, '_> {
 
     fn index(&self, place: &mut Place, brackets: Node<'a>) {
         place.before_projection(self.body);
-        let ty = self.index_receiver(brackets);
-        if ty.is_some_and(|ty| self.body.types.is_interned_tuple(&ty))
+        let types = self.body.types;
+        if let Some(ty) = self.index_receiver(brackets)
+            && types.is_interned_tuple(&ty)
             && let Some(Known::Integer(index)) = nodes(brackets)
                 .next()
                 .and_then(|value| self.body.known_value(value))
+            && let Ok(offset) = usize::try_from(index.magnitude)
+            && let Some((position, item)) = types.tuple_item(&ty, offset, index.negative)
         {
-            let sign = if index.negative { "-" } else { "" };
-            let _ = write!(place.name, "[{sign}{}]", index.magnitude);
-            place.ty = ty.and_then(|ty| {
-                usize::try_from(index.magnitude)
-                    .ok()
-                    .and_then(|index| self.body.types.tuple_parts(&ty)?.get(index).copied())
-            });
+            let _ = write!(place.name, "[{position}]");
+            place.ty = Some(item);
         } else if !nodes(brackets).any(|index| as_range(index).is_some()) {
             place.name.push_str("[_]");
             place.ty = None;
