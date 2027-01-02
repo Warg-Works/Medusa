@@ -41,7 +41,7 @@ fn the_message_of_a_function_used_as_a_value_is_the_planned_one() {
         json!({"schema":1,"kind":"diagnostic","code":"M3113","severity":"error",
             "message":"Cannot use keep as a value without owned name",
             "cause":"The type fn(str) -> str does not say that keep takes ownership of name.",
-            "span":place(5, 14, 65, 18, 69),
+            "span":place(5, 14, 68, 18, 72),
             "related":[{"label":"parameter","span":place(1, 9, 8, 13, 12)},
                        {"label":"takes ownership","span":place(2, 12, 38, 16, 42)}],
             "help":[{"message":"Declare the parameter as owned name, so that its type says so.","edits":[]}]})
