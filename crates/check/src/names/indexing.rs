@@ -149,7 +149,7 @@ impl<'a> Body<'a, '_> {
         let integer =
             matches!(self.type_state(index), TypeState::Known(ty) if integer_type(&ty).is_some());
         match self.inference.shape(receiver)? {
-            Shape::Slice(item) if integer => Some((item.clone(), true)),
+            Shape::Slice(item, _) if integer => Some((item.clone(), true)),
             Shape::Items("list", parts, true) if integer => Some((parts.first()?.clone(), true)),
             Shape::Tuple(parts) => {
                 let TypeState::Known(ty) = self.type_state(index) else {
@@ -191,7 +191,7 @@ impl<'a> Body<'a, '_> {
             Ok(slice)
         });
         self.inference
-            .remember_shape(result, Shape::Slice(TypeState::Open(item)));
+            .remember_shape(result, Shape::Slice(TypeState::Open(item), input));
         Some(result)
     }
 

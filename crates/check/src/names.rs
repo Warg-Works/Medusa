@@ -971,12 +971,14 @@ impl<'a, 'b> Body<'a, 'b> {
                     (NodeKind::For, TypeState::Open(input))
                         if self.inference.partial_type(input).is_some() =>
                     {
-                        self.inference.read_element(input)
+                        self.inference
+                            .read_dictionary_key(input)
+                            .or_else(|| self.inference.read_element(input).map(TypeState::Open))
                     }
                     _ => None,
                 };
                 let state = if let Some(item) = item {
-                    TypeState::Open(item)
+                    item
                 } else if !inputs.is_empty()
                     && indexing::as_range(iterable).is_none()
                     && !self.open_iterable_refused(iterable)
@@ -2408,9 +2410,14 @@ impl<'a, 'b> Body<'a, 'b> {
                 let prior_open = prior.filter(|&pending| self.inference.known(pending).is_none());
                 let value_open = pending
                     .filter(|&pending| ty.is_none() && self.inference.known(pending).is_none());
-                if let Some(list) =
-                    prior_open.filter(|&pending| self.inference.is_open_list(pending))
-                {
+                if let Some(list) = prior_open.filter(|&pending| {
+                    self.inference.is_open_list(pending)
+                        || self.inference.collection_kind(pending).is_some()
+                        || matches!(
+                            self.inference.shape(pending),
+                            Some(crate::inference::Shape::Slice(..))
+                        )
+                }) {
                     if let Some(actual) = ty.as_ref().filter(|_| !empty_list) {
                         if let Some(shape) = self.open_list_clash(list, actual) {
                             self.inference.report_type_error(list);

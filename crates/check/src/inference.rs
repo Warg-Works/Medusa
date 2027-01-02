@@ -52,7 +52,8 @@ pub(super) enum Shape {
     Items(&'static str, Vec<TypeState>, bool),
     Dict(ValueType, TypeState, bool),
     Generator(TypeState),
-    Slice(TypeState),
+    Slice(TypeState, Pending),
+    DictionaryKey(Pending),
 }
 
 impl Shape {
@@ -62,7 +63,8 @@ impl Shape {
             Self::Value(value)
             | Self::Dict(_, value, _)
             | Self::Generator(value)
-            | Self::Slice(value) => std::slice::from_ref(value),
+            | Self::Slice(value, _) => std::slice::from_ref(value),
+            Self::DictionaryKey(_) => &[],
         }
     }
 }
@@ -160,6 +162,7 @@ pub(super) struct Inference<'a, 'b> {
     final_modules: Vec<Option<&'static str>>,
     findings: Findings,
     next_use: usize,
+    dictionary_keys: HashMap<Pending, Pending>,
 }
 
 /// The inferred types of literals, to use from the start of the next walk.
@@ -174,6 +177,7 @@ impl<'a, 'b> Inference<'a, 'b> {
             final_modules: Vec::new(),
             findings,
             next_use: 0,
+            dictionary_keys: HashMap::new(),
         }
     }
 
@@ -262,6 +266,7 @@ impl<'a, 'b> Inference<'a, 'b> {
         place: Range<u32>,
     ) {
         let Ok(ty) = answer else {
+            self.publish_dictionary_key(input, answer);
             self.variables[input.index].kind = VariableKind::Operation(None);
             self.resolve_check(input, answer);
             return;
@@ -282,7 +287,11 @@ impl<'a, 'b> Inference<'a, 'b> {
         } else {
             *value = Some(ty);
         }
-        if let Some(value) = *value {
+        let value = *value;
+        if is_key {
+            self.publish_dictionary_key(input, Ok(ty));
+        }
+        if let Some(value) = value {
             self.give_collection_element(input, value, place);
         }
     }
@@ -296,7 +305,10 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 
     /// The result is a separate value, but there is only one element type to solve.
-    pub(super) fn list_reader(&mut self, source: Pending) -> Option<Pending> {
+    pub(super) fn list_reader(&mut self, mut source: Pending) -> Option<Pending> {
+        while let Some(Shape::Slice(_, input)) = self.shape(source) {
+            source = *input;
+        }
         let list = self.list(source).filter(|&list| self.is_open_list(list))?;
         let reader = self.list_variable(None);
         self.unify_lists(list, reader).then_some(Pending {
@@ -411,8 +423,11 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 
     pub(super) fn list_may_need(&mut self, pending: Pending, module: &'static str) {
-        if let Some(list) = self.list(pending) {
-            self.variables[list.index].later.get_or_insert(module);
+        if let Some(owner) = self
+            .list(pending)
+            .or_else(|| self.collection_kind(pending).map(|_| self.root(pending)))
+        {
+            self.variables[owner.index].later.get_or_insert(module);
         }
     }
 
@@ -457,6 +472,9 @@ impl<'a, 'b> Inference<'a, 'b> {
                 ..pending
             });
         }
+        if let Some(Shape::Slice(TypeState::Open(item), _)) = self.shape(pending) {
+            return Some(*item);
+        }
         self.stored_element(pending).or_else(|| {
             self.element(Pending {
                 reads_items: true,
@@ -492,21 +510,67 @@ impl<'a, 'b> Inference<'a, 'b> {
                 return None;
             }
         } else {
-            let pending = self.root(pending);
-            let VariableKind::Collection { kind, .. } = &mut self.variables[pending.index].kind
-            else {
-                return None;
-            };
-            *kind = OpenItems::Dictionary(Some(index), value);
-            if let Some(value) = value {
-                self.give_collection_element(pending, value, place);
-            }
+            self.set_dictionary_key(pending, index, value, place);
         }
         Some(Pending {
             element: true,
             reads_items: true,
             ..pending
         })
+    }
+
+    pub(super) fn read_dictionary_key(&mut self, input: Pending) -> Option<TypeState> {
+        let OpenItems::Dictionary(key, _) = self.collection_kind(input)? else {
+            return None;
+        };
+        if let Some(key) = key {
+            return Some(TypeState::Known(key));
+        }
+        let owner = self.root(input);
+        let slot = if let Some(&slot) = self.dictionary_keys.get(&owner) {
+            slot
+        } else {
+            let slot = self.operation();
+            self.remember_shape(slot, Shape::DictionaryKey(owner));
+            self.dictionary_keys.insert(owner, slot);
+            slot
+        };
+        Some(TypeState::Open(slot))
+    }
+
+    pub(super) fn give_dictionary_key(
+        &mut self,
+        owner: Pending,
+        key: ValueType,
+        place: Range<u32>,
+    ) {
+        if let Some(OpenItems::Dictionary(None, value)) = self.collection_kind(owner) {
+            self.set_dictionary_key(owner, key, value, place);
+        }
+    }
+
+    fn set_dictionary_key(
+        &mut self,
+        owner: Pending,
+        key: ValueType,
+        value: Option<ValueType>,
+        place: Range<u32>,
+    ) {
+        let owner = self.root(owner);
+        let VariableKind::Collection { kind, .. } = &mut self.variables[owner.index].kind else {
+            return;
+        };
+        *kind = OpenItems::Dictionary(Some(key), value);
+        self.publish_dictionary_key(owner, Ok(key));
+        if let Some(value) = value {
+            self.give_collection_element(owner, value, place);
+        }
+    }
+
+    fn publish_dictionary_key(&mut self, owner: Pending, answer: CheckResult) {
+        if let Some(slot) = self.dictionary_keys.remove(&owner) {
+            self.resolve_check(slot, answer);
+        }
     }
 
     /// Writes can supply the value type of a dictionary, not its key type.
@@ -785,8 +849,9 @@ impl<'a, 'b> Inference<'a, 'b> {
                                     return None;
                                 }
                                 Shape::Generator(_) => Part::Build(input, "generator", 1),
-                                Shape::Slice(_) => Part::Build(input, "slice", 1),
+                                Shape::Slice(..) => Part::Build(input, "slice", 1),
                                 Shape::Value(_) => Part::Build(input, "", 1),
+                                Shape::DictionaryKey(_) => return None,
                             };
                             let parts = match shape {
                                 Shape::Items(_, items, _) => std::slice::from_ref(items.first()?),
@@ -1047,7 +1112,7 @@ impl<'a, 'b> Inference<'a, 'b> {
     pub(super) fn depend(&mut self, receiver: Pending, argument: Pending, site: Node<'a>) {
         if self.element(receiver).is_some() || self.collection_kind(receiver).is_some() {
             let receiver = self.root(receiver);
-            if self.shape(argument).is_some()
+            if (self.shape(argument).is_some() || self.collection_kind(argument).is_some())
                 && let Some(list) = self.list(receiver)
             {
                 self.variables[list.index]
@@ -1294,6 +1359,7 @@ impl<'a, 'b> Inference<'a, 'b> {
             }
             if var.failure.is_none()
                 && !var.reported
+                && later[index].is_none()
                 && let VariableKind::Collection {
                     kind,
                     ref origin,

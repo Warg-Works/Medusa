@@ -117,6 +117,9 @@ impl<'a> Body<'a, '_> {
         let Some((target, operator, value)) = assignment(node) else {
             return;
         };
+        if operator.text() == "=" {
+            self.evidence_from_wrong_dictionary_key(target, value);
+        }
         if self.has_failure(target) || self.has_failure(value) || self.never(value) {
             return;
         }
@@ -169,6 +172,32 @@ impl<'a> Body<'a, '_> {
         if let TypeState::Later(module) = applied {
             self.literals.hold(value);
             self.leave_to(node, module);
+        }
+    }
+
+    /// A wrong key does not prevent the right-hand side from typing the values.
+    fn evidence_from_wrong_dictionary_key(&mut self, target: Node<'a>, value: Node<'a>) {
+        if target.kind() != NodeKind::Chain || self.has_failure(value) || self.never(value) {
+            return;
+        }
+        let mut parts = nodes(target);
+        let (Some(base), Some(brackets), None) = (parts.next(), parts.next(), parts.next()) else {
+            return;
+        };
+        if brackets.kind() != NodeKind::Brackets {
+            return;
+        }
+        let mut indices = nodes(brackets);
+        let (Some(index), None) = (indices.next(), indices.next()) else {
+            return;
+        };
+        if let TypeState::Open(input) = self.type_state(base)
+            && let Some(crate::inference::OpenItems::Dictionary(Some(key), _)) =
+                self.inference.collection_kind(input)
+            && super::indexing::as_range(index).is_none()
+            && matches!(self.type_state(index), TypeState::Known(actual) if !self.types.same(actual, key))
+        {
+            self.element_evidence(input, value);
         }
     }
 

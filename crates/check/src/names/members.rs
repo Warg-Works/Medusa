@@ -628,6 +628,23 @@ impl<'a> Postfix<'a> {
             self.ty = None;
             return;
         }
+        if let Some(input) = receiver
+            && matches!(
+                body.inference.collection_kind(input),
+                Some(
+                    crate::inference::OpenItems::Set | crate::inference::OpenItems::Dictionary(..)
+                )
+            )
+            && let Some(member) = member
+            && !matches!(member.text(), "copy" | "is_empty")
+            && let Some(shape) = body.inference.partial_type(input)
+            && library_has_member(body.types, &shape, member.text())
+        {
+            body.inference.list_may_need(input, "M11");
+            body.leave_to(self.chain, "M11");
+            self.ty = None;
+            return;
+        }
         if link.prelude
             && link.part.kind() == NodeKind::Arguments
             && !body.open_inputs(values.iter().copied()).is_empty()
@@ -736,19 +753,29 @@ impl<'a> Postfix<'a> {
                 .ok();
             return;
         }
+        let open_slice = receiver.is_some_and(|input| {
+            matches!(
+                body.inference.shape(input),
+                Some(crate::inference::Shape::Slice(..))
+            )
+        });
         if let Some(input) = receiver
-            && let Some(element) = body.inference.element(input)
+            && let Some(element) = body.inference.element(input).or_else(|| {
+                open_slice
+                    .then(|| body.inference.read_element(input))
+                    .flatten()
+            })
             && link.part.kind() == NodeKind::Brackets
             && inputs.len() == 1
         {
             let open = body.types.open_part();
-            let kind = body.check_index(
-                self.chain,
-                &body.types.list(open),
-                link.place.clone(),
-                link.part,
-                false,
-            );
+            let receiver = if open_slice {
+                body.types.apply("slice", [open])
+            } else {
+                body.types.list(open)
+            };
+            let kind =
+                body.check_index(self.chain, &receiver, link.place.clone(), link.part, false);
             if kind == Some(open) {
                 // An ordinary index does not supply evidence unless it reads a derived list.
                 if link.reachable {

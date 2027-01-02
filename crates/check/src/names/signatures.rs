@@ -331,17 +331,22 @@ impl<'a> Body<'a, '_> {
             if !seen.insert((input, self.types.canonical(ty))) {
                 continue;
             }
+            if let Some(Shape::DictionaryKey(owner)) = self.inference.shape(input) {
+                self.inference
+                    .give_dictionary_key(*owner, ty, place.clone());
+                continue;
+            }
             if let Some(owner) = self.inference.contextual_element_owner(input) {
                 self.inference.give_element(owner, ty, place.clone());
                 continue;
             }
+            let ty = self.wrapped_collection_contract(input, &ty).unwrap_or(ty);
             if self.inference.collection_kind(input).is_some() {
                 self.inference
                     .give_collection_context(input, ty, place.clone());
                 continue;
             }
-            let wrapped = self.wrapped_list_contract(input, &ty);
-            if let Some(element) = self.types.list_element(wrapped.as_ref().unwrap_or(&ty)) {
+            if let Some(element) = self.types.list_element(&ty) {
                 if let Some(item) = self.inference.stored_element(input) {
                     work.push((item, element));
                 } else if self.inference.shape(input).is_none() {
@@ -375,40 +380,42 @@ impl<'a> Body<'a, '_> {
                         }
                     }
                     Shape::Value(TypeState::Open(value)) => work.push((*value, ty)),
+                    Shape::Slice(TypeState::Open(item), _) => {
+                        if let Some(ty) = self.types.applied_part(&ty, "slice", 0) {
+                            work.push((*item, ty));
+                        }
+                    }
                     _ => {}
                 }
             }
         }
     }
 
-    fn wrapped_list_contracts(
-        &self,
-        input: crate::inference::Pending,
-        ty: &ValueType,
-    ) -> impl Iterator<Item = ValueType> {
-        let targets = if self.inference.is_open_list(input)
-            && (self.types.is_option(ty) || self.types.is_union(ty))
-        {
-            self.types.literal_targets(ty)
-        } else {
-            Vec::new()
-        };
-        targets.into_iter().filter(move |target| {
-            self.types.list_element(target).is_some()
-                && self
-                    .inference
-                    .partial_type(input)
-                    .is_none_or(|shape| self.types.parts_can_match(shape, *target))
-        })
-    }
-
-    /// Infer from a wrapper only when it supplies one possible list type.
-    fn wrapped_list_contract(
+    /// The distinct collection forms can take a single matching part of a wider type.
+    fn wrapped_collection_contract(
         &self,
         input: crate::inference::Pending,
         ty: &ValueType,
     ) -> Option<ValueType> {
-        let mut contracts = self.wrapped_list_contracts(input, ty);
+        use crate::inference::{OpenItems, Shape};
+        if !self.types.is_option(ty) && !self.types.is_union(ty) {
+            return None;
+        }
+        let shape = self.inference.partial_type(input);
+        let mut contracts = self.types.literal_targets(ty).into_iter().filter(|target| {
+            let fits_head = match self.inference.collection_kind(input) {
+                Some(OpenItems::Set) => self.types.has_head(target, "set"),
+                Some(OpenItems::Dictionary(..)) => self.types.dictionary_parts(target).is_some(),
+                Some(OpenItems::Generator) => false,
+                None if matches!(self.inference.shape(input), Some(Shape::Slice(..))) => {
+                    self.types.has_head(target, "slice")
+                }
+                None => {
+                    self.inference.is_open_list(input) && self.types.list_element(target).is_some()
+                }
+            };
+            fits_head && shape.is_none_or(|shape| self.types.parts_can_match(shape, *target))
+        });
         let first = contracts.next()?;
         contracts.next().is_none().then_some(first)
     }
