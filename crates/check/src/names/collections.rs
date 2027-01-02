@@ -384,9 +384,9 @@ impl<'a> Body<'a, '_> {
                 };
                 let value = self.type_state(value);
                 let agreed = values.len() <= 2
-                    || values.chunks_exact(2).all(|pair| {
-                        matches!(self.type_state(pair[0]), TypeState::Known(ty) if self.types.same(ty, key))
-                            && matches!((&value, self.type_state(pair[1])),
+                    || values.as_chunks::<2>().0.iter().all(|&[k, v]| {
+                        matches!(self.type_state(k), TypeState::Known(ty) if self.types.same(ty, key))
+                            && matches!((&value, self.type_state(v)),
                                 (TypeState::Open(a), TypeState::Open(b)) if self.inference.same_type(*a, b))
                     });
                 Some(Shape::Dict(key, value, agreed))
