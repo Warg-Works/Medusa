@@ -35,6 +35,8 @@ fn checked_within(source: &str, limit: Duration) -> (Option<i32>, String) {
     let mut child = Command::new(medusa())
         .args(["check", FILE])
         .current_dir(folder.path())
+        // This is about types: ownership has tests of its own.
+        .env("MEDUSA_TEST_STAGE", "types")
         .env_remove("MEDUSA_TEST_FAULT")
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

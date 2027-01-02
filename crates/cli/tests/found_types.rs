@@ -494,7 +494,8 @@ fn chains(
             let parsed = syntax::parse(&source);
             assert!(parsed.diagnostics.is_empty());
             let start = Instant::now();
-            let checked = check::check(&source, &parsed);
+            // These programs are about types: ownership has tests of its own.
+            let checked = check::types(&source, &parsed);
             let taken = start.elapsed();
             let codes: Vec<_> = checked.diagnostics.iter().map(|d| d.code).collect();
             assert!(

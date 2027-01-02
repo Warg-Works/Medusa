@@ -11,9 +11,13 @@ fn undecided(text: &str) -> Vec<(std::ops::Range<usize>, &'static str)> {
     let source = Source::new(FILE, text);
     let parsed = syntax::parse(&source);
     assert!(parsed.diagnostics.is_empty(), "{text}");
-    let checked = check::check(&source, &parsed);
+    // These programs are about types: ownership has tests of its own.
+    let checked = check::types(&source, &parsed);
     let codes: Vec<_> = checked.diagnostics.iter().map(|d| d.code).collect();
     assert!(codes.is_empty(), "{codes:?} in {text}");
+    // The whole check goes on from the same list.
+    let whole = check::check(&source, &parsed);
+    assert_eq!(whole.undecided(), checked.undecided(), "{text}");
     checked
         .undecided()
         .iter()
@@ -30,6 +34,15 @@ fn nothing(source: &str) {
     assert_eq!(undecided(source), [], "{source}");
 }
 
+/// An example of the documentation or of the compiler passes the whole check.
+fn example(text: &str) {
+    nothing(text);
+    let source = Source::new(FILE, text);
+    let checked = check::check(&source, &syntax::parse(&source));
+    let codes: Vec<_> = checked.diagnostics.iter().map(|d| d.code).collect();
+    assert!(codes.is_empty(), "{codes:?} in {text}");
+}
+
 #[test]
 fn the_examples_leave_nothing_open() {
     // The program of README.md, with the constant renamed so that it passes.
@@ -43,8 +56,8 @@ fn the_examples_leave_nothing_open() {
         .unwrap()
         .replace("ROOM=20.0", "room=20.0")
         .replace("ROOM=area", "room=area");
-    nothing(&program);
-    nothing(include_str!("../../plan/src/thin.dusa"));
+    example(&program);
+    example(include_str!("../../plan/src/thin.dusa"));
 }
 
 #[test]
