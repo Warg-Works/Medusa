@@ -86,8 +86,8 @@ fn an_owned_callable_is_used_up_by_its_first_call() {
         ),
         ("h: owned fn() -> int, c: bool", "while c:\n    _ = «h»()"),
         ("h: owned fn(int) -> int", "_ = «h»(h(1))"),
-        ("p: P", "_ = p.h()\n_ = «p.h»()"),
-        ("p: P, c: bool", "if c:\n    _ = p.h()\n_ = «p.h»()"),
+        ("owned p: P", "_ = p.h()\n_ = «p.h»()"),
+        ("owned p: P, c: bool", "if c:\n    _ = p.h()\n_ = «p.h»()"),
         (
             "h: owned fn() -> int",
             "t = (move h, 1)\n_ = t[0]()\n_ = «t[0]»()",
@@ -106,7 +106,7 @@ fn an_owned_callable_is_used_up_by_its_first_call() {
         || {
             passes(&program("h: owned fn() -> int", "_ = h()"));
             passes(&program("owned h: owned fn() -> int", "_ = h()"));
-            passes(&program("p: P", "_ = p.h()\nprint(p.n)"));
+            passes(&program("owned p: P", "_ = p.h()\nprint(p.n)"));
             passes(&program(
                 "h: owned fn() -> int, c: bool",
                 "if c:\n    _ = h()\nelse:\n    _ = h()",
@@ -129,6 +129,20 @@ fn what_cannot_be_taken_cannot_be_called() {
         let source = program("read h: owned fn() -> int", "_ = h()");
         let (plain, values) = report(&source, 1);
         assert_eq!(values[0]["code"], "M3107", "{plain}\nin\n{source}");
+    });
+    // Taking a part never makes a parameter `owned` (D-49), and the call takes the field.
+    cases.case("a field of a parameter without a word", || {
+        let value = rejects(
+            &format!("{DECLARED}fn f(‹parameter|p›: P):\n    _ = «p.h»()\n"),
+            "M3107",
+            &["parameter"],
+        );
+        let helps = help(&value);
+        assert!(helps.iter().any(|line| line.contains("owned p")), "{value}");
+        assert!(
+            helps.iter().all(|line| !line.contains(".copy()")),
+            "{value}"
+        );
     });
     for body in ["_ = h()", "_ = (h if c else h)()"] {
         cases.case(format!("captured: {body}"), || {
