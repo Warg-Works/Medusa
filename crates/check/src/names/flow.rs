@@ -360,13 +360,16 @@ impl Graph {
         }
         let mut seen = HashSet::new();
         for entry in std::mem::take(&mut self.operations) {
-            let closure = if let GraphEntry::Closure { block, body } = &entry {
+            let closure = if let GraphEntry::Closure { block, body } = &entry
+                && self.reachable(*block)
+            {
                 Some((*block, &prior[*body].1))
             } else {
                 None
             };
             if self.inline
-                && let GraphEntry::Access { access, .. } = &entry
+                && let GraphEntry::Access { access, block, .. } = &entry
+                && self.reachable(*block)
                 && !range.contains(&access.variable.start)
             {
                 if matches!(access.kind, "move" | "change" | "assign") {
@@ -375,7 +378,7 @@ impl Graph {
                         module: "M10",
                     });
                 }
-                if seen.insert(access.variable.start) {
+                if seen.insert((access.variable.start, access.projection().to_owned())) {
                     let mut read = access.clone();
                     read.kind = "read";
                     self.captures.push(read);
@@ -391,7 +394,7 @@ impl Graph {
                 for access in &closure.captures {
                     if self.inline
                         && !range.contains(&access.variable.start)
-                        && seen.insert(access.variable.start)
+                        && seen.insert((access.variable.start, access.projection().to_owned()))
                     {
                         self.captures.push(access.clone());
                     }

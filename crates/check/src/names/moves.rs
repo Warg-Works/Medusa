@@ -46,7 +46,7 @@ pub(super) fn check(source: &Arc<Source>, checked: &mut Checked) {
         );
         parameter_accesses(graph, &inferred, &mut checked.parameter_accesses);
         bodies.extend(graph.operations.iter().filter_map(|entry| match entry {
-            GraphEntry::Closure { body, .. } => Some(*body),
+            GraphEntry::Closure { body, block } if graph.reachable(*block) => Some(*body),
             _ => None,
         }));
         if let Some(mut moves) = Moves::new(graph, None) {
