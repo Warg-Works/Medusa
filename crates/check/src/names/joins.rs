@@ -174,7 +174,8 @@ impl<'a> Body<'a, '_> {
     pub(super) fn leaving_iterators(&self, first: usize) -> Vec<u32> {
         self.joins[first..]
             .iter()
-            .filter_map(|join| (join.node.kind() == NodeKind::For).then(|| join.node.range().start))
+            .filter(|join| join.node.kind() == NodeKind::For)
+            .map(|join| join.node.range().start)
             .collect()
     }
 

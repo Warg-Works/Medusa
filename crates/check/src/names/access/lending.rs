@@ -1,4 +1,5 @@
 //! Explain attempts to take lent storage or change a loop element without permission.
+//! @spec FR-12
 
 use super::{
     Lowering, Note, Place, Use, argument_value, assignment, nodes,
@@ -552,6 +553,13 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                     .then(|| self.view_permission(iterable_ty?))
                     .flatten()
             });
+            // The read-only slice of a variadic parameter is implicit, not an
+            // annotation the caller can replace with `slice[write T]`.
+            if matches!(origin.root, Root::Binding)
+                && let Some(place) = place.filter(|p| self.variadic_parameter(p))
+            {
+                return Some(ChangeLimit::Parameter(place.clone()));
+            }
             if let Some((ty, false)) = view {
                 let root = place.filter(|_| view_at_root);
                 if let Some(root) = root

@@ -184,6 +184,7 @@ impl<'a> Lowering<'_, 'a, '_> {
             let step = &suffixes[index];
             if step.part.kind() == NodeKind::Paren {
                 if origin.chosen && step.arm == Some(origin.site.id()) {
+                    origin.written = step.part.range();
                     if let Some(spelling) = &mut origin.arm_spelling {
                         *spelling = format!("({spelling})");
                     }

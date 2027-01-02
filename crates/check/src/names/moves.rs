@@ -1,4 +1,5 @@
 //! Find reads of moved or uninitialized bindings after their flow states settle.
+//! @spec FR-11
 
 use super::{
     access::{Access, Contract, Note, handover},
@@ -959,8 +960,16 @@ fn under(path: &str, parent: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
 }
 
-fn binding_use(access: &Access) -> Range<u32> {
-    access.range.start..access.range.start + (access.variable.end - access.variable.start)
+fn binding_use(source: &Source, access: &Access) -> Range<u32> {
+    let written = spelling(source, &access.range);
+    let head = written.trim_start_matches(|ch: char| ch == '(' || ch.is_whitespace());
+    let name = spelling(source, &access.variable);
+    if head.starts_with(name) {
+        let start = access.range.start + (written.len() - head.len()) as u32;
+        start..start + name.len() as u32
+    } else {
+        access.range.clone()
+    }
 }
 
 fn condition_range(site: &BranchSite) -> &Range<u32> {
@@ -1003,12 +1012,12 @@ impl Witness<'_> {
         let at = if partial {
             access.range.clone()
         } else {
-            binding_use(access)
+            binding_use(source, access)
         };
         let name = if partial {
             place_spelling(source, access)
         } else {
-            spelling(source, &at)
+            spelling(source, &access.variable)
         };
         let moved = place_spelling(source, self.access);
         let different_part = partial && self.access.projection() != access.projection();
@@ -1110,7 +1119,7 @@ impl Witness<'_> {
 
 fn place_spelling<'a>(source: &'a Source, access: &'a Access) -> &'a str {
     if access.projection().is_empty() {
-        spelling(source, &binding_use(access))
+        spelling(source, &access.variable)
     } else if access.range.len() == access.variable.len() {
         // Unpacking reads several parts at the one written tuple place.
         &access.place
@@ -1145,7 +1154,7 @@ fn uninitialized(
     let name = spelling(source, &access.variable);
     let diagnostic =
         Diagnostic::error("M3105", format!("Cannot read {name} before it has a value"))
-            .at(Span::new(source, binding_use(access)))
+            .at(Span::new(source, binding_use(source, access)))
             .with_related("declared", Span::new(source, access.variable.clone()));
     match branch {
         Some((BranchSite::Loop(range), false)) => diagnostic
