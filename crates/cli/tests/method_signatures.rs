@@ -8,11 +8,12 @@ use semantics::{FILE, rejects};
 
 const PARAMS: &str = "s: str, write xs: list[str], write ns: list[int], v: slice[int], w: slice[write int], write g: list[list[int]]";
 
+/// The stage of types: an open list is still the same list after it moved.
 fn checked(source: &str) -> check::Checked {
     let file = Source::new(FILE, source);
     let parsed = syntax::parse(&file);
     assert!(parsed.diagnostics.is_empty(), "invalid fixture: {source}");
-    check::check(&file, &parsed)
+    check::types(&file, &parsed)
 }
 
 fn codes(checked: &check::Checked) -> Vec<(&'static str, String)> {
@@ -23,8 +24,16 @@ fn codes(checked: &check::Checked) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// No message and nothing left to a later module.
+/// No message and nothing left to a later module. The whole check has no message either:
+/// a method that only reads is allowed on a parameter without a word.
 fn fine(source: &str) -> check::Checked {
+    let file = Source::new(FILE, source);
+    let whole = check::check(&file, &syntax::parse(&file));
+    assert!(
+        whole.diagnostics.is_empty(),
+        "{:?} in\n{source}",
+        codes(&whole)
+    );
     let found = checked(source);
     assert!(
         found.diagnostics.is_empty(),
