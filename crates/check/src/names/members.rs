@@ -13,7 +13,7 @@ use super::{
     rules::Rule,
 };
 use crate::states::{CheckResult, Failure, Stop, TypeState};
-use crate::types::{TypeNames, ValueType, integer_layout};
+use crate::types::{RuleParts, TypeNames, ValueType, integer_layout};
 use report::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::ops::Range;
@@ -687,6 +687,13 @@ impl<'a> Postfix<'a> {
                 self.ty = None;
                 return;
             }
+        }
+        if link.part.kind() == NodeKind::Arguments
+            && self.member.is_some_and(|member| member.text() == "append")
+            && let Some(expected) = self.ty.and_then(|ty| body.types.list_element(&ty))
+            && let Some(value) = append_argument(link.part)
+        {
+            body.settle_read_item(value, &expected);
         }
         let inputs: Vec<_> = receiver
             .into_iter()
@@ -1636,6 +1643,9 @@ impl<'a> Body<'a, '_> {
             let origin = nodes(chain)
                 .next()
                 .and_then(|base| self.origins.get(&base.id()).copied());
+            let evidence = nodes(chain)
+                .next()
+                .and_then(|base| self.inferred_origin(base));
             let expected = *expected;
             let cause = self.failure_message(
                 chain.range(),
@@ -1650,7 +1660,12 @@ impl<'a> Body<'a, '_> {
                         ),
                     )
                     .at(Span::new(body.source, value.range()));
-                    if let Some(origin) = origin {
+                    if let Some(evidence) = evidence {
+                        error = error.with_related(
+                            "Element type inferred here",
+                            Span::new(body.source, evidence),
+                        );
+                    } else if let Some(origin) = origin {
                         error = error.with_related(
                             "List declared here",
                             Span::new(body.source, origin.range()),
@@ -1663,6 +1678,20 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         Some(ValueType::UNIT)
+    }
+
+    /// A list takes exactly one type, so appending an item that was only read from an
+    /// open list, such as `z[0]`, settles that list (D-46).
+    fn settle_read_item(&mut self, value: Node<'a>, expected: &ValueType) {
+        // An option, a union, a refined type and `dyn` take other types too.
+        if matches!(self.types.rule_parts(expected), RuleParts::Plain)
+            && self.types.refinement_base(expected).is_none()
+            && let TypeState::Open(pending) = self.type_state(value)
+            && self.inference.known(pending).is_none()
+            && let Some(list) = self.inference.element_owner(pending)
+        {
+            self.constrain_element(list, value, Some(*expected), None);
+        }
     }
 
     fn member_error(&mut self, kind: &str, receiver: &str, member: Token<'_>) -> Failure {

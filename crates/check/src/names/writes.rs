@@ -173,13 +173,18 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn write_expression(&mut self, target: Node<'a>, value: Node<'a>) {
-        if let TypeState::Known(ty) = self.type_state(value) {
-            self.apply_list_context(target, &ty, Some(value.range()));
-        }
-        if let TypeState::Open(pending) = self.type_state(target)
-            && let Some(owner) = self.inference.element_owner(pending)
-        {
+        let owner = match self.type_state(target) {
+            TypeState::Open(pending) => self
+                .inference
+                .element_owner(pending)
+                .or_else(|| self.inference.dictionary_value_owner(pending)),
+            _ => None,
+        };
+        // A write into an open list or dictionary waits its turn among the uses (D-45).
+        if let Some(owner) = owner {
             self.element_evidence(owner, value);
+        } else if let TypeState::Known(ty) = self.type_state(value) {
+            self.apply_list_context(target, &ty, Some(value.range()));
         }
         let needs_value = match self.type_state(target) {
             TypeState::Known(expected) => self.contract_input(value, &expected, None).is_some(),
@@ -227,13 +232,21 @@ impl<'a> Body<'a, '_> {
             && let Some(actual) = actual
             && !self.types.same(actual.fallback, *expected)
         {
-            self.assignment_value_error(
-                target.text(),
-                target.range(),
-                MessageType::at(*expected, None),
-                actual,
-                self.origins.get(&target.id()).copied().or(origin),
-            );
+            let origin = self.origins.get(&target.id()).copied().or(origin);
+            let evidence = place_root(target)
+                .and_then(|root| self.local(root.text())?.origin)
+                .and_then(|origin| self.inferred_origin_at(origin.range()));
+            let expected = *expected;
+            self.type_message([actual], move |body, [actual]| {
+                body.assignment_type_error(
+                    target.text(),
+                    target.range(),
+                    &expected,
+                    &actual,
+                    origin,
+                    evidence,
+                );
+            });
             return;
         }
         if target.kind() == NodeKind::Name
@@ -278,13 +291,27 @@ impl<'a> Body<'a, '_> {
         actual: &ValueType,
         origin: Option<Token<'_>>,
     ) {
+        self.assignment_type_error(name, place, expected, actual, origin, None);
+    }
+
+    fn assignment_type_error(
+        &mut self,
+        name: &str,
+        place: Range<u32>,
+        expected: &ValueType,
+        actual: &ValueType,
+        origin: Option<Token<'_>>,
+        evidence: Option<Range<u32>>,
+    ) {
         let (expected, actual) = (self.types.display(expected), self.types.display(actual));
         let mut error = Diagnostic::error(
             "M2030",
             format!("Cannot assign {actual} to {name} of type {expected}"),
         )
         .at(Span::new(self.source, place));
-        if let Some(origin) = origin {
+        if let Some(evidence) = evidence {
+            error = error.with_related("Item type inferred here", Span::new(self.source, evidence));
+        } else if let Some(origin) = origin {
             error = error.with_related(
                 format!("{expected} declared here"),
                 Span::new(self.source, origin.range()),

@@ -10,6 +10,7 @@ use flow::{BlockId, OperationKind, OperationType};
 use report::{Diagnostic, Source, Span};
 use signatures::Signature;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::ops::Range;
 use std::sync::Arc;
 use syntax::{Element, Node, NodeKind, Token, TokenKind};
 
@@ -173,113 +174,129 @@ pub(super) fn check(
     for declaration in ordered {
         if declaration.kind() != NodeKind::Import {
             let first_graph = checked.bodies.len();
-            let mut body = Body {
-                source,
-                headers: &headers,
-                signatures: &signatures,
-                flexible_calls: &flexible_calls,
-                types: &types,
-                records: &records,
-                operators: &operators,
-                checked,
-                syntax_errors,
-                #[cfg(feature = "testing")]
-                fault: fault::InBody::new(fault.as_ref()),
-                scopes: Vec::new(),
-                states: States::default(),
-                conversions: HashMap::new(),
-                inference: Inference::new(&types),
-                literals: literals::Literals::default(),
-                callable_origins: callable_origins::Origins::default(),
-                known: HashMap::new(),
-                deferred: HashMap::new(),
-                deferred_diagnostics: Vec::new(),
-                type_messages: Vec::new(),
-                pending_errors: Vec::new(),
-                arithmetic_prefixes: Vec::new(),
-                origins: HashMap::new(),
-                cast_arguments: HashSet::new(),
-                graph: Graph::new(),
-                late_slot: None,
-                late_operations: HashMap::new(),
-                block: 0,
-                joins: Vec::new(),
-                first_join: 0,
-                first_scope: 0,
-            };
-            body.check_uses(declaration);
-            body.check_unsettled_prefixes();
-            body.checked
-                .diagnostics
-                .append(&mut body.deferred_diagnostics);
-            body.finish_literals();
-            let constant = (declaration.kind() == NodeKind::Constant)
-                .then(|| {
-                    let name = declaration_name(declaration)?;
-                    let value = nodes(declaration).last()?;
-                    let known = match annotated_value(declaration) {
-                        Some((annotation, _)) if !body.has_failure(annotation) => types
-                            .annotation(annotation)
-                            .and_then(|ty| body.initializer_value(name, value, &ty)),
-                        Some(_) => None,
-                        None => body.known_value(value),
-                    };
-                    Some((name, body.type_state(value), known))
-                })
-                .flatten();
-            body.finish_type_messages();
-            body.finish_default_help();
-            let body_has_error = has_syntax_error(declaration, syntax_errors)
-                || body.checked.diagnostics.iter().any(|error| {
-                    error.severity == report::Severity::Error
-                        && error
-                            .span
-                            .as_ref()
-                            .is_some_and(|span| declaration.range().contains(&span.start))
-                });
-            let unresolved = body.inference.publish(source, body.checked);
-            #[cfg(feature = "testing")]
-            body.fault.apply(&mut body.states);
-            body.states.gaps(
-                &body.inference,
-                body_has_error || unresolved,
-                &body.pending_errors,
-                &mut gaps,
-            );
-            for place in body.pending_errors.drain(..).flatten() {
-                gaps.unreported(place);
-            }
-            body.states.publish(&body.inference, body.checked, &types);
-            if body.graph.has_operations() {
-                body.checked.bodies.push((
-                    declaration.range(),
-                    std::mem::replace(&mut body.graph, Graph::new()),
-                ));
-            }
-            body.publish_late_operations(first_graph);
-            body.publish_undecided();
-            drop(body);
-            if let Some((name, state, known)) = constant
-                && let Some(header) = headers.get_mut(name.text())
-                && header.first.range() == name.range()
-            {
-                let failed = header.failed_constant_type
-                    || matches!(state, TypeState::Failed(_))
-                    || body_has_error;
-                // A failed value does not erase a written type, and reveals no value.
-                if failed {
-                    header.known = None;
-                    header.failed_constant_type = header.constant_type.is_none();
-                } else {
-                    match state {
-                        TypeState::Known(ty) => {
-                            header.constant_type = header.constant_type.or(Some(ty));
-                        }
-                        TypeState::Later("M11") => header.later = Some("M11"),
-                        _ => {}
-                    }
-                    header.known = known;
+            let first_message = checked.diagnostics.len();
+            let mut findings = crate::inference::Findings::new();
+            loop {
+                let mut body = Body {
+                    source,
+                    headers: &headers,
+                    signatures: &signatures,
+                    flexible_calls: &flexible_calls,
+                    types: &types,
+                    records: &records,
+                    operators: &operators,
+                    checked,
+                    syntax_errors,
+                    #[cfg(feature = "testing")]
+                    fault: fault::InBody::new(fault.as_ref()),
+                    scopes: Vec::new(),
+                    states: States::default(),
+                    conversions: HashMap::new(),
+                    inference: Inference::new(&types, findings),
+                    literals: literals::Literals::default(),
+                    callable_origins: callable_origins::Origins::default(),
+                    known: HashMap::new(),
+                    deferred: HashMap::new(),
+                    deferred_diagnostics: Vec::new(),
+                    type_messages: Vec::new(),
+                    pending_errors: Vec::new(),
+                    arithmetic_prefixes: Vec::new(),
+                    origins: HashMap::new(),
+                    inferred_origins: HashMap::new(),
+                    cast_arguments: HashSet::new(),
+                    graph: Graph::new(),
+                    late_slot: None,
+                    late_operations: HashMap::new(),
+                    block: 0,
+                    joins: Vec::new(),
+                    first_join: 0,
+                    first_scope: 0,
+                };
+                body.check_uses(declaration);
+                while body.inference.finish_uses() {
+                    body.settle_open_types();
                 }
+                if let Some(found) = body.inference.findings() {
+                    findings = found;
+                    drop(body);
+                    checked.diagnostics.truncate(first_message);
+                    checked.bodies.truncate(first_graph);
+                    continue;
+                }
+                body.check_unsettled_prefixes();
+                body.checked
+                    .diagnostics
+                    .append(&mut body.deferred_diagnostics);
+                body.finish_literals();
+                let constant = (declaration.kind() == NodeKind::Constant)
+                    .then(|| {
+                        let name = declaration_name(declaration)?;
+                        let value = nodes(declaration).last()?;
+                        let known = match annotated_value(declaration) {
+                            Some((annotation, _)) if !body.has_failure(annotation) => types
+                                .annotation(annotation)
+                                .and_then(|ty| body.initializer_value(name, value, &ty)),
+                            Some(_) => None,
+                            None => body.known_value(value),
+                        };
+                        Some((name, body.type_state(value), known))
+                    })
+                    .flatten();
+                body.finish_type_messages();
+                body.finish_default_help();
+                let body_has_error = has_syntax_error(declaration, syntax_errors)
+                    || body.checked.diagnostics.iter().any(|error| {
+                        error.severity == report::Severity::Error
+                            && error
+                                .span
+                                .as_ref()
+                                .is_some_and(|span| declaration.range().contains(&span.start))
+                    });
+                let unresolved = body.inference.publish(source, body.checked);
+                #[cfg(feature = "testing")]
+                body.fault.apply(&mut body.states);
+                body.states.gaps(
+                    &body.inference,
+                    body_has_error || unresolved,
+                    &body.pending_errors,
+                    &mut gaps,
+                );
+                for place in body.pending_errors.drain(..).flatten() {
+                    gaps.unreported(place);
+                }
+                body.states.publish(&body.inference, body.checked, &types);
+                if body.graph.has_operations() {
+                    body.checked.bodies.push((
+                        declaration.range(),
+                        std::mem::replace(&mut body.graph, Graph::new()),
+                    ));
+                }
+                body.publish_late_operations(first_graph);
+                body.publish_undecided();
+                drop(body);
+                if let Some((name, state, known)) = constant
+                    && let Some(header) = headers.get_mut(name.text())
+                    && header.first.range() == name.range()
+                {
+                    let failed = header.failed_constant_type
+                        || matches!(state, TypeState::Failed(_))
+                        || body_has_error;
+                    // A failed value does not erase a written type, and reveals no value.
+                    if failed {
+                        header.known = None;
+                        header.failed_constant_type = header.constant_type.is_none();
+                    } else {
+                        match state {
+                            TypeState::Known(ty) => {
+                                header.constant_type = header.constant_type.or(Some(ty));
+                            }
+                            TypeState::Later("M11") => header.later = Some("M11"),
+                            _ => {}
+                        }
+                        header.known = known;
+                    }
+                }
+                break;
             }
         }
     }
@@ -516,6 +533,7 @@ struct Body<'a, 'b> {
     pending_errors: Vec<Option<std::ops::Range<u32>>>,
     arithmetic_prefixes: Vec<arithmetic::WaitingPrefix<'a>>,
     origins: HashMap<usize, Token<'a>>,
+    inferred_origins: HashMap<Range<u32>, Range<u32>>,
     cast_arguments: HashSet<usize>,
     graph: Graph,
     late_slot: Option<Pending>,
@@ -1115,6 +1133,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     if self.has_failure(frame.node) {
                         self.abandon_failed_literal_inputs(frame.node);
                     }
+                    self.propagate_inferred_origin(frame.node);
                     if frame.scope {
                         self.scopes.pop();
                     }
@@ -1408,6 +1427,63 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         self.states.set(node, TypeState::Open(pending));
         self.observe_expression(node);
+    }
+
+    fn inferred_origin(&self, node: Node<'_>) -> Option<Range<u32>> {
+        self.inferred_origin_at(node.range()).or_else(|| {
+            self.origins
+                .get(&node.id())
+                .and_then(|name| self.inferred_origin_at(name.range()))
+        })
+    }
+
+    fn inferred_origin_at(&self, range: Range<u32>) -> Option<Range<u32>> {
+        self.inferred_origins
+            .get(&range)
+            .cloned()
+            .or_else(|| self.inference.inferred_place(range))
+    }
+
+    /// A reader preserves the place that supplied the item type, not its binding.
+    fn propagate_inferred_origin(&mut self, node: Node<'a>) {
+        let mut parts = nodes(node);
+        let input = match node.kind() {
+            NodeKind::Name => Some(node),
+            NodeKind::Paren => parts.next(),
+            NodeKind::List => parts
+                .next()
+                .filter(|part| part.kind() == NodeKind::Generator)
+                .and_then(collections::passthrough_source),
+            NodeKind::Chain => {
+                let Some(base) = parts.next() else { return };
+                match (parts.next(), parts.next(), parts.next()) {
+                    (Some(member), Some(args), None)
+                        if member.kind() == NodeKind::Member
+                            && words(member)
+                                .next()
+                                .is_some_and(|name| name.text() == "copy")
+                            && args.kind() == NodeKind::Arguments
+                            && nodes(args).next().is_none() =>
+                    {
+                        Some(base)
+                    }
+                    (Some(brackets), None, None)
+                        if brackets.kind() == NodeKind::Brackets
+                            && nodes(brackets)
+                                .next()
+                                .and_then(indexing::as_range)
+                                .is_some() =>
+                    {
+                        Some(base)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(place) = input.and_then(|input| self.inferred_origin(input)) {
+            self.inferred_origins.insert(node.range(), place);
+        }
     }
 
     fn observe_expression(&mut self, node: Node<'_>) {
@@ -2503,6 +2579,12 @@ impl<'a, 'b> Body<'a, 'b> {
             .get(spelling)
             .is_some_and(|header| header.constant)
         {
+            if !failed
+                && !never
+                && let Some(place) = site.and_then(|range| self.inferred_origin_at(range))
+            {
+                self.inferred_origins.insert(name.range(), place);
+            }
             self.declare(
                 name,
                 kind,
@@ -2586,6 +2668,9 @@ impl<'a, 'b> Body<'a, 'b> {
         let TypeState::Open(pending) = self.states.at(receiver) else {
             return;
         };
+        if self.inference.known(pending).is_some() {
+            return;
+        }
         let Some(member) = words(operation)
             .next()
             .filter(|word| operation.kind() == NodeKind::Member && word.text() == "append")

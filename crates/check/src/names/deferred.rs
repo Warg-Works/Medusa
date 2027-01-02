@@ -299,6 +299,7 @@ impl<'a: 'b, 'b> Body<'a, 'b> {
                 } => {
                     if let Some(Stop::Later(module)) = self.inference.stopped(argument) {
                         self.inference.list_may_need(receiver, module);
+                        self.inference.skip_use(receiver, site);
                         continue;
                     }
                     let ty = self.inference.known(argument);

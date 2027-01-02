@@ -135,12 +135,12 @@ impl<'a> Body<'a, '_> {
         {
             return None;
         }
-        self.inference.partial_type(receiver)?;
         if let TypeState::Known(key) = self.type_state(index)
             && let Some(slot) = self.inference.dictionary_slot(receiver, key, index.range())
         {
             return Some((TypeState::Open(slot), true));
         }
+        self.inference.partial_type(receiver)?;
         if let Some(item) = self.inference.stored_element(receiver)
             && matches!(self.type_state(index), TypeState::Known(ty) if integer_type(&ty).is_some())
         {

@@ -8,7 +8,7 @@ use crate::{
 };
 use report::{Diagnostic, Source, Span};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     ops::Range,
     sync::Arc,
 };
@@ -34,6 +34,14 @@ struct Variable<'a> {
     shape: Option<Shape>,
     element_shape: Option<Pending>,
     waiting: Vec<Ready<'a>>,
+    uses: Vec<EvidenceUse>,
+}
+
+/// An item supplied by a use, ordered before its deferred check can run.
+struct EvidenceUse {
+    order: usize,
+    site: usize,
+    answer: Option<(ValueType, Range<u32>)>,
 }
 
 /// Parts of an open value. Item and dictionary shapes say whether their peers agree.
@@ -113,7 +121,8 @@ impl OpenItems {
 }
 
 /// An element's type, its interned collection type and the first evidence for it.
-struct Evidence {
+#[derive(Clone)]
+pub(super) struct Evidence {
     element: ValueType,
     collection: ValueType,
     place: Range<u32>,
@@ -149,16 +158,64 @@ pub(super) struct Inference<'a, 'b> {
     variables: Vec<Variable<'a>>,
     ready: VecDeque<Ready<'a>>,
     final_modules: Vec<Option<&'static str>>,
+    findings: Findings,
+    next_use: usize,
 }
 
+/// The inferred types of literals, to use from the start of the next walk.
+pub(super) type Findings = HashMap<(u32, u32), Evidence>;
+
 impl<'a, 'b> Inference<'a, 'b> {
-    pub(super) fn new(types: &'b TypeNames<'a>) -> Self {
+    pub(super) fn new(types: &'b TypeNames<'a>, findings: Findings) -> Self {
         Self {
             types,
             variables: Vec::new(),
             ready: VecDeque::new(),
             final_modules: Vec::new(),
+            findings,
+            next_use: 0,
         }
+    }
+
+    pub(super) fn findings(&self) -> Option<Findings> {
+        let mut found = self.findings.clone();
+        for (index, var) in self.variables.iter().enumerate() {
+            let origin = match &var.kind {
+                VariableKind::List {
+                    origin: Some(origin),
+                    ..
+                }
+                | VariableKind::Collection { origin, .. } => origin,
+                _ => continue,
+            };
+            let root = self.root(Pending {
+                index,
+                element: false,
+                reads_items: false,
+            });
+            let var = &self.variables[root.index];
+            let evidence = match &var.kind {
+                VariableKind::List { evidence, .. }
+                | VariableKind::Collection {
+                    evidence,
+                    waiting: false,
+                    ..
+                } => evidence,
+                _ => continue,
+            };
+            if let Some(evidence) = evidence {
+                found
+                    .entry((origin.start, origin.end))
+                    .or_insert_with(|| evidence.clone());
+            }
+        }
+        (found.len() != self.findings.len()).then_some(found)
+    }
+
+    pub(super) fn inferred_place(&self, span: Range<u32>) -> Option<Range<u32>> {
+        self.findings
+            .get(&(span.start, span.end))
+            .map(|evidence| evidence.place.clone())
     }
 
     pub(super) fn list_literal(&mut self, node: Node<'_>) -> Pending {
@@ -166,11 +223,20 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 
     pub(super) fn open_collection(&mut self, kind: OpenItems, node: Node<'_>) -> Pending {
+        let origin = node.range();
+        let evidence = self.findings.get(&(origin.start, origin.end)).cloned();
+        let kind = if let (OpenItems::Dictionary(..), Some(evidence)) = (kind, &evidence)
+            && let Some((key, value)) = self.types.dictionary_parts(&evidence.collection)
+        {
+            OpenItems::Dictionary(Some(key), Some(value))
+        } else {
+            kind
+        };
         self.variable(VariableKind::Collection {
             kind,
-            origin: node.range(),
+            origin,
             name: None,
-            evidence: None,
+            evidence,
             waiting: false,
         })
     }
@@ -200,16 +266,24 @@ impl<'a, 'b> Inference<'a, 'b> {
             self.resolve_check(input, answer);
             return;
         };
-        let VariableKind::Collection { waiting, .. } = &mut self.variables[input.index].kind else {
+        let VariableKind::Collection {
+            kind: OpenItems::Dictionary(key, value),
+            waiting,
+            evidence,
+            ..
+        } = &mut self.variables[input.index].kind
+        else {
             return;
         };
         *waiting = false;
-        if self.known(input).is_some() {
-            self.release(input);
-        } else if is_key {
-            self.dictionary_slot(input, ty, place);
+        *evidence = None;
+        if is_key {
+            *key = Some(ty);
         } else {
-            self.give_collection_element(input, ty, place);
+            *value = Some(ty);
+        }
+        if let Some(value) = *value {
+            self.give_collection_element(input, value, place);
         }
     }
 
@@ -232,10 +306,14 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 
     fn list_variable(&mut self, origin: Option<Range<u32>>) -> Pending {
+        let evidence = origin
+            .as_ref()
+            .and_then(|range| self.findings.get(&(range.start, range.end)))
+            .cloned();
         self.variable(VariableKind::List {
             name: None,
             origin,
-            evidence: None,
+            evidence,
             nested: None,
         })
     }
@@ -287,6 +365,7 @@ impl<'a, 'b> Inference<'a, 'b> {
             shape: None,
             element_shape: None,
             waiting: Vec::new(),
+            uses: Vec::new(),
         });
         Pending {
             index,
@@ -430,6 +509,18 @@ impl<'a, 'b> Inference<'a, 'b> {
         })
     }
 
+    /// Writes can supply the value type of a dictionary, not its key type.
+    pub(super) fn dictionary_value_owner(&self, pending: Pending) -> Option<Pending> {
+        if !pending.element {
+            return None;
+        }
+        let owner = self.root(Pending {
+            element: false,
+            ..pending
+        });
+        matches!(self.collection_kind(owner), Some(OpenItems::Dictionary(..))).then_some(owner)
+    }
+
     pub(super) fn element_owner(&self, pending: Pending) -> Option<Pending> {
         let pending = self.root(pending);
         (pending.element
@@ -549,6 +640,7 @@ impl<'a, 'b> Inference<'a, 'b> {
             let other = &mut self.variables[b.index];
             other.parent = a.index;
             let waiting = std::mem::take(&mut other.waiting);
+            let uses = std::mem::take(&mut other.uses);
             let (size, reported, later) = (other.size, other.reported, other.later);
             let element_shape = other.element_shape;
             let VariableKind::List {
@@ -566,6 +658,8 @@ impl<'a, 'b> Inference<'a, 'b> {
             root.later = root.later.or(later);
             root.element_shape = root.element_shape.or(element_shape);
             root.waiting.extend(waiting);
+            root.uses.extend(uses);
+            root.uses.sort_by_key(|entry| entry.order);
             let VariableKind::List { name, nested, .. } = &mut root.kind else {
                 unreachable!("both variables are lists");
             };
@@ -809,7 +903,10 @@ impl<'a, 'b> Inference<'a, 'b> {
         let collection = match *kind {
             OpenItems::Set => self.types.apply("set", [element]),
             OpenItems::Generator => self.types.apply("generator", [element]),
-            OpenItems::Dictionary(Some(key), _) => self.types.dictionary(key, element),
+            OpenItems::Dictionary(Some(key), _) => {
+                *kind = OpenItems::Dictionary(Some(key), Some(element));
+                self.types.dictionary(key, element)
+            }
             OpenItems::Dictionary(None, _) => {
                 *kind = OpenItems::Dictionary(None, Some(element));
                 return;
@@ -826,6 +923,10 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 
     fn set_element(&mut self, pending: Pending, element: ValueType, place: Range<u32>) {
+        self.set_list_evidence(pending, element, place);
+    }
+
+    fn set_list_evidence(&mut self, pending: Pending, element: ValueType, place: Range<u32>) {
         let var = &mut self.variables[pending.index];
         let VariableKind::List { evidence, .. } = &mut var.kind else {
             unreachable!("an open list has an element");
@@ -839,6 +940,62 @@ impl<'a, 'b> Inference<'a, 'b> {
             place,
         });
         self.release(pending);
+    }
+
+    fn record_use(&mut self, receiver: Pending, site: Node<'_>, ty: Option<ValueType>) {
+        let entry = &mut self.variables[receiver.index].uses;
+        if let Some(use_at) = entry.iter_mut().find(|entry| entry.site == site.id()) {
+            use_at.answer = ty.map(|ty| (ty, site.range()));
+        } else {
+            self.next_use += 1;
+            entry.push(EvidenceUse {
+                order: self.next_use,
+                site: site.id(),
+                answer: ty.map(|ty| (ty, site.range())),
+            });
+        }
+        self.decide_use(receiver);
+    }
+
+    pub(super) fn skip_use(&mut self, receiver: Pending, site: Node<'_>) {
+        let receiver = self.root(receiver);
+        self.variables[receiver.index]
+            .uses
+            .retain(|entry| entry.site != site.id());
+        self.decide_use(receiver);
+    }
+
+    fn decide_use(&mut self, receiver: Pending) {
+        let Some((ty, place)) = self.variables[receiver.index]
+            .uses
+            .first()
+            .and_then(|entry| entry.answer.clone())
+        else {
+            return;
+        };
+        self.give_element(receiver, ty, place);
+    }
+
+    /// When an earlier use still cannot answer, try the next available evidence.
+    pub(super) fn finish_uses(&mut self) -> bool {
+        let mut found = false;
+        for index in 0..self.variables.len() {
+            let pending = Pending {
+                index,
+                element: false,
+                reads_items: false,
+            };
+            let var = &self.variables[index];
+            if var.parent != index || var.failure.is_some() || self.known(pending).is_some() {
+                continue;
+            }
+            if let Some((ty, place)) = var.uses.iter().find_map(|entry| entry.answer.clone()) {
+                self.variables[index].uses.clear();
+                self.give_element(pending, ty, place);
+                found = true;
+            }
+        }
+        found
     }
 
     pub(super) fn report_type_error(&mut self, pending: Pending) {
@@ -888,13 +1045,17 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 
     pub(super) fn depend(&mut self, receiver: Pending, argument: Pending, site: Node<'a>) {
-        if self.element(receiver).is_some() {
+        if self.element(receiver).is_some() || self.collection_kind(receiver).is_some() {
+            let receiver = self.root(receiver);
             if self.shape(argument).is_some()
                 && let Some(list) = self.list(receiver)
             {
                 self.variables[list.index]
                     .element_shape
                     .get_or_insert(argument);
+            }
+            if self.known(receiver).is_none() && self.nested(receiver).is_none() {
+                self.record_use(receiver, site, None);
             }
             self.wait_for(
                 argument,
@@ -951,6 +1112,15 @@ impl<'a, 'b> Inference<'a, 'b> {
         source: &Arc<Source>,
         checked: &mut Checked,
     ) {
+        let pending = self.root(pending);
+        if self.collection_kind(pending).is_some() {
+            if let Some(ty) = ty.filter(|_| failure.is_none()) {
+                self.record_use(pending, evidence, Some(ty));
+            } else {
+                self.skip_use(pending, evidence);
+            }
+            return;
+        }
         let Some(pending) = self.list(pending) else {
             return;
         };
@@ -972,12 +1142,13 @@ impl<'a, 'b> Inference<'a, 'b> {
         else {
             return;
         };
-        if let Some(cause) = failure {
-            var.failure = Some(cause);
-            self.release(pending);
+        if failure.is_some() {
+            var.reported = true;
+            self.skip_use(pending, evidence);
             return;
         }
         let Some(ty) = ty else {
+            self.skip_use(pending, evidence);
             return;
         };
         let conflict = if let Some(first) = first {
@@ -1003,8 +1174,10 @@ impl<'a, 'b> Inference<'a, 'b> {
                 .with_related("Element type inferred here", Span::new(source, place)),
             ));
             self.release(pending);
-        } else {
+        } else if nested.is_some() || first.is_some() {
             self.give_element(pending, ty, evidence.range());
+        } else {
+            self.record_use(pending, evidence, Some(ty));
         }
     }
 
