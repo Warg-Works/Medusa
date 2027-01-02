@@ -210,6 +210,15 @@ impl Graph {
             let mut unpacked = None;
             let attached = match &entry {
                 GraphEntry::Recorded(op) => {
+                    if matches!(op.kind, OperationKind::Declare)
+                        && self.reachable(op.block)
+                        && effects.match_owners.remove(&op.source.start)
+                    {
+                        self.readiness.leave_out(Undecided {
+                            range: op.source.clone(),
+                            module: "M6",
+                        });
+                    }
                     if matches!(
                         op.kind,
                         OperationKind::Evaluate

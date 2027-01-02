@@ -143,6 +143,7 @@ pub(super) struct Contract {
 #[derive(Default)]
 pub(super) struct Effects {
     pub(super) initialized: HashSet<u32>,
+    pub(super) match_owners: HashSet<u32>,
     pub(super) values: HashMap<usize, Access>,
     pub(super) unpacked: HashMap<usize, Vec<Access>>,
     pub(super) writes: HashMap<usize, (Access, bool)>,
@@ -449,6 +450,7 @@ impl<'a> Lowering<'_, 'a, '_> {
                     }
                 }
                 Match => {
+                    self.match_owners(node);
                     work.extend(nodes(node).map(|part| {
                         (
                             part,
@@ -531,6 +533,27 @@ impl<'a> Lowering<'_, 'a, '_> {
             }
         }
         self.finish_lending();
+    }
+
+    fn match_owners(&mut self, node: Node<'a>) {
+        let Some(subject) = nodes(node).next() else {
+            return;
+        };
+        let Ok(ty) = self.body.type_state(subject).answer() else {
+            return;
+        };
+        if self.copyable(ty) {
+            return;
+        }
+        for pattern in child(node, NodeKind::Suite)
+            .into_iter()
+            .flat_map(nodes)
+            .filter_map(|arm| nodes(arm).next())
+        {
+            if pattern.kind() == NodeKind::Name && pattern.text() != "_" {
+                self.effects.match_owners.insert(pattern.range().start);
+            }
+        }
     }
 
     fn find_obstacle(&mut self, node: Node<'a>) {
