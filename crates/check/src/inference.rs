@@ -25,9 +25,11 @@ pub(super) struct Pending {
 
 /// One body-local type variable, the work it unblocks and its source occurrences.
 struct Variable<'a> {
-    kind: VariableKind<'a>,
+    kind: VariableKind,
     parent: usize,
     size: usize,
+    label: Option<Token<'a>>,
+    was_nested: bool,
     failure: Option<Failure>,
     reported: bool,
     later: Option<&'static str>,
@@ -71,9 +73,8 @@ impl Shape {
 }
 
 /// List types may get evidence from several appends. An operation is typed once.
-enum VariableKind<'a> {
+enum VariableKind {
     List {
-        name: Option<Token<'a>>,
         origin: Option<Range<u32>>,
         evidence: Option<Evidence>,
         nested: Option<(Pending, Range<u32>)>,
@@ -81,7 +82,6 @@ enum VariableKind<'a> {
     Collection {
         kind: OpenItems,
         origin: Range<u32>,
-        name: Option<Token<'a>>,
         evidence: Option<Evidence>,
         waiting: bool,
     },
@@ -275,7 +275,6 @@ impl<'a, 'b> Inference<'a, 'b> {
         self.variable(VariableKind::Collection {
             kind,
             origin,
-            name: None,
             evidence,
             waiting: false,
         })
@@ -359,7 +358,6 @@ impl<'a, 'b> Inference<'a, 'b> {
             .and_then(|range| self.findings.literals.get(&(range.start, range.end)))
             .cloned();
         self.variable(VariableKind::List {
-            name: None,
             origin,
             evidence,
             nested: None,
@@ -420,12 +418,14 @@ impl<'a, 'b> Inference<'a, 'b> {
         )
     }
 
-    fn variable(&mut self, kind: VariableKind<'a>) -> Pending {
+    fn variable(&mut self, kind: VariableKind) -> Pending {
         let index = self.variables.len();
         self.variables.push(Variable {
             kind,
             parent: index,
             size: 1,
+            label: None,
+            was_nested: false,
             failure: None,
             reported: false,
             later: None,
@@ -450,30 +450,18 @@ impl<'a, 'b> Inference<'a, 'b> {
 
     pub(super) fn name_list(&mut self, pending: Pending, name: Token<'a>) {
         let mut work = vec![pending];
-        let mut seen = HashSet::new();
         while let Some(pending) = work.pop() {
-            if !seen.insert(pending) {
+            let pending = self.list(pending).unwrap_or_else(|| self.root(pending));
+            if pending.element {
                 continue;
             }
-            if let Some(list) = self.list(pending) {
-                if let VariableKind::List { name: label, .. } = &mut self.variables[list.index].kind
-                    && label.is_none_or(|earlier| name.range().start < earlier.range().start)
-                {
-                    *label = Some(name);
-                }
-                work.extend(self.stored_element(list));
-            } else if let VariableKind::Collection { name: label, .. } =
-                &mut self.variables[pending.index].kind
-            {
-                if label.is_none_or(|earlier| name.range().start < earlier.range().start) {
-                    *label = Some(name);
-                }
-            } else if let Some(shape) = self.shape(pending) {
-                work.extend(shape.parts().iter().filter_map(|state| match state {
-                    TypeState::Open(input) => Some(*input),
-                    _ => None,
-                }));
+            let label = &mut self.variables[pending.index].label;
+            // An earlier label has already been passed down to these parts.
+            if label.is_some_and(|earlier| earlier.range().start <= name.range().start) {
+                continue;
             }
+            *label = Some(name);
+            work.extend(self.open_parts(pending));
         }
     }
 
@@ -702,6 +690,10 @@ impl<'a, 'b> Inference<'a, 'b> {
     }
 
     fn contains_list(&self, mut outer: Pending, inner: Pending) -> bool {
+        // A list which has never been nested cannot already occur below another.
+        if !self.variables[inner.index].was_nested {
+            return outer == inner;
+        }
         loop {
             if outer == inner {
                 return true;
@@ -743,6 +735,7 @@ impl<'a, 'b> Inference<'a, 'b> {
             unreachable!("receiver is a list");
         };
         *nested = Some((child, site.range()));
+        self.variables[child.index].was_nested = true;
         self.depend(receiver, child, site);
         true
     }
@@ -774,31 +767,34 @@ impl<'a, 'b> Inference<'a, 'b> {
             let waiting = std::mem::take(&mut other.waiting);
             let uses = std::mem::take(&mut other.uses);
             let (size, reported, later) = (other.size, other.reported, other.later);
+            let (other_name, was_nested) = (other.label, other.was_nested);
             let element_shape = other.element_shape;
             let VariableKind::List {
-                name: other_name,
                 nested: other_child,
                 ..
             } = &mut other.kind
             else {
                 unreachable!("both variables are lists");
             };
-            let (other_name, other_child) = (*other_name, other_child.take());
+            let other_child = other_child.take();
             let root = &mut self.variables[a.index];
             root.size += size;
+            root.was_nested |= was_nested;
             root.reported |= reported;
             root.later = root.later.or(later);
             root.element_shape = root.element_shape.or(element_shape);
             root.waiting.extend(waiting);
             root.uses.extend(uses);
             root.uses.sort_by_key(|entry| entry.order);
-            let VariableKind::List { name, nested, .. } = &mut root.kind else {
+            let VariableKind::List { nested, .. } = &mut root.kind else {
                 unreachable!("both variables are lists");
             };
             if let Some(other) = other_name
-                && name.is_none_or(|name| other.range().start < name.range().start)
+                && root
+                    .label
+                    .is_none_or(|name| other.range().start < name.range().start)
             {
-                *name = Some(other);
+                root.label = Some(other);
             }
             if nested.is_none() {
                 *nested = other_child;
@@ -1363,7 +1359,6 @@ impl<'a, 'b> Inference<'a, 'b> {
             return;
         }
         let VariableKind::List {
-            name,
             evidence: first,
             nested,
             ..
@@ -1395,7 +1390,8 @@ impl<'a, 'b> Inference<'a, 'b> {
                     "M2008",
                     format!(
                         "Element{} has type {}, expected {expected}",
-                        name.map_or_else(String::new, |name| format!(" of {}", name.text())),
+                        var.label
+                            .map_or_else(String::new, |name| format!(" of {}", name.text())),
                         self.types.display(&ty),
                     ),
                 )
@@ -1682,7 +1678,7 @@ fn waiting_cycles(edges: &[Vec<usize>], later: &[Option<&str>]) -> Vec<Vec<usize
 impl<'a> Variable<'a> {
     fn name(&self) -> Option<Token<'a>> {
         match self.kind {
-            VariableKind::List { name, .. } | VariableKind::Collection { name, .. } => name,
+            VariableKind::List { .. } | VariableKind::Collection { .. } => self.label,
             VariableKind::Operation(_) => None,
         }
     }
