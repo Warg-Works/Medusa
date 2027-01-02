@@ -10,7 +10,7 @@ use super::{
 use crate::{
     inference::Pending,
     scalar::Known,
-    states::{Site, Stop, TypeState},
+    states::{Failure, Site, Stop, TypeState},
     types::ValueType,
 };
 use report::{Diagnostic, Span};
@@ -88,7 +88,7 @@ impl<'a> Body<'a, '_> {
     }
 
     pub(super) fn fixed_assignment_context(
-        &self,
+        &mut self,
         parent: Node<'_>,
         child: Node<'_>,
     ) -> Option<Expected> {
@@ -98,6 +98,11 @@ impl<'a> Body<'a, '_> {
         let (target, operator, rhs) = assignment(parent)?;
         if rhs.id() != child.id() || target.kind() == NodeKind::Name {
             return None;
+        }
+        if operator.text() == "="
+            && let Some(input) = self.inference_input(target)
+        {
+            self.inference.write_to(target.range(), input);
         }
         let TypeState::Known(ty) = self.type_state(target) else {
             return None;
@@ -109,7 +114,10 @@ impl<'a> Body<'a, '_> {
             } else {
                 compound(operator.text())?
             },
-            origin: self.origins.get(&target.id()).map(|token| token.range()),
+            origin: self
+                .inference
+                .receiver_place(target.range())
+                .or_else(|| self.origins.get(&target.id()).map(|token| token.range())),
         })
     }
 
@@ -117,6 +125,19 @@ impl<'a> Body<'a, '_> {
         let Some((target, operator, value)) = assignment(node) else {
             return;
         };
+        if operator.text() == "=" {
+            self.evidence_from_wrong_dictionary_key(target, value);
+            if self.has_failure(value)
+                && let TypeState::Open(input) = self.type_state(target)
+                && let Some(owner) = self
+                    .inference
+                    .element_owner(input)
+                    .or_else(|| self.inference.dictionary_value_owner(input))
+            {
+                // The failed value could have supplied the missing item type.
+                self.inference.report_type_error(owner);
+            }
+        }
         if self.has_failure(target) || self.has_failure(value) || self.never(value) {
             return;
         }
@@ -159,12 +180,11 @@ impl<'a> Body<'a, '_> {
                 operator,
                 reachable,
             );
-            if computed.is_ok() {
-                body.write_place(target, Some(result));
-            } else {
-                body.mark_failed(node);
-                return Err(Stop::UNCLASSIFIED_FAILURE);
+            if let Err(stop) = computed {
+                body.states.set(node, TypeState::checked(Err(stop)));
+                return Err(stop);
             }
+            body.write_place(target, Some(result));
             Err(Stop::NoValue)
         });
         if let TypeState::Later(module) = applied {
@@ -173,14 +193,48 @@ impl<'a> Body<'a, '_> {
         }
     }
 
-    pub(super) fn write_expression(&mut self, target: Node<'a>, value: Node<'a>) {
-        if let TypeState::Known(ty) = self.type_state(value) {
-            self.apply_list_context(target, &ty, Some(value.range()));
+    /// A wrong key does not prevent the right-hand side from typing the values.
+    fn evidence_from_wrong_dictionary_key(&mut self, target: Node<'a>, value: Node<'a>) {
+        if target.kind() != NodeKind::Chain || self.has_failure(value) || self.never(value) {
+            return;
         }
-        if let TypeState::Open(pending) = self.type_state(target)
-            && let Some(owner) = self.inference.element_owner(pending)
+        let mut parts = nodes(target);
+        let (Some(base), Some(brackets), None) = (parts.next(), parts.next(), parts.next()) else {
+            return;
+        };
+        if brackets.kind() != NodeKind::Brackets {
+            return;
+        }
+        let mut indices = nodes(brackets);
+        let (Some(index), None) = (indices.next(), indices.next()) else {
+            return;
+        };
+        if let TypeState::Open(input) = self.type_state(base)
+            && let Some(crate::inference::OpenItems::Dictionary(Some(key), _)) =
+                self.inference.collection_kind(input)
+            && super::indexing::as_range(index).is_none()
+            && matches!(self.type_state(index), TypeState::Known(actual) if !self.types.same(actual, key))
         {
+            self.element_evidence(input, value);
+        }
+    }
+
+    pub(super) fn write_expression(&mut self, target: Node<'a>, value: Node<'a>) {
+        if let Some(input) = self.inference_input(target) {
+            self.inference.write_to(target.range(), input);
+        }
+        let owner = match self.type_state(target) {
+            TypeState::Open(pending) => self
+                .inference
+                .element_owner(pending)
+                .or_else(|| self.inference.dictionary_value_owner(pending)),
+            _ => None,
+        };
+        // A write into an open list or dictionary waits its turn among the uses (D-45).
+        if let Some(owner) = owner {
             self.element_evidence(owner, value);
+        } else if let TypeState::Known(ty) = self.type_state(value) {
+            self.apply_list_context(target, &ty, Some(value.range()));
         }
         let needs_value = match self.type_state(target) {
             TypeState::Known(expected) => self.contract_input(value, &expected, None).is_some(),
@@ -228,13 +282,19 @@ impl<'a> Body<'a, '_> {
             && let Some(actual) = actual
             && !self.types.same(actual.fallback, *expected)
         {
-            self.assignment_value_error(
-                target.text(),
-                target.range(),
-                MessageType::at(*expected, None),
-                actual,
-                self.origins.get(&target.id()).copied().or(origin),
-            );
+            let origin = self.origins.get(&target.id()).copied().or(origin);
+            let evidence = self.inference.receiver_place(target.range());
+            let expected = *expected;
+            self.type_message([actual], move |body, [actual]| {
+                body.assignment_type_error(
+                    target.text(),
+                    target.range(),
+                    &expected,
+                    &actual,
+                    origin,
+                    evidence,
+                );
+            });
             return;
         }
         if target.kind() == NodeKind::Name
@@ -279,13 +339,28 @@ impl<'a> Body<'a, '_> {
         actual: &ValueType,
         origin: Option<Token<'_>>,
     ) {
+        let evidence = self.inference.receiver_place(place.clone());
+        self.assignment_type_error(name, place, expected, actual, origin, evidence);
+    }
+
+    fn assignment_type_error(
+        &mut self,
+        name: &str,
+        place: Range<u32>,
+        expected: &ValueType,
+        actual: &ValueType,
+        origin: Option<Token<'_>>,
+        evidence: Option<Range<u32>>,
+    ) {
         let (expected, actual) = (self.types.display(expected), self.types.display(actual));
         let mut error = Diagnostic::error(
             "M2030",
             format!("Cannot assign {actual} to {name} of type {expected}"),
         )
         .at(Span::new(self.source, place));
-        if let Some(origin) = origin {
+        if let Some(evidence) = evidence {
+            error = error.with_related("Item type inferred here", Span::new(self.source, evidence));
+        } else if let Some(origin) = origin {
             error = error.with_related(
                 format!("{expected} declared here"),
                 Span::new(self.source, origin.range()),
@@ -358,7 +433,7 @@ impl<'a> Body<'a, '_> {
         }: ConstantPlace<'a>,
         reassign: bool,
         update: Option<ConstantUpdate<'a>>,
-    ) {
+    ) -> Failure {
         if let Some(pending) = pending {
             self.inference.report_type_error(pending);
         }
@@ -375,7 +450,7 @@ impl<'a> Body<'a, '_> {
         if reassign && let Some(help) = update.and_then(|update| update.advice(name)) {
             error = error.with_help(help);
         }
-        self.checked.diagnostics.push(error);
+        self.report_error(error)
     }
 }
 

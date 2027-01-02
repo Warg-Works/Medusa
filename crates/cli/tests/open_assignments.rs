@@ -4,7 +4,7 @@ mod findings;
 mod occurrences;
 mod semantics;
 mod support;
-use findings::{at, report};
+use findings::{at, related, report};
 use occurrences::types;
 use semantics::{accepts, body, rejects};
 
@@ -82,11 +82,11 @@ fn a_direct_conversion_changes_the_type_from_there_on() {
         "fn g(a: f32):\n    pass\nfn h(a: list[int]):\n    pass\nfn f():\n    x = []\n    y = x[0]\n    y = f32(2)\n    g(y)\n    x.append(1)\n    h(x)\n",
     );
     // What was open before the conversion still settles.
-    at(
+    related(
         &format!(
-            "{HELPERS}fn f():\n    x = []\n    y = x[0]\n    text(«y»)\n    y = f32(2)\n    x.append(1)\n"
+            "{HELPERS}fn f():\n    x = []\n    y = x[0]\n    text(‹y›)\n    y = f32(2)\n    x.append(«1»)\n"
         ),
-        &["M2025"],
+        "M2008",
     );
 }
 

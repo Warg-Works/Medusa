@@ -154,6 +154,23 @@ fn another_message_of_the_same_function_does_not_cover_a_failure_without_one() {
     cases.finish();
 }
 
+/// `left-open:x` leaves the type of the value that `x` gets open, with no message.
+#[test]
+fn a_value_that_stays_open_is_a_gap() {
+    let mut cases = Cases::default();
+    for marked in [VALUES[0], VALUES[2], VALUES[4]] {
+        cases.case(marked, || gap(marked, "left-open:x", &[]));
+    }
+    cases.case("beside an error in another function", || {
+        gap(
+            "fn g():\n    y: int = \"a\"\nfn f():\n    x = «1»\n    _ = x\n",
+            "left-open:x",
+            &["M2030"],
+        );
+    });
+    cases.finish();
+}
+
 #[test]
 fn without_a_planted_fault_nothing_changes() {
     let mut cases = Cases::default();

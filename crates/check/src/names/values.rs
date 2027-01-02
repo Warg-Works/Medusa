@@ -1,7 +1,7 @@
 //! Track compile-time scalar values and skip reporting failures on excluded paths.
 
 use super::{Body, comparison::Comparison, flow::BlockId, nodes, tokens};
-use crate::states::{CheckResult, Stop, TypeState};
+use crate::states::{CheckResult, Failure, Stop, TypeState};
 use crate::{
     scalar::{Integer, Known},
     types::{ValueType, builtin_name, integer_layout as integer_type},
@@ -20,6 +20,13 @@ pub(super) struct Path<'a> {
     comparison: Option<Comparison<'a>>,
     remaining_arms: Option<usize>,
     guard_miss: Option<BlockId>,
+    iterations: Vec<Iteration>,
+}
+
+/// The two targets of a comprehension clause, after its iterable has run.
+struct Iteration {
+    head: BlockId,
+    exit: BlockId,
 }
 
 impl<'a> Path<'a> {
@@ -54,11 +61,28 @@ impl<'a> Path<'a> {
                     .count()
             }),
             guard_miss,
+            iterations: Vec::new(),
         }
     }
 
     pub(super) fn next_arm_block(&self) -> Option<BlockId> {
         self.remaining_arms.and(self.end)
+    }
+
+    pub(super) fn start_iteration(&mut self, body: &mut Body<'a, '_>) {
+        let Some(before) = self.end else { return };
+        let head = body.graph.target(before);
+        body.graph.jump(before, head);
+        let (item, exit) = body.graph.branch(Some(head), None);
+        self.end = item;
+        self.iterations.push(Iteration {
+            head,
+            exit: exit.expect("loop can have no items"),
+        });
+    }
+
+    pub(super) fn take_iterations(&mut self, clause: &mut Self) {
+        self.iterations.append(&mut clause.iterations);
     }
 
     pub(super) fn enter(
@@ -176,6 +200,18 @@ impl<'a> Path<'a> {
         match (parent.kind(), child.kind()) {
             (If | ElseIf | Else | Loop | For | While, Suite) => body.finish_arm(child, end),
             (Suite, Arm) if self.remaining_arms.is_some() => body.finish_arm(child, end),
+            (Clause, _)
+                if super::conditions::guards(parent).any(|guard| guard.id() == child.id()) =>
+            {
+                self.end = end;
+                if let Some(iteration) = self.iterations.first() {
+                    let (item, next) = body.graph.branch(end, body.condition_value(child));
+                    if let Some(next) = next {
+                        body.graph.jump(next, iteration.head);
+                    }
+                    self.end = item;
+                }
+            }
             (Conditional, _)
                 if nodes(parent)
                     .nth(1)
@@ -190,6 +226,14 @@ impl<'a> Path<'a> {
     }
 
     pub(super) fn finish(&mut self, body: &mut Body<'a, '_>, node: Node<'a>) {
+        if node.kind() == NodeKind::Generator {
+            for iteration in self.iterations.drain(..).rev() {
+                if let Some(end) = self.end {
+                    body.graph.jump(end, iteration.head);
+                }
+                self.end = Some(iteration.exit);
+            }
+        }
         if let Some(merge) = self.merge {
             if let Some(end) = self.end {
                 body.graph.jump(end, merge);
@@ -368,11 +412,11 @@ impl<'a> Body<'a, '_> {
         match value {
             Ok(value) => Ok(value),
             Err(message) if reachable => {
-                self.checked.diagnostics.push(
+                let cause = self.report_error(
                     Diagnostic::error("M2012", message)
                         .at(Span::new(self.source, operator.range())),
                 );
-                Err(Stop::UNCLASSIFIED_FAILURE)
+                Err(Stop::Failed(cause))
             }
             Err(_) => Ok(None),
         }
@@ -416,8 +460,12 @@ impl<'a> Body<'a, '_> {
             match op {
                 "+" | "-" => {
                     if !super::arithmetic::numeric(&ty) {
-                        self.unary_type_error(operator, "a numeric operand", inner, ty);
-                        return Err(Stop::UNCLASSIFIED_FAILURE);
+                        return Err(Stop::Failed(self.unary_type_error(
+                            operator,
+                            "a numeric operand",
+                            inner,
+                            ty,
+                        )));
                     }
                     if operator.text() == "+" {
                         self.remember_value(node, known);
@@ -434,8 +482,9 @@ impl<'a> Body<'a, '_> {
                 }
                 "not" => {
                     if ty != ValueType::BOOL && !self.has_failure(inner) {
-                        self.unary_type_error(operator, "bool", inner, ty);
-                        return Err(Stop::UNCLASSIFIED_FAILURE);
+                        return Err(Stop::Failed(
+                            self.unary_type_error(operator, "bool", inner, ty),
+                        ));
                     }
                     known
                         .and_then(Known::boolean)
@@ -443,8 +492,12 @@ impl<'a> Body<'a, '_> {
                 }
                 "~" => {
                     let Some((signed, width)) = integer_type(&ty) else {
-                        self.unary_type_error(operator, "an integer operand", inner, ty);
-                        return Err(Stop::UNCLASSIFIED_FAILURE);
+                        return Err(Stop::Failed(self.unary_type_error(
+                            operator,
+                            "an integer operand",
+                            inner,
+                            ty,
+                        )));
                     };
                     match known {
                         Some(Known::Integer(value)) => Some(Known::Integer(Integer::from_bits(
@@ -480,8 +533,7 @@ impl<'a> Body<'a, '_> {
                     }
                     _ if !self.has_failure(child) => {
                         self.report_list_operands([child]);
-                        self.unary_type_error(last, "bool", child, ty);
-                        return Err(Stop::UNCLASSIFIED_FAILURE);
+                        return Err(Stop::Failed(self.unary_type_error(last, "bool", child, ty)));
                     }
                     _ => {}
                 }
@@ -507,20 +559,24 @@ impl<'a> Body<'a, '_> {
         expected: &'static str,
         value: Node<'_>,
         ty: ValueType,
-    ) {
-        self.type_message([self.message_type(value, ty)], move |body, [ty]| {
-            body.checked.diagnostics.push(
-                Diagnostic::error(
-                    "M2014",
-                    format!(
-                        "{} requires {expected}, found {}",
-                        operator.text(),
-                        body.types.display(&ty)
-                    ),
-                )
-                .at(Span::new(body.source, operator.range())),
-            );
-        });
+    ) -> Failure {
+        self.failure_message(
+            operator.range(),
+            [self.message_type(value, ty)],
+            move |body, [ty]| {
+                body.checked.diagnostics.push(
+                    Diagnostic::error(
+                        "M2014",
+                        format!(
+                            "{} requires {expected}, found {}",
+                            operator.text(),
+                            body.types.display(&ty)
+                        ),
+                    )
+                    .at(Span::new(body.source, operator.range())),
+                );
+            },
+        )
     }
 }
 

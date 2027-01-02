@@ -173,124 +173,134 @@ pub(super) fn check(
     for declaration in ordered {
         if declaration.kind() != NodeKind::Import {
             let first_graph = checked.bodies.len();
-            let mut body = Body {
-                source,
-                headers: &headers,
-                signatures: &signatures,
-                flexible_calls: &flexible_calls,
-                types: &types,
-                records: &records,
-                operators: &operators,
-                checked,
-                syntax_errors,
-                #[cfg(feature = "testing")]
-                fault: fault::InBody::new(fault.as_ref()),
-                scopes: Vec::new(),
-                states: States::default(),
-                conversions: HashMap::new(),
-                inference: Inference::new(&types),
-                literals: literals::Literals::default(),
-                callable_origins: callable_origins::Origins::default(),
-                known: HashMap::new(),
-                deferred: HashMap::new(),
-                deferred_diagnostics: Vec::new(),
-                type_messages: Vec::new(),
-                pending_errors: Vec::new(),
-                arithmetic_prefixes: Vec::new(),
-                origins: HashMap::new(),
-                cast_arguments: HashSet::new(),
-                graph: Graph::new(),
-                late_slot: None,
-                late_operations: HashMap::new(),
-                block: 0,
-                joins: Vec::new(),
-                first_join: 0,
-                first_scope: 0,
-            };
-            body.check_uses(declaration);
-            body.check_unsettled_prefixes();
-            body.checked
-                .diagnostics
-                .append(&mut body.deferred_diagnostics);
-            body.finish_literals();
-            let constant = (declaration.kind() == NodeKind::Constant)
-                .then(|| {
-                    let name = declaration_name(declaration)?;
-                    let value = nodes(declaration).last()?;
-                    let known = match annotated_value(declaration) {
-                        Some((annotation, _)) if !body.has_failure(annotation) => types
-                            .annotation(annotation)
-                            .and_then(|ty| body.initializer_value(name, value, &ty)),
-                        Some(_) => None,
-                        None => body.known_value(value),
-                    };
-                    Some((name, body.type_state(value), known))
-                })
-                .flatten();
-            body.finish_type_messages();
-            body.finish_default_help();
-            let body_has_error = has_syntax_error(declaration, syntax_errors)
-                || body.checked.diagnostics.iter().any(|error| {
-                    error.severity == report::Severity::Error
-                        && error
-                            .span
-                            .as_ref()
-                            .is_some_and(|span| declaration.range().contains(&span.start))
-                });
-            let unresolved = body.inference.publish(source, body.checked);
-            #[cfg(feature = "testing")]
-            body.fault.apply(&mut body.states);
-            body.states.gaps(
-                &body.inference,
-                body_has_error || unresolved,
-                &body.pending_errors,
-                &mut gaps,
-            );
-            for place in body.pending_errors.drain(..).flatten() {
-                gaps.unreported(place);
-            }
-            body.states.publish(&body.inference, body.checked, &types);
-            if body.graph.has_operations() {
-                body.checked.bodies.push((
-                    declaration.range(),
-                    std::mem::replace(&mut body.graph, Graph::new()),
-                ));
-            }
-            body.publish_late_operations(first_graph);
-            body.publish_undecided();
-            drop(body);
-            if let Some((name, state, known)) = constant
-                && let Some(header) = headers.get_mut(name.text())
-                && header.first.range() == name.range()
-            {
-                let failed = header.failed_constant_type
-                    || matches!(state, TypeState::Failed(_))
-                    || body_has_error;
-                // A failed value does not erase a written type, and reveals no value.
-                if failed {
-                    header.known = None;
-                    header.failed_constant_type = header.constant_type.is_none();
-                } else {
-                    match state {
-                        TypeState::Known(ty) => {
-                            header.constant_type = header.constant_type.or(Some(ty));
-                        }
-                        TypeState::Later("M11") => header.later = Some("M11"),
-                        _ => {}
-                    }
-                    header.known = known;
+            let first_message = checked.diagnostics.len();
+            let mut findings = crate::inference::Findings::default();
+            loop {
+                let mut body = Body {
+                    source,
+                    headers: &headers,
+                    signatures: &signatures,
+                    flexible_calls: &flexible_calls,
+                    types: &types,
+                    records: &records,
+                    operators: &operators,
+                    checked,
+                    syntax_errors,
+                    #[cfg(feature = "testing")]
+                    fault: fault::InBody::new(fault.as_ref()),
+                    scopes: Vec::new(),
+                    states: States::default(),
+                    conversions: HashMap::new(),
+                    inference: Inference::new(&types, findings),
+                    literals: literals::Literals::default(),
+                    callable_origins: callable_origins::Origins::default(),
+                    known: HashMap::new(),
+                    deferred: HashMap::new(),
+                    deferred_diagnostics: Vec::new(),
+                    type_messages: Vec::new(),
+                    pending_errors: Vec::new(),
+                    arithmetic_prefixes: Vec::new(),
+                    origins: HashMap::new(),
+                    cast_arguments: HashSet::new(),
+                    graph: Graph::new(),
+                    late_slot: None,
+                    late_operations: HashMap::new(),
+                    block: 0,
+                    joins: Vec::new(),
+                    first_join: 0,
+                    first_scope: 0,
+                };
+                body.check_uses(declaration);
+                while body.inference.finish_uses() {
+                    body.settle_open_types();
                 }
+                if let Some(found) = body.inference.findings() {
+                    findings = found;
+                    drop(body);
+                    checked.diagnostics.truncate(first_message);
+                    checked.bodies.truncate(first_graph);
+                    continue;
+                }
+                body.check_unsettled_prefixes();
+                body.checked
+                    .diagnostics
+                    .append(&mut body.deferred_diagnostics);
+                body.finish_literals();
+                let constant = (declaration.kind() == NodeKind::Constant)
+                    .then(|| {
+                        let name = declaration_name(declaration)?;
+                        let value = nodes(declaration).last()?;
+                        let known = match annotated_value(declaration) {
+                            Some((annotation, _)) if !body.has_failure(annotation) => types
+                                .annotation(annotation)
+                                .and_then(|ty| body.initializer_value(name, value, &ty)),
+                            Some(_) => None,
+                            None => body.known_value(value),
+                        };
+                        Some((name, body.type_state(value), known))
+                    })
+                    .flatten();
+                body.finish_type_messages();
+                body.finish_default_help();
+                let body_has_error = has_syntax_error(declaration, syntax_errors)
+                    || body.checked.diagnostics.iter().any(|error| {
+                        error.severity == report::Severity::Error
+                            && error
+                                .span
+                                .as_ref()
+                                .is_some_and(|span| declaration.range().contains(&span.start))
+                    });
+                let unresolved = body.inference.publish(source, body.checked);
+                #[cfg(feature = "testing")]
+                body.fault.apply(&mut body.states, &mut body.inference);
+                body.states.gaps(
+                    &body.inference,
+                    body_has_error || unresolved,
+                    &body.pending_errors,
+                    &mut gaps,
+                );
+                for place in body.pending_errors.drain(..).flatten() {
+                    gaps.unreported(place);
+                }
+                body.states.publish(&body.inference, body.checked, &types);
+                if body.graph.has_operations() {
+                    body.checked.bodies.push((
+                        declaration.range(),
+                        std::mem::replace(&mut body.graph, Graph::new()),
+                    ));
+                }
+                body.publish_late_operations(first_graph);
+                body.publish_undecided();
+                drop(body);
+                if let Some((name, state, known)) = constant
+                    && let Some(header) = headers.get_mut(name.text())
+                    && header.first.range() == name.range()
+                {
+                    let failed = header.failed_constant_type
+                        || matches!(state, TypeState::Failed(_))
+                        || body_has_error;
+                    // A failed value does not erase a written type, and reveals no value.
+                    if failed {
+                        header.known = None;
+                        header.failed_constant_type = header.constant_type.is_none();
+                    } else {
+                        match state {
+                            TypeState::Known(ty) => {
+                                header.constant_type = header.constant_type.or(Some(ty));
+                            }
+                            TypeState::Later("M11") => header.later = Some("M11"),
+                            _ => {}
+                        }
+                        header.known = known;
+                    }
+                }
+                break;
             }
         }
     }
-    let no_source_errors = syntax_errors.is_empty()
-        && !checked
-            .diagnostics
-            .iter()
-            .any(|error| error.severity == report::Severity::Error);
     checked
         .diagnostics
-        .extend(gaps.places(no_source_errors).into_iter().map(|range| {
+        .extend(gaps.places().into_iter().map(|range| {
             Diagnostic::error(crate::CHECKER_GAP, "Medusa could not check this value")
                 .at(Span::new(source, range))
                 .with_cause("This is a fault in Medusa, not in your program.")
@@ -453,7 +463,7 @@ struct Frame<'a, 'b, I> {
     outer_graph: Option<OuterBody>,
     function: Option<Node<'a>>,
     match_subject: Option<Node<'a>>,
-    comprehension_key: Option<Node<'a>>,
+    comprehension: Option<collections::Comprehension<'a>>,
     multiple: Option<multiple::Multiple<'a>>,
     path: values::Path<'a>,
 }
@@ -612,7 +622,12 @@ impl<'a, 'b> Body<'a, 'b> {
                                         );
                                     }
                                 }
-                                TypeState::Known(ty) => self.remember(node, ty),
+                                TypeState::Known(ty) => {
+                                    self.remember(node, ty);
+                                    if let Some(input) = self.inference_input(node) {
+                                        self.inference.alias(node.range(), input);
+                                    }
+                                }
                                 state => self.states.set(node, state),
                             }
                             self.remember_value(node, known);
@@ -672,11 +687,11 @@ impl<'a, 'b> Body<'a, 'b> {
                                 },
                             );
                         } else if !has_syntax_error(node, self.syntax_errors) {
-                            self.checked.diagnostics.push(
+                            self.reject(
+                                node,
                                 Diagnostic::error("M2002", format!("Unknown name {name}"))
                                     .at(Span::new(self.source, node.range())),
                             );
-                            self.mark_failed(node);
                         }
                         self.states.expect(node);
                         let binding = self.origins.get(&node.id()).map(|name| name.range().start);
@@ -786,9 +801,14 @@ impl<'a, 'b> Body<'a, 'b> {
                             self.begin_join(node, entry, expected.as_ref());
                         }
                         let parent = levels.last();
-                        let comprehension_key = parent
-                            .filter(|frame| kind == Generator && frame.node.kind() == Pair)
-                            .and_then(|frame| nodes(frame.node).next());
+                        let comprehension = (kind == Generator).then(|| {
+                            collections::Comprehension::new(
+                                node,
+                                parent.map(|frame| frame.node),
+                                levels.iter().rev().nth(1).map(|frame| frame.node),
+                            )
+                        });
+                        let comprehension_key = comprehension.and_then(|parts| parts.key);
                         let match_suite =
                             kind == Suite && parent.is_some_and(|frame| frame.node.kind() == Match);
                         let match_subject = match kind {
@@ -930,7 +950,7 @@ impl<'a, 'b> Body<'a, 'b> {
                             outer_graph,
                             function,
                             match_subject,
-                            comprehension_key,
+                            comprehension,
                             multiple,
                             path: values::Path::new(node, entry, self, match_suite, guard_miss),
                         });
@@ -949,7 +969,19 @@ impl<'a, 'b> Body<'a, 'b> {
                     self.block = block;
                 }
                 let inputs = self.open_inputs([iterable]);
-                let state = if !inputs.is_empty()
+                let item = if frame.node.kind() == NodeKind::For
+                    && let Some(input) = self.inference_input(iterable)
+                    && self.inference.has_form(input)
+                {
+                    self.inference
+                        .read_dictionary_key(input)
+                        .or_else(|| self.inference.read_element(input).map(TypeState::Open))
+                } else {
+                    None
+                };
+                let state = if let Some(item) = item {
+                    item
+                } else if !inputs.is_empty()
                     && indexing::as_range(iterable).is_none()
                     && !self.open_iterable_refused(iterable)
                 {
@@ -962,6 +994,10 @@ impl<'a, 'b> Body<'a, 'b> {
                     && let Some(range) = indexing::as_range(iterable)
                 {
                     self.remember_range_default(pattern.target, range);
+                }
+                if frame.node.kind() == NodeKind::Clause {
+                    frame.path.start_iteration(self);
+                    self.block = frame.path.end.unwrap_or_else(|| self.graph.detached());
                 }
                 self.bind_pattern(pattern.target, state);
             }
@@ -1059,15 +1095,17 @@ impl<'a, 'b> Body<'a, 'b> {
                                 .last()
                                 .is_some_and(|parent| parent.node.kind() == Brackets)
                         {
-                            if !has_syntax_error(frame.node, self.syntax_errors)
-                                && !nodes(frame.node).any(|value| self.has_failure(value))
-                            {
+                            let cause = if has_syntax_error(frame.node, self.syntax_errors) {
+                                Failure::Syntax
+                            } else if let Some(cause) = self.failed_operand(nodes(frame.node)) {
+                                cause
+                            } else {
                                 self.index_error(
                                     frame.node.range(),
                                     "An index cannot begin with write".to_owned(),
-                                );
-                            }
-                            self.mark_failed(frame.node);
+                                )
+                            };
+                            self.mark_failed(frame.node, cause);
                         } else if kind == Range {
                             let state = self.finish_range(frame.node, iterated);
                             self.states.set(frame.node, state);
@@ -1082,7 +1120,7 @@ impl<'a, 'b> Body<'a, 'b> {
                                 frame.expected.as_ref(),
                                 postfix,
                                 reachable,
-                                frame.comprehension_key,
+                                frame.comprehension,
                             );
                         }
                         self.save_callable_expression(frame.node);
@@ -1112,6 +1150,9 @@ impl<'a, 'b> Body<'a, 'b> {
                         end = Some(outer.block);
                     }
                     if let Some(parent) = levels.last_mut() {
+                        if parent.node.kind() == NodeKind::Generator && kind == NodeKind::Clause {
+                            parent.path.take_iterations(&mut frame.path);
+                        }
                         parent.path.completed(self, parent.node, frame.node, end);
                     }
                 }
@@ -1391,6 +1432,18 @@ impl<'a, 'b> Body<'a, 'b> {
         self.observe_expression(node);
     }
 
+    /// Read the original open value even after its type became known.
+    fn inference_input(&self, node: Node<'_>) -> Option<Pending> {
+        match self.states.at(node) {
+            TypeState::Open(input) => Some(input),
+            TypeState::Known(_) => self.inference.alias_at(node.range()).or_else(|| {
+                let origin = self.origins.get(&node.id())?;
+                self.inference.alias_at(origin.range())
+            }),
+            _ => None,
+        }
+    }
+
     fn observe_expression(&mut self, node: Node<'_>) {
         if matches!(node.kind(), NodeKind::Name | NodeKind::Literal)
             && self.literals.site(node).is_none()
@@ -1415,10 +1468,32 @@ impl<'a, 'b> Body<'a, 'b> {
         })
     }
 
-    fn mark_failed(&mut self, node: Node<'_>) {
-        if !self.has_failure(node) {
-            self.states.set(node, TypeState::UNCLASSIFIED_FAILURE);
+    fn failure(&self, node: Node<'_>) -> Option<Failure> {
+        match self.type_state(node) {
+            TypeState::Failed(cause) => Some(cause),
+            _ if has_syntax_error(node, self.syntax_errors) => Some(Failure::Syntax),
+            _ => None,
         }
+    }
+
+    fn mark_failed(&mut self, node: Node<'_>, cause: Failure) {
+        if !self.has_failure(node) {
+            self.states.set(node, TypeState::Failed(cause));
+        }
+    }
+
+    fn report_error(&mut self, error: Diagnostic) -> Failure {
+        crate::states::report_error(self.checked, error)
+    }
+
+    fn reject(&mut self, node: Node<'_>, error: Diagnostic) {
+        let cause = self.report_error(error);
+        self.mark_failed(node, cause);
+    }
+
+    fn carry_failure(&mut self, node: Node<'_>, from: Node<'_>) {
+        let cause = self.failure(from).unwrap_or(Failure::Unreported);
+        self.mark_failed(node, cause);
     }
 
     fn place_answer(&mut self, node: Node<'_>, answer: CheckResult) -> Option<ValueType> {
@@ -1479,7 +1554,7 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         self.reject_non_value(head, kind);
         if form.id() != head.id() {
-            self.mark_failed(form);
+            self.carry_failure(form, head);
         }
         true
     }
@@ -1500,8 +1575,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 error = error.with_help(format!("Call it to make one, such as {name}(...)."));
             }
         }
-        self.checked.diagnostics.push(error);
-        self.mark_failed(node);
+        self.reject(node, error);
     }
 
     fn type_union_head(&self, node: Node<'a>) -> Option<Node<'a>> {
@@ -1589,7 +1663,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 let position = TypePosition::argument(direct.then_some(name), i, item);
                 self.check_type_position(item, position);
                 if self.has_failure(item) {
-                    self.mark_failed(group);
+                    self.carry_failure(group, item);
                 }
             }
         }
@@ -1601,7 +1675,7 @@ impl<'a, 'b> Body<'a, 'b> {
     }
 
     fn check_type_position(&mut self, annotation: Node<'a>, position: TypePosition) {
-        let mut failed = false;
+        let mut failed = None;
         self.states.set(annotation, TypeState::NoValue);
         for (node, position) in type_positions(annotation, position) {
             if has_syntax_error(node, self.syntax_errors) {
@@ -1614,7 +1688,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     && !self.headers.contains_key(name)))
                 && self.report_later_type(node, position == TypePosition::Placement)
             {
-                failed = true;
+                failed = self.failure(node);
                 continue;
             }
             let local = self.local(name);
@@ -1652,12 +1726,12 @@ impl<'a, 'b> Body<'a, 'b> {
             } else {
                 None
             };
-            self.checked.diagnostics.extend(diagnostic);
-            self.mark_failed(node);
-            failed = true;
+            let cause = diagnostic.map_or(Failure::Declaration, |error| self.report_error(error));
+            self.mark_failed(node, cause);
+            failed = Some(cause);
         }
-        if failed {
-            self.mark_failed(annotation);
+        if let Some(cause) = failed {
+            self.mark_failed(annotation, cause);
         }
     }
 
@@ -1665,10 +1739,12 @@ impl<'a, 'b> Body<'a, 'b> {
         let Some(diagnostic) = crate::availability::later_type(self.source, node, placement) else {
             return false;
         };
-        if !has_syntax_error(node, self.syntax_errors) {
-            self.checked.diagnostics.push(diagnostic);
-        }
-        self.mark_failed(node);
+        let cause = if has_syntax_error(node, self.syntax_errors) {
+            Failure::Syntax
+        } else {
+            self.report_error(diagnostic)
+        };
+        self.mark_failed(node, cause);
         true
     }
 
@@ -1683,8 +1759,14 @@ impl<'a, 'b> Body<'a, 'b> {
         expected: Option<&context::Expected>,
         postfix: Option<ValueType>,
         reachable: bool,
-        comprehension_key: Option<Node<'a>>,
+        comprehension: Option<collections::Comprehension<'a>>,
     ) {
+        if matches!(
+            node.kind(),
+            NodeKind::Field | NodeKind::Constant | NodeKind::Parameter
+        ) {
+            self.abandon_damaged_initializer(node);
+        }
         if (node.kind() == NodeKind::Assignment || bind_after.is_some())
             && has_syntax_error(node, self.syntax_errors)
         {
@@ -1780,6 +1862,9 @@ impl<'a, 'b> Body<'a, 'b> {
                     if let TypeState::Open(pending) = self.states.at(value) {
                         self.remember_pending(node, pending);
                     }
+                    if let Some(input) = self.inference_input(value) {
+                        self.inference.alias(node.range(), input);
+                    }
                 } else if !(values::list_rejecting_prefix(node)
                     && self.open_list_shape(value).is_some())
                     && self.defer_value(node, [value], move |body| {
@@ -1849,7 +1934,9 @@ impl<'a, 'b> Body<'a, 'b> {
             | NodeKind::Set
             | NodeKind::Tuple
             | NodeKind::Dict => self.finish_value(node, expected),
-            NodeKind::Generator => self.finish_generator(node, comprehension_key, expected),
+            NodeKind::Generator => {
+                self.finish_generator(node, comprehension.expect("generator frame"), expected)
+            }
             NodeKind::If | NodeKind::ElseIf | NodeKind::While => {
                 if let Some(condition) = nodes(node).next() {
                     self.check_condition(condition);
@@ -1857,7 +1944,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 None
             }
             NodeKind::Arm | NodeKind::Clause => {
-                if let Some(condition) = conditions::guard(node) {
+                for condition in conditions::guards(node) {
                     self.check_condition(condition);
                 }
                 None
@@ -1899,6 +1986,15 @@ impl<'a, 'b> Body<'a, 'b> {
         };
         if let Some(ty) = ty {
             self.remember(node, ty);
+            if node.kind() == NodeKind::List
+                && let Some(generator) = nodes(node)
+                    .next()
+                    .filter(|part| part.kind() == NodeKind::Generator)
+                && let Some(source) = collections::passthrough_source(generator)
+                && let Some(input) = self.inference_input(source)
+            {
+                self.inference.alias(node.range(), input);
+            }
         } else {
             self.inherit_undecided(node);
         }
@@ -1934,6 +2030,9 @@ impl<'a, 'b> Body<'a, 'b> {
                 nodes(node).next().is_some_and(|first| self.never(first))
             }
             Comparison => nodes(node).take(2).any(|value| self.never(value)),
+            Pair if collections::dictionary_generator(node).is_some() => {
+                collections::dictionary_generator(node).is_some_and(|value| self.never(value))
+            }
             Paren | Prefix | Binary | Chain | List | Tuple | Set | Dict | Pair | Step
             | Arguments | Argument | Brackets => nodes(node).any(|value| self.never(value)),
             _ => false,
@@ -1973,6 +2072,11 @@ impl<'a, 'b> Body<'a, 'b> {
         node: Node<'a>,
         expected: Option<&context::Expected>,
     ) -> Option<ValueType> {
+        if matches!(node.kind(), NodeKind::List | NodeKind::Set | NodeKind::Dict)
+            && let TypeState::Open(input) = self.states.at(node)
+        {
+            return self.inference.known(input);
+        }
         let values: Vec<_> = match node.kind() {
             NodeKind::Match => conditions::match_values(node).collect(),
             NodeKind::Dict => collections::dictionary_operands(node).collect(),
@@ -1982,7 +2086,7 @@ impl<'a, 'b> Body<'a, 'b> {
             && self.open_list_shape(*test).is_some()
             && !self.require_bool(*test)
         {
-            self.mark_failed(node);
+            self.carry_failure(node, *test);
             return None;
         }
         if let Some(expected) = expected
@@ -2022,10 +2126,15 @@ impl<'a, 'b> Body<'a, 'b> {
         {
             self.hold_peer_literals(values.iter().copied(), module);
         }
-        if self.list_shape_conflict(node, expected, &values) {
-            return None;
+        // A bracketed comprehension checks the generated items, not the generator as a peer.
+        let comprehension = matches!(node.kind(), NodeKind::List | NodeKind::Set | NodeKind::Dict)
+            && matches!(values.as_slice(), [generator] if generator.kind() == NodeKind::Generator);
+        if !comprehension {
+            if self.list_shape_conflict(node, expected, &values) {
+                return None;
+            }
+            self.constrain_value_items(node, expected, &values);
         }
-        self.constrain_value_items(node, expected, &values);
         let peers = match node.kind() {
             NodeKind::Conditional if values.len() == 3 => {
                 if matches!(
@@ -2044,7 +2153,31 @@ impl<'a, 'b> Body<'a, 'b> {
             self.remember_pending(node, list);
             return None;
         }
-        if self.open_generator_list(node, expected, &values) {
+        if node.kind() == NodeKind::List
+            && let [generator] = &*values
+            && generator.kind() == NodeKind::Generator
+            && matches!(self.type_state(*generator), TypeState::Open(_))
+            && let Some(source) = collections::passthrough_source(*generator)
+            && let TypeState::Open(input) = self.type_state(source)
+            && let Some(reader) = self.inference.list_reader(input)
+        {
+            self.remember_pending(node, reader);
+            return None;
+        }
+        // A generated item with a form of its own can be used like a literal item.
+        // A bare deferred read is not a link back through a filtered comprehension.
+        if node.kind() == NodeKind::List
+            && let [generator] = &*values
+            && generator.kind() == NodeKind::Generator
+            && let TypeState::Open(output) = self.type_state(*generator)
+            && let Some(crate::inference::Shape::Generator(TypeState::Open(item))) =
+                self.inference.shape(output)
+            && self.inference.has_form(*item)
+            && let Some(value) = nodes(*generator).next()
+        {
+            let list = self.inference.list_literal(node);
+            self.remember_pending(node, list);
+            self.element_evidence(list, value);
             return None;
         }
         if self.open_list_literal(node, expected, &values) {
@@ -2052,7 +2185,11 @@ impl<'a, 'b> Body<'a, 'b> {
         }
         let shape = self
             .open_collection_shape(node, &values)
-            .or_else(|| self.join_value_parts(&peers));
+            .or_else(|| self.join_value_parts(&peers))
+            .or_else(|| {
+                (node.kind() == NodeKind::Dict)
+                    .then_some(crate::inference::Shape::DictionaryLiteral)
+            });
         let late_expected = expected.cloned();
         let peer_clash = match node.kind() {
             NodeKind::Conditional => matches!(values.as_slice(), [first, test, last]
@@ -2102,16 +2239,21 @@ impl<'a, 'b> Body<'a, 'b> {
             }),
             _ => return,
         };
+        use context::ExpectedFrom::{Peer, Place};
         let context = match inherited {
-            Some(ty) => Some((ty, expected.and_then(|expected| expected.origin.clone()))),
+            Some(ty) => Some((
+                ty,
+                expected.and_then(|expected| expected.origin.clone()),
+                Place,
+            )),
             None => peers.clone().find_map(|peer| match self.type_state(peer) {
-                TypeState::Known(ty) => Some((ty, Some(peer.range()))),
+                TypeState::Known(ty) => Some((ty, Some(peer.range()), Peer)),
                 _ => None,
             }),
         };
-        if let Some((ty, origin)) = context {
+        if let Some((ty, origin, from)) = context {
             for value in &mut peers {
-                self.apply_list_context(value, &ty, origin.clone());
+                self.apply_value_evidence(value, &ty, origin.clone(), from);
             }
         }
     }
@@ -2148,7 +2290,7 @@ impl<'a, 'b> Body<'a, 'b> {
         if value_name(name.text()) != ValueName::Invalid {
             return true;
         }
-        self.checked.diagnostics.push(
+        let cause = self.report_error(
             Diagnostic::error("M2005", format!("Invalid binding name {}", name.text()))
                 .at(Span::new(self.source, name.range())),
         );
@@ -2157,7 +2299,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 origin: Some(name),
                 type_origin: None,
                 kind: BindingKind::Fixed,
-                state: TypeState::UNCLASSIFIED_FAILURE,
+                state: TypeState::Failed(cause),
                 known: None,
                 callable: None,
             });
@@ -2190,7 +2332,7 @@ impl<'a, 'b> Body<'a, 'b> {
                     known: self.known_value(rhs),
                     callable: None,
                     converted: false,
-                    failed: false,
+                    failure: None,
                     never: false,
                     empty_list: false,
                     site: Some(rhs.range()),
@@ -2204,7 +2346,7 @@ impl<'a, 'b> Body<'a, 'b> {
             _ => None,
         });
         let value = multiple::Part::Direct(rhs).value(self, expected.as_ref());
-        if self.local(name.text()).is_none() && !value.failed {
+        if self.local(name.text()).is_none() && value.failure.is_none() {
             self.remember_binding_default(name, rhs);
         }
         self.assign_value(name, kind, value);
@@ -2230,13 +2372,14 @@ impl<'a, 'b> Body<'a, 'b> {
             known,
             callable,
             pending,
-            failed,
+            failure,
             never,
             converted,
             empty_list,
             site,
             later,
         } = value;
+        let failed = failure.is_some();
         if let Some(scope) = scope {
             let binding = &self.scopes[scope][spelling];
             let previous = binding.state.clone();
@@ -2255,14 +2398,24 @@ impl<'a, 'b> Body<'a, 'b> {
                 binding.type_origin.or(binding.origin)
             };
             let retyping = can_retype && converted && !failed;
+            if !retyping
+                && let Some(input) = prior.or_else(|| self.inference.alias_at(origin?.range()))
+            {
+                self.inference.write_to(name.range(), input);
+            }
             let mut write_later = None;
             if !failed && !retyping {
                 let prior_open = prior.filter(|&pending| self.inference.known(pending).is_none());
                 let value_open = pending
                     .filter(|&pending| ty.is_none() && self.inference.known(pending).is_none());
-                if let Some(list) =
-                    prior_open.filter(|&pending| self.inference.is_open_list(pending))
-                {
+                if let Some(list) = prior_open.filter(|&pending| {
+                    self.inference.is_open_list(pending)
+                        || self.inference.collection_kind(pending).is_some()
+                        || matches!(
+                            self.inference.shape(pending),
+                            Some(crate::inference::Shape::Slice(..))
+                        )
+                }) {
                     if let Some(actual) = ty.as_ref().filter(|_| !empty_list) {
                         if let Some(shape) = self.open_list_clash(list, actual) {
                             self.inference.report_type_error(list);
@@ -2278,7 +2431,12 @@ impl<'a, 'b> Body<'a, 'b> {
                             );
                             return;
                         }
-                        self.apply_open_context(list, actual, site.unwrap_or_else(|| name.range()));
+                        self.apply_open_context(
+                            list,
+                            actual,
+                            site.unwrap_or_else(|| name.range()),
+                            context::ExpectedFrom::Place,
+                        );
                         if let Some(expected) = self.inference.known(list) {
                             match self.place_rule(actual, &expected, false) {
                                 rules::Rule::Local => {}
@@ -2431,6 +2589,15 @@ impl<'a, 'b> Body<'a, 'b> {
             .get(spelling)
             .is_some_and(|header| header.constant)
         {
+            if !failed
+                && !never
+                && !converted
+                && let Some(input) = site
+                    .clone()
+                    .and_then(|range| self.inference.alias_at(range))
+            {
+                self.inference.alias(name.range(), input);
+            }
             self.declare(
                 name,
                 kind,
@@ -2445,8 +2612,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 .last_mut()
                 .and_then(|scope| scope.get_mut(spelling))
             {
-                if failed {
-                    binding.state = TypeState::UNCLASSIFIED_FAILURE;
+                if let Some(cause) = failure {
+                    binding.state = TypeState::Failed(cause);
                 } else if never {
                     binding.state = TypeState::Never;
                 } else if let Some(pending) = pending {
@@ -2514,6 +2681,9 @@ impl<'a, 'b> Body<'a, 'b> {
         let TypeState::Open(pending) = self.states.at(receiver) else {
             return;
         };
+        if self.inference.known(pending).is_some() {
+            return;
+        }
         let Some(member) = words(operation)
             .next()
             .filter(|word| operation.kind() == NodeKind::Member && word.text() == "append")
@@ -2526,6 +2696,15 @@ impl<'a, 'b> Body<'a, 'b> {
         else {
             return;
         };
+        if self.has_failure(arguments)
+            && matches!(
+                self.inference.shape(pending),
+                Some(crate::inference::Shape::Slice(..))
+            )
+        {
+            self.inference.report_type_error(pending);
+            return;
+        }
         // Only a list takes evidence. Another value with a known head has its own message.
         if self
             .inference
@@ -2544,8 +2723,8 @@ impl<'a, 'b> Body<'a, 'b> {
             return;
         };
         self.element_evidence(pending, evidence);
-        if self.inference.failed(pending) {
-            self.mark_failed(node);
+        if let Some(cause) = self.inference.failure(pending) {
+            self.mark_failed(node, cause);
         }
     }
 
@@ -2554,7 +2733,7 @@ impl<'a, 'b> Body<'a, 'b> {
             self.inference.list_may_need(receiver, module);
             return;
         }
-        let failed = self.has_failure(value);
+        let failure = self.failure(value);
         let input = match self.type_state(value) {
             TypeState::Open(pending) => Some(pending),
             _ => None,
@@ -2562,7 +2741,10 @@ impl<'a, 'b> Body<'a, 'b> {
         let empty = value.kind() == NodeKind::List
             && nodes(value).next().is_none()
             && !matches!(self.type_state(value), TypeState::Known(_));
-        if !failed && (empty || input.is_some()) && self.inference.nest(receiver, input, value) {
+        if failure.is_none()
+            && (empty || input.is_some())
+            && self.inference.nest(receiver, input, value)
+        {
             if empty && let Some(element) = self.inference.element(receiver) {
                 self.remember_pending(value, element);
             }
@@ -2575,7 +2757,7 @@ impl<'a, 'b> Body<'a, 'b> {
                 TypeState::Known(ty) => Some(ty),
                 _ => None,
             };
-            self.constrain_element(receiver, value, ty, failed);
+            self.constrain_element(receiver, value, ty, failure);
         }
     }
 
@@ -2584,16 +2766,19 @@ impl<'a, 'b> Body<'a, 'b> {
         receiver: Pending,
         value: Node<'a>,
         ty: Option<ValueType>,
-        failed: bool,
+        failure: Option<Failure>,
     ) {
-        if !failed && let Some(ty) = &ty {
+        if failure.is_none()
+            && let Some(ty) = &ty
+        {
             if let Some(shape) = self.inference.stored_element(receiver) {
-                self.apply_open_context(shape, ty, value.range());
+                // This argument supplies the contract of the list's existing item.
+                self.apply_open_context(shape, ty, value.range(), context::ExpectedFrom::Place);
             }
             if (self.types.is_option(ty) || self.types.is_union(ty))
                 && let Some(element) = self.inference.element(receiver)
             {
-                self.apply_open_context(element, ty, value.range());
+                self.apply_open_context(element, ty, value.range(), context::ExpectedFrom::Place);
                 if let Some(expected) = self.inference.known(element)
                     && matches!(self.place_rule(ty, &expected, false), rules::Rule::Later(_))
                 {
@@ -2602,7 +2787,7 @@ impl<'a, 'b> Body<'a, 'b> {
             }
         }
         self.inference
-            .constrain(receiver, value, ty, failed, self.source, self.checked);
+            .constrain(receiver, value, ty, failure, self.source, self.checked);
     }
 
     fn hint_list_input(&mut self, value: Node<'_>, module: &'static str) {

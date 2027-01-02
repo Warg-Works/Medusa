@@ -201,6 +201,9 @@ impl<'a> Body<'a, '_> {
                 positional.next()
             };
             if parameter.is_none()
+                || (argument.kind() == NodeKind::Argument
+                    && parameter
+                        .is_some_and(|parameter| parameter.passing == Passing::PositionalOnly))
                 || parameter.is_some_and(|parameter| {
                     super::argument_value(argument)
                         .and_then(|value| self.open_list_shape(value))
@@ -287,14 +290,14 @@ impl<'a> Body<'a, '_> {
                 Some(Rule::Later(module)) => self.leave_to(chain, module),
                 _ => {
                     self.report_list_operands([a]);
-                    self.argument_type_error(
+                    let cause = self.argument_type_error(
                         a,
                         Some("values"),
                         ArgumentExpected::Description("a collection of ordered values"),
                         &ty,
                         None,
                     );
-                    self.mark_failed(chain);
+                    self.mark_failed(chain, cause);
                 }
             }
             return None;
@@ -313,14 +316,14 @@ impl<'a> Body<'a, '_> {
         match self.ordering_rule("<", &first, &actual) {
             Rule::Local if self.types.same(first, actual) => return Some(first),
             Rule::Local => {
-                self.argument_type_error(
+                let cause = self.argument_type_error(
                     b,
                     Some("b"),
                     ArgumentExpected::Type(&first),
                     &actual,
                     None,
                 );
-                self.mark_failed(chain);
+                self.mark_failed(chain, cause);
             }
             Rule::Later(module) => {
                 self.leave_to(chain, module);
@@ -334,14 +337,14 @@ impl<'a> Body<'a, '_> {
                         (b, "b", &actual)
                     };
                 self.report_list_operands([a, b]);
-                self.argument_type_error(
+                let cause = self.argument_type_error(
                     argument,
                     Some(name),
                     ArgumentExpected::Description("an ordered value of the same type"),
                     ty,
                     None,
                 );
-                self.mark_failed(chain);
+                self.mark_failed(chain, cause);
             }
         }
         None

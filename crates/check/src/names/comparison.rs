@@ -127,11 +127,24 @@ impl<'a> Body<'a, '_> {
         let membership = matches!(operator.first.text(), "in" | "not");
         if matches!(operator.first.text(), "==" | "!=") {
             match (self.type_state(left), self.type_state(right)) {
+                (a @ TypeState::Open(_), b @ TypeState::Open(_)) => {
+                    self.agree_value_parts(a, b, right.range());
+                }
                 (TypeState::Known(ty), TypeState::Open(_)) => {
-                    self.apply_list_context(right, &ty, Some(left.range()));
+                    self.apply_value_evidence(
+                        right,
+                        &ty,
+                        Some(left.range()),
+                        super::context::ExpectedFrom::Peer,
+                    );
                 }
                 (TypeState::Open(_), TypeState::Known(ty)) => {
-                    self.apply_list_context(left, &ty, Some(right.range()));
+                    self.apply_value_evidence(
+                        left,
+                        &ty,
+                        Some(right.range()),
+                        super::context::ExpectedFrom::Peer,
+                    );
                 }
                 _ => {}
             }
@@ -225,8 +238,8 @@ impl<'a> Body<'a, '_> {
                 return false;
             };
         self.report_list_operands(values);
-        self.value_operator_type_error(operator, expected, (left, a), (right, b));
-        self.mark_failed(expression);
+        let cause = self.value_operator_type_error(operator, expected, (left, a), (right, b));
+        self.mark_failed(expression, cause);
         true
     }
 
@@ -366,8 +379,9 @@ impl<'a> Body<'a, '_> {
                     && (self.type_view(&a).wrapper.is_some()
                         || self.type_view(&b).wrapper.is_some()) =>
             {
-                self.operator_type_error(operator, "compatible comparable operands", &a, &b);
-                self.mark_failed(expression);
+                let cause =
+                    self.operator_type_error(operator, "compatible comparable operands", &a, &b);
+                self.mark_failed(expression, cause);
                 return false;
             }
             _ => {}
@@ -380,8 +394,8 @@ impl<'a> Body<'a, '_> {
             && self.types.list_element(&a).is_some()
             && self.types.list_element(&b).is_some()
         {
-            self.operator_type_error(operator, "lists of the same type", &a, &b);
-            self.mark_failed(expression);
+            let cause = self.operator_type_error(operator, "lists of the same type", &a, &b);
+            self.mark_failed(expression, cause);
             return false;
         }
         let Some(peer) = self.peer_type([left, right]) else {
@@ -396,11 +410,11 @@ impl<'a> Body<'a, '_> {
         if integer_type(&a).is_some() && integer_type(&b).is_some() {
             return true;
         }
-        if numeric(&a) && numeric(&b) {
+        let cause = if numeric(&a) && numeric(&b) {
             if common_type(&arithmetic_input(&a), &arithmetic_input(&b)).is_some() {
                 return true;
             }
-            self.promotion_error("Comparing", operator, Some(left), right, &a, &b);
+            self.promotion_error("Comparing", operator, Some(left), right, &a, &b)
         } else if a == ValueType::BOOL || b == ValueType::BOOL {
             if a == b && matches!(op, "==" | "!=") {
                 return true;
@@ -410,23 +424,23 @@ impl<'a> Body<'a, '_> {
                 "compatible operands (bool supports only == and !=)",
                 &a,
                 &b,
-            );
+            )
         } else if numeric(&a) != numeric(&b) {
-            self.operator_type_error(operator, "compatible numeric operands", &a, &b);
+            self.operator_type_error(operator, "compatible numeric operands", &a, &b)
         } else if a == ValueType::CHAR || b == ValueType::CHAR {
             if a == b {
                 return true;
             }
-            self.operator_type_error(operator, "two char operands", &a, &b);
+            self.operator_type_error(operator, "two char operands", &a, &b)
         } else if ordering {
             if self.ordering_rule(op, &a, &b) == Rule::Local {
                 return true;
             }
-            self.operator_type_error(operator, "compatible ordered operands", &a, &b);
+            self.operator_type_error(operator, "compatible ordered operands", &a, &b)
         } else {
             return false;
-        }
-        self.mark_failed(expression);
+        };
+        self.mark_failed(expression, cause);
         false
     }
 }

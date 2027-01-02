@@ -495,7 +495,7 @@ impl<'a> Body<'a, '_> {
                 return self.type_state(node).answer();
             }
         }
-        self.type_with_contract(node, Some(peer))
+        self.type_with_expected(node, Some(peer), super::context::ExpectedFrom::Peer)
     }
 
     pub(super) fn select_literal(&mut self, node: Node<'_>, expected: &Expected) {
@@ -598,12 +598,12 @@ impl<'a> Body<'a, '_> {
             } else {
                 literal_error(self.source, site, &self.types.display(&ty))
             };
-            self.checked.diagnostics.push(diagnostic);
-            self.mark_failed(node);
+            let cause = self.report_error(diagnostic);
+            self.mark_failed(node, cause);
             self.states.set_site(
                 StateSite::Literal(start),
                 token_range,
-                TypeState::UNCLASSIFIED_FAILURE,
+                TypeState::Failed(cause),
             );
         }
         fits
@@ -623,11 +623,11 @@ impl<'a> Body<'a, '_> {
                         .at(Span::new(self.source, operator.range())),
                     None => literal_error(self.source, site, ty),
                 };
-                self.checked.diagnostics.push(diagnostic);
+                let cause = crate::states::report_error(self.checked, diagnostic);
                 self.states.set_site(
                     StateSite::Literal(start),
                     site.token.range(),
-                    TypeState::UNCLASSIFIED_FAILURE,
+                    TypeState::Failed(cause),
                 );
             }
         }

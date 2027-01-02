@@ -2,7 +2,7 @@
 
 use super::{
     BindingKind, Body, annotated_value, child,
-    context::{damaged_result, function_values},
+    context::{ExpectedFrom, damaged_result, function_values},
     file_function, nodes, tokens, words,
 };
 use crate::states::{CheckResult, TypeState};
@@ -277,8 +277,7 @@ impl<'a> Body<'a, '_> {
             },
         );
         if !pure {
-            self.mark_failed(value);
-            self.default_error(
+            let cause = self.default_error(
                 name,
                 annotation,
                 value,
@@ -287,6 +286,7 @@ impl<'a> Body<'a, '_> {
                     name.text()
                 ),
             );
+            self.mark_failed(value, cause);
             return;
         }
         if let Some(expected) = self.types.annotation(annotation)
@@ -313,8 +313,39 @@ impl<'a> Body<'a, '_> {
         expected: &ValueType,
         origin: Option<Range<u32>>,
     ) {
+        self.apply_value_evidence(node, expected, origin, ExpectedFrom::Place);
+    }
+
+    pub(super) fn apply_value_evidence(
+        &mut self,
+        node: Node<'_>,
+        expected: &ValueType,
+        origin: Option<Range<u32>>,
+        from: ExpectedFrom,
+    ) {
         if let TypeState::Open(pending) = self.type_state(node) {
-            self.apply_open_context(pending, expected, origin.unwrap_or_else(|| node.range()));
+            let site = match from {
+                // The argument is the evidence, not the parameter's declaration.
+                ExpectedFrom::Place => node.range(),
+                ExpectedFrom::Peer => origin.unwrap_or_else(|| node.range()),
+            };
+            self.apply_open_context(pending, expected, site, from);
+        }
+    }
+
+    fn collection_peer(&self, ty: &ValueType) -> bool {
+        self.types.list_element(ty).is_some()
+            || self.types.has_head(ty, "set")
+            || self.types.dictionary_parts(ty).is_some()
+    }
+
+    /// A wider place can supply an item type only if it has a single collection form.
+    fn exact_item_contract(&self, ty: ValueType) -> Option<ValueType> {
+        use crate::types::RuleParts;
+        match self.types.rule_parts(&ty) {
+            RuleParts::Plain if self.types.refinement_base(&ty).is_none() => Some(ty),
+            RuleParts::Option(item) if self.collection_peer(&item) => Some(item),
+            _ => None,
         }
     }
 
@@ -323,20 +354,52 @@ impl<'a> Body<'a, '_> {
         input: crate::inference::Pending,
         expected: &ValueType,
         place: Range<u32>,
+        from: ExpectedFrom,
     ) {
         use crate::inference::Shape;
         let mut work = vec![(input, *expected)];
         let mut seen = HashSet::new();
         while let Some((input, ty)) = work.pop() {
-            if !seen.insert((input, self.types.canonical(ty))) {
+            if self.inference.known(input).is_some()
+                || !seen.insert((input, self.types.canonical(ty)))
+            {
                 continue;
             }
-            let wrapped = self.wrapped_list_contract(input, &ty);
-            if let Some(element) = self.types.list_element(wrapped.as_ref().unwrap_or(&ty)) {
+            if let Some(Shape::DictionaryKey(owner)) = self.inference.shape(input) {
+                if from == ExpectedFrom::Place
+                    && let Some(ty) = self.exact_item_contract(ty)
+                {
+                    self.inference
+                        .give_dictionary_key(*owner, ty, place.clone());
+                }
+                continue;
+            }
+            if (from == ExpectedFrom::Place || self.collection_peer(&ty))
+                && let Some(owner) = self
+                    .inference
+                    .contextual_element_owner(input)
+                    .or_else(|| self.inference.element_owner(input))
+            {
+                if let Some(ty) = self.exact_item_contract(ty) {
+                    self.inference.supply_element(owner, ty, place.clone());
+                }
+                continue;
+            }
+            let ty = if from == ExpectedFrom::Place {
+                self.wrapped_collection_contract(input, &ty).unwrap_or(ty)
+            } else {
+                ty
+            };
+            if self.inference.collection_kind(input).is_some() {
+                self.inference
+                    .give_collection_context(input, ty, place.clone());
+                continue;
+            }
+            if let Some(element) = self.types.list_element(&ty) {
                 if let Some(item) = self.inference.stored_element(input) {
                     work.push((item, element));
                 } else if self.inference.shape(input).is_none() {
-                    self.inference.give_element(input, element, place.clone());
+                    self.inference.supply_element(input, element, place.clone());
                 }
             }
             if let Some(shape) = self.inference.shape(input) {
@@ -352,46 +415,57 @@ impl<'a> Body<'a, '_> {
                             ));
                         }
                     }
-                    Shape::Dict(_, TypeState::Open(value)) => {
-                        if let Some((_, ty)) = super::indexing::dictionary(self.types, &ty) {
+                    Shape::Dict(_, TypeState::Open(value), true) => {
+                        if let Some((_, ty)) = self.types.dictionary_parts(&ty) {
                             work.push((*value, ty));
                         }
                     }
+                    Shape::Items(head, items, true) => {
+                        if let Some(ty) = self.types.applied_part(&ty, head, 0) {
+                            work.extend(items.iter().filter_map(|item| match item {
+                                TypeState::Open(item) => Some((*item, ty)),
+                                _ => None,
+                            }));
+                        }
+                    }
                     Shape::Value(TypeState::Open(value)) => work.push((*value, ty)),
+                    Shape::Slice(TypeState::Open(item), _) => {
+                        if let Some(ty) = self.types.applied_part(&ty, "slice", 0) {
+                            work.push((*item, ty));
+                        }
+                    }
                     _ => {}
                 }
             }
         }
     }
 
-    fn wrapped_list_contracts(
-        &self,
-        input: crate::inference::Pending,
-        ty: &ValueType,
-    ) -> impl Iterator<Item = ValueType> {
-        let targets = if self.inference.is_open_list(input)
-            && (self.types.is_option(ty) || self.types.is_union(ty))
-        {
-            self.types.literal_targets(ty)
-        } else {
-            Vec::new()
-        };
-        targets.into_iter().filter(move |target| {
-            self.types.list_element(target).is_some()
-                && self
-                    .inference
-                    .partial_type(input)
-                    .is_none_or(|shape| self.types.parts_can_match(shape, *target))
-        })
-    }
-
-    /// Infer from a wrapper only when it supplies one possible list type.
-    fn wrapped_list_contract(
+    /// The distinct collection forms can take a single matching part of a wider type.
+    fn wrapped_collection_contract(
         &self,
         input: crate::inference::Pending,
         ty: &ValueType,
     ) -> Option<ValueType> {
-        let mut contracts = self.wrapped_list_contracts(input, ty);
+        use crate::inference::{OpenItems, Shape};
+        if !self.types.is_option(ty) && !self.types.is_union(ty) {
+            return None;
+        }
+        let shape = self.inference.partial_type(input);
+        let mut contracts = self.types.literal_targets(ty).into_iter().filter(|target| {
+            let fits_head = match self.inference.collection_kind(input) {
+                Some(OpenItems::Set) => self.types.has_head(target, "set"),
+                Some(OpenItems::Dictionary(..)) => self.types.dictionary_parts(target).is_some(),
+                Some(OpenItems::Generator) => false,
+                None if matches!(self.inference.shape(input), Some(Shape::Slice(..))) => {
+                    self.types.has_head(target, "slice")
+                }
+                None if self.inference.is_open_list(input) => {
+                    self.types.list_element(target).is_some()
+                }
+                None => shape.is_some(),
+            };
+            fits_head && shape.is_none_or(|shape| self.types.parts_can_match(shape, *target))
+        });
         let first = contracts.next()?;
         contracts.next().is_none().then_some(first)
     }
@@ -439,6 +513,15 @@ impl<'a> Body<'a, '_> {
         node: Node<'a>,
         expected: Option<&ValueType>,
     ) -> CheckResult {
+        self.type_with_expected(node, expected, ExpectedFrom::Place)
+    }
+
+    pub(super) fn type_with_expected(
+        &mut self,
+        node: Node<'a>,
+        expected: Option<&ValueType>,
+        from: ExpectedFrom,
+    ) -> CheckResult {
         if self.has_failure(node) {
             return self.type_state(node).answer();
         }
@@ -453,7 +536,7 @@ impl<'a> Body<'a, '_> {
         {
             self.remember(node, ty);
         }
-        self.apply_list_context(node, expected, None);
+        self.apply_value_evidence(node, expected, None, from);
         if let TypeState::Known(ty) = self.type_state(node) {
             return Ok(self.fit_type(
                 node,
@@ -510,14 +593,14 @@ impl<'a> Body<'a, '_> {
         annotation: Node<'_>,
         value: Node<'_>,
         message: String,
-    ) {
-        self.checked.diagnostics.push(
+    ) -> crate::states::Failure {
+        self.report_error(
             Diagnostic::error("M2023", message)
                 .at(Span::new(self.source, value.range()))
                 .with_related(
                     format!("Parameter {}: {}", name.text(), annotation.text()),
                     Span::new(self.source, name.range()),
                 ),
-        );
+        )
     }
 }

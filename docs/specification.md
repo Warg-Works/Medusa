@@ -516,6 +516,10 @@ Decisions from D-33 on stand in files of their own:
 - [D-41](specification/decisions/D-41.md): A number takes its default at the end of its statement
 - [D-42](specification/decisions/D-42.md): A step may have any integer type
 - [D-43](specification/decisions/D-43.md): A gap in the checker is an internal fault, never a pass
+- [D-44](specification/decisions/D-44.md): A comprehension is a loop, and its item may never run
+- [D-45](specification/decisions/D-45.md): The first evidence decides an open item type, also through a value that passes the items on
+- [D-46](specification/decisions/D-46.md): A type that is found holds as if it were written, and only a use that allows one type decides it
+- [D-47](specification/decisions/D-47.md): A use decides each empty list inside a value on its own
 
 ### D-1 Infer routine facts, keep properties optional
 
@@ -1026,3 +1030,7 @@ Inside A the two largest risks come first: a thin program through Rust, C++, MLI
 | 2027-01-01 | Added D-41: a number without a context takes its default type at the end of its statement, and later uses do not change it (1.2.3, 2.10). An empty list can also be settled as a part of a tuple, a dictionary or another value (2.10). | Planning of M26: the two clauses left open which of them holds |
 | 2027-01-01 | Added D-42: the step of a range may have any integer type, and a literal step does not take its type from the bounds (1.7.1). | The quality check of M26: an older test and the plan read 1.7.1 differently |
 | 2027-01-01 | Added D-43: a value that `check` cannot decide is an internal fault with M9002 and exit status 3, in every build. Two planted faults test it. | The second review of M26: a released `medusa` passed wrong programs in silence |
+| 2027-01-01 | Added D-44: a comprehension is a loop, so the code behind it is reachable even when its item never completes, and such an item gives no element type (1.16). | The third review of M26: a missing `return` behind such a comprehension passed |
+| 2027-01-01 | Added D-45: when two uses of an open list disagree, the first one decides, also through a loop variable, a slice, a copy or a plain comprehension (2.10). | Two tests of M27 blamed different lines of the same program |
+| 2027-01-01 | Added D-46: a type that is found holds as if it were written, and only a use that allows exactly one type decides it (2.10). | The quality check and the review of M27: right programs were refused because of `a == 1` or `k: int? = a` |
+| 2027-01-01 | Added D-47: a use decides each empty list inside a value on its own, also inside a tuple, and the key of a dictionary decides (2.10). | The second review of M27: a list of tuples with one empty list inside was refused |

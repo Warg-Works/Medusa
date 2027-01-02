@@ -47,10 +47,10 @@ impl Body<'_, '_> {
                         format!("Integer exponent {count} must not be negative"),
                     )
                 };
-                self.checked.diagnostics.push(
+                let cause = self.report_error(
                     Diagnostic::error(code, message).at(Span::new(self.source, operator.range())),
                 );
-                return Err(Stop::UNCLASSIFIED_FAILURE);
+                return Err(Stop::Failed(cause));
             }
             return Ok(None);
         }
@@ -81,14 +81,14 @@ impl Body<'_, '_> {
             _ => return Ok(None),
         };
         if result.is_none() && reachable {
-            self.checked.diagnostics.push(
+            let cause = self.report_error(
                 Diagnostic::error(
                     "M2012",
                     format!("{a} {op} {b} is outside the range of {}", builtin_name(ty)),
                 )
                 .at(Span::new(self.source, operator.range())),
             );
-            return Err(Stop::UNCLASSIFIED_FAILURE);
+            return Err(Stop::Failed(cause));
         }
         Ok(result.map(Known::Integer))
     }

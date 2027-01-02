@@ -4,7 +4,7 @@ mod findings;
 mod occurrences;
 mod semantics;
 mod support;
-use findings::{Told, at, report};
+use findings::{Told, at, related, report};
 use occurrences::types;
 
 /// Each operator with a right side that it does not take beside an `int`.
@@ -126,16 +126,26 @@ fn a_literal_takes_the_type_of_its_open_target() {
 
 #[test]
 fn an_open_element_written_to_a_place_is_compared() {
-    for (place, write) in [("d[0]", "d[0] = x[0]"), ("p.field", "p.field = x[0]")] {
-        let marked = write.replacen(place, &format!("«{place}»"), 1);
-        let source = format!(
-            "record P:\n    field: int\nfn f(d: list[int], p: P):\n    x = []\n    {marked}\n    x.append(\"a\")\n"
+    let head = "record P:\n    field: int\nfn f(d: list[int], p: P):\n    x = []\n";
+    for place in ["d[0]", "p.field"] {
+        // The place takes an int, so it gives x its type.
+        related(
+            &format!("{head}    {place} = ‹x[0]›\n    x.append(«\"a\"»)\n"),
+            "M2008",
         );
-        let found = at(&source, &["M2030"]);
-        assert!(!found[0].related.is_empty(), "{source}");
+        // With the evidence in front, the place is wrong.
+        let found = at(
+            &format!("{head}    x.append(\"a\")\n    «{place}» = x[0]\n"),
+            &["M2030"],
+        );
+        assert!(!found[0].related.is_empty(), "{place}");
     }
+    related(
+        &format!("{head}    d[0], d[1] = ‹x[0]›, x[0]\n    x.append(«\"a\"»)\n"),
+        "M2008",
+    );
     at(
-        "fn f(d: list[int]):\n    x = []\n    «d[0]», «d[1]» = x[0], x[0]\n    x.append(\"a\")\n",
+        &format!("{head}    x.append(\"a\")\n    «d[0]», «d[1]» = x[0], x[0]\n"),
         &["M2030", "M2030"],
     );
 }
@@ -155,9 +165,9 @@ fn the_type_of_a_place_does_not_wait_for_its_index() {
         &format!("{id}fn f(d: list[int]):\n    «z»: str = d[id(0)]\n"),
         &["M2030"],
     );
-    // The index has its own check.
-    let source = "fn f(d: list[int]):\n    x = []\n    d[x[0]] = \"a\"\n    x.append(\"b\")\n";
-    let found = report(source, 2);
-    let places: Vec<_> = found.iter().map(|t| (t.code(), t.at.as_str())).collect();
-    assert_eq!(places, [("M2030", "d[x[0]]"), ("M2018", "x[0]")]);
+    // A wrong index has the one message (D-47).
+    at(
+        "fn f(d: list[int]):\n    x = []\n    d[«x[0]»] = \"a\"\n    x.append(\"b\")\n",
+        &["M2018"],
+    );
 }

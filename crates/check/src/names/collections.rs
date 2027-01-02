@@ -3,14 +3,14 @@
 use super::{
     Body,
     arithmetic::numeric,
-    context::{Direct, Expected},
+    context::{Direct, Expected, ExpectedFrom},
     deferred::MessageType,
     indexing::dictionary,
     nodes,
 };
-use crate::states::TypeState;
 use crate::{
-    inference::{Pending, Shape},
+    inference::{OpenItems, Pending, Shape},
+    states::{Failure, Stop, TypeState},
     types::{TypeNames, ValueType, builtin_name, integer_layout as integer_type, scalar_type},
 };
 use report::{Diagnostic, Span};
@@ -75,6 +75,57 @@ pub(super) fn dictionary_generator(pair: Node<'_>) -> Option<Node<'_>> {
         .filter(|value| value.kind() == NodeKind::Generator)
 }
 
+/// The part that determines the collection type and its enclosing syntax.
+#[derive(Clone, Copy)]
+pub(super) struct Comprehension<'a> {
+    pub(super) key: Option<Node<'a>>,
+    result: Node<'a>,
+}
+
+impl<'a> Comprehension<'a> {
+    pub(super) fn new(
+        generator: Node<'a>,
+        parent: Option<Node<'a>>,
+        grandparent: Option<Node<'a>>,
+    ) -> Self {
+        let key = parent
+            .filter(|node| node.kind() == NodeKind::Pair)
+            .and_then(|pair| nodes(pair).next());
+        let result = if key.is_some() {
+            grandparent.filter(|node| node.kind() == NodeKind::Dict)
+        } else {
+            parent.filter(|node| {
+                matches!(
+                    node.kind(),
+                    NodeKind::List | NodeKind::Set | NodeKind::Paren
+                )
+            })
+        };
+        Self {
+            key,
+            result: result.unwrap_or(generator),
+        }
+    }
+}
+
+/// A single unfiltered clause whose binding is also the whole item.
+pub(super) fn passthrough_source(generator: Node<'_>) -> Option<Node<'_>> {
+    let mut parts = nodes(generator);
+    let item = parts.next()?;
+    let clause = parts
+        .next()
+        .filter(|node| node.kind() == NodeKind::Clause)?;
+    let mut inputs = nodes(clause);
+    let binder = inputs.next()?;
+    let source = inputs.next()?;
+    (parts.next().is_none()
+        && inputs.next().is_none()
+        && item.kind() == NodeKind::Name
+        && binder.kind() == NodeKind::Name
+        && item.text() == binder.text())
+    .then_some(source)
+}
+
 pub(super) fn dictionary_operands(literal: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     nodes(literal).flat_map(|pair| {
         let mut items = nodes(pair);
@@ -92,28 +143,42 @@ impl<'a> Body<'a, '_> {
     /// An invalid operation does not require types for the anonymous literals it consumes.
     pub(super) fn abandon_failed_literal_inputs(&mut self, node: Node<'a>) {
         use NodeKind::*;
+        let Some(cause) = self.failure(node) else {
+            return;
+        };
         let mut work: Vec<_> = match node.kind() {
             Dict => dictionary_operands(node).collect(),
             Match => super::conditions::match_values(node).collect(),
-            Field | Constant | Parameter => {
-                let Some((annotation, value)) = super::annotated_value(node) else {
-                    return;
-                };
-                if !self.has_failure(annotation) {
-                    return;
-                }
-                vec![value]
-            }
             Paren | Prefix | Binary | Comparison | Chain | Arguments | Argument | Brackets
             | List | Set | Tuple | Conditional => nodes(node).collect(),
             _ => return,
         };
         while let Some(value) = work.pop() {
             if let TypeState::Open(input) = self.type_state(value) {
-                self.inference.abandon_anonymous_list(input);
+                self.inference.abandon_anonymous_list(input, cause);
             } else if matches!(value.kind(), Arguments | Argument | Brackets) {
                 work.extend(nodes(value));
             }
+        }
+    }
+
+    /// A broken annotation cannot supply a type for its initializer.
+    pub(super) fn abandon_damaged_initializer(&mut self, node: Node<'a>) {
+        let Some((annotation, value)) = super::annotated_value(node) else {
+            return;
+        };
+        let cause = self.failure(annotation).or_else(|| {
+            let equal = super::tokens(node).find(|token| token.text() == "=")?;
+            crate::syntax_error_in(
+                annotation.range().start..equal.range().end,
+                self.syntax_errors,
+            )
+            .then_some(Failure::Syntax)
+        });
+        if let Some(cause) = cause
+            && let TypeState::Open(input) = self.type_state(value)
+        {
+            self.inference.abandon_anonymous_list(input, cause);
         }
     }
 
@@ -166,6 +231,7 @@ impl<'a> Body<'a, '_> {
         let mut related = HashSet::new();
         let mut links = Vec::new();
         let mut contracts = Vec::new();
+        let mut waiting = Vec::new();
         while let Some((first, other)) = work.pop() {
             match (
                 first.resolve(&self.inference),
@@ -177,8 +243,8 @@ impl<'a> Body<'a, '_> {
                     }
                     if self.inference.is_open_list(a) && self.inference.is_open_list(b) {
                         if let (Some(a), Some(b)) = (
-                            self.inference.element_shape(a),
-                            self.inference.element_shape(b),
+                            self.inference.stored_element(a),
+                            self.inference.stored_element(b),
                         ) {
                             work.push((TypeState::Open(a), TypeState::Open(b)));
                         }
@@ -186,50 +252,41 @@ impl<'a> Body<'a, '_> {
                         continue;
                     }
                     match (self.inference.shape(a), self.inference.shape(b)) {
+                        (None, Some(Shape::Items("list", _, true)))
+                            if self.inference.is_open_list(a) =>
+                        {
+                            waiting.push((a, b));
+                        }
+                        (Some(Shape::Items("list", _, true)), None)
+                            if self.inference.is_open_list(b) =>
+                        {
+                            waiting.push((b, a));
+                        }
                         (Some(Shape::Tuple(a)), Some(Shape::Tuple(b))) if a.len() == b.len() => {
                             work.extend(a.iter().cloned().zip(b.iter().cloned()));
                         }
-                        (Some(Shape::Dict(ka, a)), Some(Shape::Dict(kb, b)))
+                        (Some(Shape::Dict(ka, a, true)), Some(Shape::Dict(kb, b, true)))
                             if self.types.same(*ka, *kb) =>
                         {
                             work.push((a.clone(), b.clone()));
+                        }
+                        (Some(Shape::Items(ha, a, true)), Some(Shape::Items(hb, b, true)))
+                            if ha == hb =>
+                        {
+                            work.push((a[0].clone(), b[0].clone()));
                         }
                         _ => return false,
                     }
                 }
                 (TypeState::Open(input), TypeState::Known(ty))
                 | (TypeState::Known(ty), TypeState::Open(input)) => {
-                    if self.inference.is_open_list(input)
-                        && self.open_list_clash(input, &ty).is_none()
+                    if self.open_list_clash(input, &ty).is_none()
+                        && (self.inference.has_form(input)
+                            || self.inference.element_owner(input).is_some())
                     {
                         contracts.push((input, ty));
                     } else {
-                        match self.inference.shape(input) {
-                            Some(Shape::Tuple(parts)) => {
-                                let Some(types) = self
-                                    .types
-                                    .tuple_parts(&ty)
-                                    .filter(|types| types.len() == parts.len())
-                                else {
-                                    return false;
-                                };
-                                work.extend(
-                                    parts
-                                        .iter()
-                                        .cloned()
-                                        .zip(types.into_iter().map(TypeState::Known)),
-                                );
-                            }
-                            Some(Shape::Dict(key, value)) => {
-                                let Some((_, item)) = dictionary(self.types, &ty)
-                                    .filter(|(other, _)| self.types.same(*key, *other))
-                                else {
-                                    return false;
-                                };
-                                work.push((value.clone(), TypeState::Known(item)));
-                            }
-                            _ => return false,
-                        }
+                        return false;
                     }
                 }
                 (TypeState::Known(a), TypeState::Known(b)) if self.types.same(a, b) => {}
@@ -243,7 +300,11 @@ impl<'a> Body<'a, '_> {
             return false;
         }
         for (input, ty) in contracts {
-            self.apply_open_context(input, &ty, place.clone());
+            self.apply_open_context(input, &ty, place.clone(), ExpectedFrom::Peer);
+        }
+        for (receiver, argument) in waiting {
+            self.inference
+                .wait_for_evidence(receiver, argument, place.clone());
         }
         true
     }
@@ -257,17 +318,17 @@ impl<'a> Body<'a, '_> {
         let context = expected
             .and_then(|expected| {
                 dictionary(self.types, &expected.ty)
-                    .map(|(_, value)| (value, expected.origin.clone()))
+                    .map(|(_, value)| (value, expected.origin.clone(), ExpectedFrom::Place))
             })
             .or_else(|| {
                 items().find_map(|item| match self.type_state(item) {
-                    TypeState::Known(ty) => Some((ty, Some(item.range()))),
+                    TypeState::Known(ty) => Some((ty, Some(item.range()), ExpectedFrom::Peer)),
                     _ => None,
                 })
             });
-        if let Some((ty, origin)) = context {
+        if let Some((ty, origin, from)) = context {
             for item in items() {
-                self.apply_list_context(item, &ty, origin.clone());
+                self.apply_value_evidence(item, &ty, origin.clone(), from);
             }
         } else {
             self.join_value_parts(&items().collect::<Vec<_>>());
@@ -289,14 +350,28 @@ impl<'a> Body<'a, '_> {
             NodeKind::Tuple => Some(Shape::Tuple(
                 values.iter().map(|&node| self.type_state(node)).collect(),
             )),
-            NodeKind::List | NodeKind::Set => Some(Shape::Items(
-                if literal.kind() == NodeKind::List {
+            NodeKind::List | NodeKind::Set => {
+                let head = if literal.kind() == NodeKind::List {
                     "list"
                 } else {
                     "set"
-                },
-                values.iter().map(|&node| self.type_state(node)).collect(),
-            )),
+                };
+                let mut parts: Vec<_> = values.iter().map(|&node| self.type_state(node)).collect();
+                if let [only] = values
+                    && only.kind() == NodeKind::Generator
+                    && let TypeState::Open(output) = parts[0]
+                {
+                    let Some(Shape::Generator(item)) = self.inference.shape(output) else {
+                        return None;
+                    };
+                    parts[0] = item.clone();
+                }
+                let agreed = matches!(parts.as_slice(), [_])
+                    || matches!(parts.first(), Some(TypeState::Open(first)) if parts[1..]
+                        .iter().all(|item| matches!(item, TypeState::Open(other)
+                            if self.inference.same_type(*first, *other))));
+                Some(Shape::Items(head, parts, agreed))
+            }
             NodeKind::Dict => {
                 let first = nodes(literal).next()?;
                 let (key, value) = if let Some(generator) = dictionary_generator(first) {
@@ -307,45 +382,17 @@ impl<'a> Body<'a, '_> {
                 let TypeState::Known(key) = self.type_state(key) else {
                     return None;
                 };
-                Some(Shape::Dict(key, self.type_state(value)))
+                let value = self.type_state(value);
+                let agreed = values.len() <= 2
+                    || values.as_chunks::<2>().0.iter().all(|&[k, v]| {
+                        matches!(self.type_state(k), TypeState::Known(ty) if self.types.same(ty, key))
+                            && matches!((&value, self.type_state(v)),
+                                (TypeState::Open(a), TypeState::Open(b)) if self.inference.same_type(*a, b))
+                    });
+                Some(Shape::Dict(key, value, agreed))
             }
             _ => None,
         }
-    }
-
-    pub(super) fn open_generator_list(
-        &mut self,
-        literal: Node<'a>,
-        expected: Option<&Expected>,
-        values: &[Node<'a>],
-    ) -> bool {
-        if literal.kind() != NodeKind::List
-            || expected.is_some_and(|expected| self.types.list_element(&expected.ty).is_none())
-            || !matches!(values, [only] if only.kind() == NodeKind::Generator)
-        {
-            return false;
-        }
-        let generator = values[0];
-        let TypeState::Open(output) = self.type_state(generator) else {
-            return false;
-        };
-        let Some(Shape::Generator(TypeState::Open(item))) = self.inference.shape(output) else {
-            return false;
-        };
-        let item = *item;
-        if !self.inference.is_open_list(item) && self.inference.shape(item).is_none() {
-            return false;
-        }
-        let list = self.inference.list_literal(literal);
-        if !self.inference.nest(list, Some(item), generator) {
-            self.inference.depend(
-                list,
-                item,
-                nodes(generator).next().expect("generator value"),
-            );
-        }
-        self.remember_pending(literal, list);
-        true
     }
 
     /// Pass an enclosing option, refinement or union's item contracts to a literal.
@@ -610,8 +657,9 @@ impl<'a> Body<'a, '_> {
                         && scalar_type(builtin_name(&expected.ty)))
             })
             || !items.iter().all(|&item| {
-                matches!(self.type_state(item), TypeState::Open(input)
-                    if self.inference.is_open_list(input) || self.inference.shape(input).is_some())
+                item.kind() != NodeKind::Generator
+                    && matches!(self.type_state(item), TypeState::Open(input)
+                        if self.inference.has_form(input))
             })
         {
             return false;
@@ -629,25 +677,36 @@ impl<'a> Body<'a, '_> {
     pub(super) fn finish_generator(
         &mut self,
         node: Node<'a>,
-        key: Option<Node<'a>>,
+        comprehension: Comprehension<'a>,
         expected: Option<&Expected>,
     ) -> Option<ValueType> {
         let value = nodes(node).next()?;
+        let key = comprehension.key;
         let items = key.into_iter().chain([value]);
         if nodes(node)
-            .skip(1)
-            .chain(items.clone())
-            .any(|part| self.never(part))
+            .nth(1)
+            .and_then(|clause| nodes(clause).nth(1))
+            .is_some_and(|iterable| self.never(iterable))
         {
             self.states.set(node, TypeState::Never);
             return None;
         }
-        if let Some(cause) = self.failed_operand(items.clone()) {
+        if let Some(cause) = self.failed_operand(items.clone().chain(nodes(node).skip(1))) {
+            for item in items {
+                if let TypeState::Open(input) = self.type_state(item) {
+                    self.inference.abandon_anonymous_list(input, cause);
+                }
+            }
             self.states.set(node, TypeState::Failed(cause));
             return None;
         }
-        if let TypeState::Later(module) = self.first_later(items.clone()) {
+        if let TypeState::Later(module) = self.first_later(items.clone().chain(nodes(node).skip(1)))
+        {
             self.leave_to(node, module);
+            return None;
+        }
+        if items.clone().any(|item| self.never(item)) {
+            self.open_comprehension(node, comprehension, value, expected);
             return None;
         }
         let expected = expected.cloned();
@@ -694,6 +753,85 @@ impl<'a> Body<'a, '_> {
         } else {
             result(self)
         }
+    }
+
+    fn open_comprehension(
+        &mut self,
+        node: Node<'a>,
+        comprehension: Comprehension<'a>,
+        value: Node<'a>,
+        expected: Option<&Expected>,
+    ) {
+        let result = comprehension.result;
+        let input = match result.kind() {
+            NodeKind::List => self.inference.list_literal(result),
+            NodeKind::Set => self.inference.open_collection(OpenItems::Set, result),
+            NodeKind::Dict => {
+                let Some(key) = comprehension.key else { return };
+                let contract = expected.and_then(|expected| dictionary(self.types, &expected.ty));
+                let origin = expected.and_then(|expected| expected.origin.clone());
+                let mut parts = [None; 2];
+                let mut waiting = None;
+                for (side, part) in [key, value].into_iter().enumerate() {
+                    match self.type_state(part) {
+                        TypeState::Never => {}
+                        TypeState::Open(input) => waiting = Some((side, part, input)),
+                        _ => {
+                            let want = contract.as_ref().map(|(key, value)| [key, value][side]);
+                            let Some(ty) =
+                                self.dictionary_item(result, [part], want, origin.clone())
+                            else {
+                                self.states.set(node, self.states.at(result));
+                                return;
+                            };
+                            parts[side] = Some(ty);
+                        }
+                    }
+                }
+                let [key, value] = parts;
+                let input = self
+                    .inference
+                    .open_collection(OpenItems::Dictionary(key, value), result);
+                if let Some((side, part, waiting)) = waiting {
+                    self.inference.wait_for_dictionary_part(input);
+                    self.after_checks([waiting], move |body| {
+                        let answer = body.type_state(part).answer().and_then(|_| {
+                            let want = body
+                                .inference
+                                .dictionary_contract(input)
+                                .map(|(key, value)| [key, value][side]);
+                            body.run_value_check(result, |body| {
+                                body.dictionary_item(result, [part], want.as_ref(), origin)
+                            })
+                        });
+                        body.inference.settle_dictionary_part(
+                            input,
+                            side == 0,
+                            answer,
+                            part.range(),
+                        );
+                        Err(Stop::NoValue)
+                    });
+                }
+                input
+            }
+            _ => {
+                let input = self.inference.open_collection(OpenItems::Generator, result);
+                self.remember_pending(node, input);
+                return;
+            }
+        };
+        self.remember_pending(result, input);
+        let generator = self.defer([input], move |body| {
+            let ty = body.inference.known(input).ok_or(Stop::Missing)?;
+            let item = if let Some((key, value)) = dictionary(body.types, &ty) {
+                body.types.apply("tuple", [key, value])
+            } else {
+                bracket_element(body.types, result.kind(), &ty).ok_or(Stop::Missing)?
+            };
+            Ok(body.types.apply("generator", [item]))
+        });
+        self.remember_pending(node, generator);
     }
 
     pub(super) fn dictionary_literal(
@@ -754,6 +892,11 @@ impl<'a> Body<'a, '_> {
         origin: Option<Range<u32>>,
     ) -> Option<ValueType> {
         let items = items.into_iter();
+        let from = if expected.is_some() {
+            ExpectedFrom::Place
+        } else {
+            ExpectedFrom::Peer
+        };
         let first = items.clone().next()?;
         let (ty, origin) = if let Some(expected) = expected {
             (*expected, origin.or_else(|| Some(first.range())))
@@ -769,7 +912,7 @@ impl<'a> Body<'a, '_> {
                 }
                 return None;
             }
-            let actual = self.type_for_contract(item, &ty)?;
+            let actual = self.type_with_expected(item, Some(&ty), from).ok()?;
             if !self.types.same(actual, ty) {
                 self.item_error(owner, item, &ty, &actual, origin);
                 return None;
@@ -828,11 +971,16 @@ impl<'a> Body<'a, '_> {
         } else {
             return expected.map(|_| self.types.list(self.types.open_part()));
         };
+        let from = if supplied.is_some() {
+            ExpectedFrom::Place
+        } else {
+            ExpectedFrom::Peer
+        };
         for item in nodes(literal) {
             if !self.literal_context(item, Some(&element)) {
                 return None;
             }
-            let actual = self.type_for_contract(item, &element)?;
+            let actual = self.type_with_expected(item, Some(&element), from).ok()?;
             if !self.types.same(actual, element) {
                 self.item_error(literal, item, &element, &actual, origin);
                 return None;

@@ -12,8 +12,8 @@ use super::{
     context::{Direct, Expected},
     rules::Rule,
 };
-use crate::states::{CheckResult, Stop, TypeState};
-use crate::types::{TypeNames, ValueType, integer_layout};
+use crate::states::{CheckResult, Failure, Stop, TypeState};
+use crate::types::{RuleParts, TypeNames, ValueType, integer_layout};
 use report::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::ops::Range;
@@ -44,12 +44,6 @@ struct Member<'a> {
 }
 
 impl<'a> Records<'a> {
-    fn has_member_name(&self, name: &str) -> bool {
-        self.0
-            .values()
-            .any(|record| record.fields.contains_key(name))
-    }
-
     pub(super) fn has_type(&self, ty: &ValueType) -> bool {
         self.0.contains_key(ty)
     }
@@ -307,6 +301,7 @@ impl<'a> Postfix<'a> {
                 TypeState::Open(pending) => (None, Some(pending)),
                 _ => (None, None),
             };
+            self.projected = body.inference_input(part);
             self.constant = body.constant_place(part);
             self.origin = body.origins.get(&part.id()).copied();
             self.callable = body.callable_origins.at(part);
@@ -344,7 +339,8 @@ impl<'a> Postfix<'a> {
                 return;
             }
             if matches!(name, "sizeof" | "alignof") {
-                body.checked.diagnostics.push(
+                body.reject(
+                    part,
                     Diagnostic::error(
                         "M2024",
                         format!("Write {name}(Type): the type goes into the parentheses"),
@@ -375,9 +371,11 @@ impl<'a> Postfix<'a> {
             self.member = words(part).next();
             return;
         }
-        if part.kind() == NodeKind::Arguments && self.check_constant_list_write(body, part) {
+        if part.kind() == NodeKind::Arguments
+            && let Some(cause) = self.check_constant_list_write(body, part)
+        {
             self.failed = true;
-            body.mark_failed(self.chain);
+            body.mark_failed(self.chain, cause);
             self.member = None;
             self.pending = None;
             self.ty = None;
@@ -398,6 +396,13 @@ impl<'a> Postfix<'a> {
             reachable,
         };
         self.end = part.range().end;
+        if part.kind() == NodeKind::Arguments
+            && self.member.is_some_and(|member| member.text() == "append")
+            && let Some(receiver) = self.pending.or(self.projected)
+            && let Some(value) = append_argument(part)
+        {
+            body.inference.write_to(value.range(), receiver);
+        }
         if direct && matches!(part.kind(), NodeKind::Arguments | NodeKind::Brackets) {
             body.collect_list_evidence(self.chain);
             (self.ty, self.pending) = match body.type_state(self.base) {
@@ -407,12 +412,13 @@ impl<'a> Postfix<'a> {
             };
         } else if part.kind() == NodeKind::Arguments
             && self.member.is_some_and(|member| member.text() == "append")
+            && self.ty.is_none()
             && let Some(receiver) = self.projected.or(self.pending)
             && let Some(value) = append_argument(part)
         {
             body.element_evidence(receiver, value);
-            if body.inference.failed(receiver) {
-                body.mark_failed(self.chain);
+            if let Some(cause) = body.inference.failure(receiver) {
+                body.mark_failed(self.chain, cause);
             }
             self.ty = body.inference.known(receiver);
             self.pending = self.ty.is_none().then_some(receiver);
@@ -455,20 +461,23 @@ impl<'a> Postfix<'a> {
         body.inference.is_open_list(place.pending?).then_some(place)
     }
 
-    fn check_constant_list_write(&self, body: &mut Body<'a, '_>, args: Node<'a>) -> bool {
-        let (Some(member), Some(place)) = (self.member, self.constant_list_write(body)) else {
-            return false;
-        };
+    fn check_constant_list_write(
+        &self,
+        body: &mut Body<'a, '_>,
+        args: Node<'a>,
+    ) -> Option<Failure> {
+        let (member, place) = (self.member?, self.constant_list_write(body)?);
         // Reject a malformed append call before reporting a write to the constant.
         if member.text() != "append"
             || body.has_failure(args)
             || body.check_builtin_arguments(member, args, APPEND)
         {
-            body.constant_write(place, false, None);
-        } else if let Some(pending) = place.pending {
+            return Some(body.constant_write(place, false, None));
+        }
+        if let Some(pending) = place.pending {
             body.inference.report_type_error(pending);
         }
-        true
+        body.failure(args)
     }
 
     fn convert(
@@ -578,7 +587,7 @@ impl<'a> Postfix<'a> {
             && body.defer_optional_peers(self.chain, values.iter().copied())
         {
             if !body.prelude_arguments(self.chain) {
-                body.mark_failed(self.chain);
+                body.carry_failure(self.chain, link.part);
             }
             self.ty = None;
             return;
@@ -588,12 +597,9 @@ impl<'a> Postfix<'a> {
                 .then(|| words(link.part).next())
                 .flatten()
         });
+        // Reject a missing member of a known form, not of an item without any type yet.
         if let Some(input) = receiver
-            && let Some(shape) = body.inference.partial_type(input).or_else(|| {
-                (body.inference.element_owner(input).is_some()
-                    && member.is_some_and(|member| !body.may_have_member(member.text())))
-                .then(|| body.types.open_part())
-            })
+            && let Some(shape) = body.inference.partial_type(input)
             && (member.is_some_and(|member| !library_has_member(body.types, &shape, member.text()))
                 || member.is_none() && link.part.kind() == NodeKind::Arguments)
         {
@@ -611,33 +617,88 @@ impl<'a> Postfix<'a> {
             } else {
                 ("the result", link.part.range(), self.origin, false)
             };
-            body.type_message([ty], move |body, [ty]| {
+            let cause = body.failure_message(self.chain.range(), [ty], move |body, [ty]| {
                 if let Some(member) = member {
                     body.member_error("Type", &body.types.display(&ty), member);
                 } else {
                     body.not_callable(name, place, &ty, origin, local);
                 }
             });
-            body.mark_failed(self.chain);
+            body.mark_failed(self.chain, cause);
+            self.ty = None;
+            return;
+        }
+        if link.part.kind() == NodeKind::Arguments
+            && let Some(ty) = self.ty
+            && let Some(member) = member
+            && !body.records.has_type(&ty)
+            && body.rejects_builtin_member(&ty, member.text())
+        {
+            // The receiver has already ruled this member out; its arguments
+            // do not need an item type to explain the failure.
+            self.ty = body
+                .run_value_check(self.chain, |body| self.check_link(body, link))
+                .ok();
+            return;
+        }
+        if let Some(input) = receiver
+            && matches!(
+                body.inference.collection_kind(input),
+                Some(
+                    crate::inference::OpenItems::Set | crate::inference::OpenItems::Dictionary(..)
+                )
+            )
+            && let Some(member) = member
+            && !matches!(member.text(), "copy" | "is_empty")
+            && let Some(shape) = body.inference.partial_type(input)
+            && library_has_member(body.types, &shape, member.text())
+        {
+            body.inference.list_may_need(input, "M11");
+            body.leave_to(self.chain, "M11");
             self.ty = None;
             return;
         }
         if link.prelude
             && link.part.kind() == NodeKind::Arguments
-            && values
-                .iter()
-                .any(|&value| body.open_list_shape(value).is_some())
+            && !body.open_inputs(values.iter().copied()).is_empty()
             && body.needs_open_prelude_check(self.chain)
             && !body.prelude_arguments(self.chain)
         {
-            body.mark_failed(self.chain);
+            body.carry_failure(self.chain, link.part);
             self.ty = None;
+            return;
+        }
+        if link.prelude
+            && self.member.is_none()
+            && link.part.kind() == NodeKind::Arguments
+            && self.base.text() == "len"
+            && let [value] = values.as_slice()
+            && let TypeState::Open(input) = body.type_state(*value)
+            && body.inference.has_length(input)
+        {
+            self.ty = if body.prelude_arguments(self.chain) {
+                Some(ValueType::I64)
+            } else {
+                body.carry_failure(self.chain, link.part);
+                None
+            };
             return;
         }
         if link.part.kind() == NodeKind::Arguments
             && let Some(input) = receiver
             && let Some(member) = self.member
         {
+            if member.text() == "copy"
+                && nodes(link.part).next().is_none()
+                && !crate::has_syntax_error(link.part, body.syntax_errors)
+                && let Some(reader) = body.inference.list_reader(input)
+            {
+                self.pending = Some(reader);
+                self.member = None;
+                self.ty = None;
+                self.callable = None;
+                return;
+            }
             if member.text() == "append"
                 && append_argument(link.part).is_none()
                 && body
@@ -647,7 +708,7 @@ impl<'a> Postfix<'a> {
             {
                 body.check_builtin_arguments(member, link.part, APPEND);
                 body.inference.report_type_error(input);
-                body.mark_failed(self.chain);
+                body.carry_failure(self.chain, link.part);
                 self.ty = None;
                 return;
             }
@@ -672,6 +733,27 @@ impl<'a> Postfix<'a> {
                 self.ty = None;
                 return;
             }
+        }
+        if link.part.kind() == NodeKind::Arguments
+            && self.member.is_some_and(|member| member.text() == "append")
+            && let Some(expected) = self.ty.and_then(|ty| body.types.list_element(&ty))
+            && let Some(value) = append_argument(link.part)
+        {
+            body.settle_read_item(value, &expected);
+        }
+        if link.part.kind() == NodeKind::Brackets
+            && let [index] = values.as_slice()
+            && super::indexing::as_range(*index).is_none()
+            && let Some(key) = self
+                .ty
+                .and_then(|ty| body.types.dictionary_parts(&ty))
+                .map(|(key, _)| key)
+                .or_else(|| match body.inference.shape(receiver?) {
+                    Some(crate::inference::Shape::Dict(key, _, true)) => Some(*key),
+                    _ => None,
+                })
+        {
+            body.apply_list_context(*index, &key, None);
         }
         let inputs: Vec<_> = receiver
             .into_iter()
@@ -709,25 +791,50 @@ impl<'a> Postfix<'a> {
             )
             .collect();
         if inputs.is_empty() {
+            let copied = (link.part.kind() == NodeKind::Arguments
+                && member.is_some_and(|member| member.text() == "copy"))
+                || link.part.kind() == NodeKind::Brackets
+                    && nodes(link.part)
+                        .next()
+                        .and_then(super::indexing::as_range)
+                        .is_some();
             self.ty = body
                 .run_value_check(self.chain, |body| self.check_link(body, link))
                 .ok();
+            if copied
+                && self.ty.is_some()
+                && let Some(input) = receiver.or(projected)
+                && body.inference.read_element(input).is_some()
+            {
+                self.projected = Some(input);
+            }
             return;
         }
-        if let Some(element) = receiver.and_then(|pending| body.inference.element(pending))
+        let open_slice = receiver.is_some_and(|input| {
+            matches!(
+                body.inference.shape(input),
+                Some(crate::inference::Shape::Slice(..))
+            )
+        });
+        if let Some(input) = receiver
+            && let Some(element) = body.inference.element(input).or_else(|| {
+                open_slice
+                    .then(|| body.inference.read_element(input))
+                    .flatten()
+            })
             && link.part.kind() == NodeKind::Brackets
             && inputs.len() == 1
         {
             let open = body.types.open_part();
-            let kind = body.check_index(
-                self.chain,
-                &body.types.list(open),
-                link.place.clone(),
-                link.part,
-                false,
-            );
+            let receiver = if open_slice {
+                body.types.apply("slice", [open])
+            } else {
+                body.types.list(open)
+            };
+            let kind =
+                body.check_index(self.chain, &receiver, link.place.clone(), link.part, false);
             if kind == Some(open) {
-                // An index of an open list is a projection, not evidence for its type.
+                // An ordinary index does not supply evidence unless it reads a derived list.
                 if link.reachable {
                     let site = link.part.range();
                     body.defer_effect([element], move |body| {
@@ -737,6 +844,13 @@ impl<'a> Postfix<'a> {
                     });
                 }
                 self.pending = Some(element);
+                self.ty = None;
+                return;
+            }
+            if kind.is_some_and(|ty| body.types.has_head(&ty, "slice"))
+                && let Some(slice) = body.open_slice(input, link.part, link.reachable)
+            {
+                self.pending = Some(slice);
                 self.ty = None;
                 return;
             }
@@ -759,13 +873,13 @@ impl<'a> Postfix<'a> {
                 if let Some(receiver) = receiver {
                     prefix.ty = body.inference.known(receiver);
                     if link.part.kind() == NodeKind::Arguments {
-                        if prefix.check_constant_list_write(body, link.part) {
-                            body.mark_failed(prefix.chain);
+                        if let Some(cause) = prefix.check_constant_list_write(body, link.part) {
+                            body.mark_failed(prefix.chain, cause);
                             return None;
                         }
                         prefix.bind_late(body, link.part);
                         if body.has_failure(link.part) {
-                            body.mark_failed(prefix.chain);
+                            body.carry_failure(prefix.chain, link.part);
                             return None;
                         }
                     }
@@ -863,8 +977,8 @@ impl<'a> Postfix<'a> {
                     .flatten()
             })
         {
-            body.member_error("Function", self.base.text(), name);
-            body.mark_failed(self.chain);
+            let cause = body.member_error("Function", self.base.text(), name);
+            body.mark_failed(self.chain, cause);
             return None;
         }
         if prelude
@@ -883,8 +997,8 @@ impl<'a> Postfix<'a> {
                 };
                 body.leave_to(self.chain, module);
             } else {
-                body.member_error("Module", "memory", name);
-                body.mark_failed(self.chain);
+                let cause = body.member_error("Module", "memory", name);
+                body.mark_failed(self.chain, cause);
             }
             return None;
         }
@@ -900,9 +1014,9 @@ impl<'a> Postfix<'a> {
                     body.leave_to(self.chain, module);
                     None
                 }
-                Err(_) => {
+                Err(stop) => {
                     body.report_list_operands(nodes(part).filter_map(super::argument_value));
-                    body.mark_failed(self.chain);
+                    body.states.set(self.chain, TypeState::checked(Err(stop)));
                     None
                 }
             };
@@ -936,16 +1050,16 @@ impl<'a> Postfix<'a> {
             && !super::builtin_type_name(self.base.text())
             && part.kind() == NodeKind::Brackets
         {
-            body.index_error(
+            let cause = body.index_error(
                 place.clone(),
                 format!("Cannot index the prelude function {}", self.base.text()),
             );
-            body.mark_failed(self.chain);
+            body.mark_failed(self.chain, cause);
             return None;
         }
         if prelude && part.kind() == NodeKind::Arguments {
             if !body.prelude_arguments(self.chain) {
-                body.mark_failed(self.chain);
+                body.carry_failure(self.chain, part);
                 return None;
             }
             if let TypeState::Later(module) = body.type_state(part) {
@@ -992,8 +1106,8 @@ impl<'a> Postfix<'a> {
         }) {
             if prelude && matches!(self.base.text(), "checked" | "wrapping" | "saturating") {
                 if policy(self.base.text(), member.text()).is_none() {
-                    body.member_error("Arithmetic policy", self.base.text(), member);
-                    body.mark_failed(self.chain);
+                    let cause = body.member_error("Arithmetic policy", self.base.text(), member);
+                    body.mark_failed(self.chain, cause);
                 } else {
                     body.leave_to(self.chain, "M10");
                 }
@@ -1025,8 +1139,9 @@ impl<'a> Postfix<'a> {
                 if let Some(result) = callable_result(body.types, receiver) {
                     (!body.has_failure(part)).then_some(result)
                 } else {
-                    body.not_callable("the result", part.range(), receiver, self.origin, false);
-                    body.mark_failed(self.chain);
+                    let cause =
+                        body.not_callable("the result", part.range(), receiver, self.origin, false);
+                    body.mark_failed(self.chain, cause);
                     None
                 }
             }
@@ -1068,12 +1183,11 @@ impl<'a> Postfix<'a> {
         {
             return None;
         }
-        append_argument(arguments)?;
-        let evidence = match body.states.at(self.base) {
-            TypeState::Open(pending) => body.inference.evidence_place(pending),
-            _ => None,
-        };
-        let origin = evidence.or_else(|| self.origin.map(Token::range));
+        let value = append_argument(arguments)?;
+        let origin = body
+            .inference
+            .receiver_place(value.range())
+            .or_else(|| self.origin.map(Token::range));
         Some(Expected {
             ty: body.types.list_element(self.ty.as_ref()?)?,
             direct: Direct::Append,
@@ -1095,6 +1209,9 @@ impl<'a> Postfix<'a> {
         if let Some(pending) = self.pending {
             body.remember_pending(self.chain, pending);
         }
+        if let Some(input) = self.projected {
+            body.inference.alias(self.chain.range(), input);
+        }
         self.ty
     }
 }
@@ -1109,37 +1226,6 @@ impl<'a> Body<'a, '_> {
                     && matches!(self.type_state(index), TypeState::Known(ty) if integer_layout(&ty).is_some())
             })
             && indices.next().is_none()
-    }
-
-    /// A projected element can still be any available type, but its member must exist.
-    fn may_have_member(&self, member: &str) -> bool {
-        self.records.has_member_name(member)
-            || self.headers.values().any(|header| header.later.is_some())
-            || list_write(member)
-            || [
-                "str",
-                "list",
-                "dict",
-                "set",
-                "tuple",
-                "buffer",
-                "slice",
-                "option",
-                "result",
-                "shared",
-                "tensor",
-                "ptr",
-                "atomic",
-                "mutex",
-                "rwlock",
-                "cell",
-                "uninit_buffer",
-            ]
-            .into_iter()
-            .any(|family| {
-                library_members(family)
-                    .is_some_and(|names| names.split_ascii_whitespace().any(|name| name == member))
-            })
     }
 
     fn defer_callable(&mut self, chain: Node<'a>, receiver: &ValueType) -> bool {
@@ -1359,14 +1445,14 @@ impl<'a> Body<'a, '_> {
     }
 
     fn sum_input_error(&mut self, chain: Node<'a>, value: Node<'a>, ty: ValueType) {
-        self.argument_type_error(
+        let cause = self.argument_type_error(
             value,
             Some("values"),
             ArgumentExpected::Description("a collection of numbers"),
             &ty,
             None,
         );
-        self.mark_failed(chain);
+        self.mark_failed(chain, cause);
     }
 
     fn call_named_type(&mut self, callee: Node<'a>, applied: bool) -> CheckResult {
@@ -1417,8 +1503,7 @@ impl<'a> Body<'a, '_> {
         if let Some(help) = help {
             error = error.with_help(help);
         }
-        self.checked.diagnostics.push(error);
-        Err(Stop::UNCLASSIFIED_FAILURE)
+        Err(Stop::Failed(self.report_error(error)))
     }
 
     fn call_value(
@@ -1432,12 +1517,12 @@ impl<'a> Body<'a, '_> {
     ) -> Option<ValueType> {
         if let Some(result) = callable_result(self.types, ty) {
             if self.has_failure(arguments) {
-                self.mark_failed(chain);
+                self.carry_failure(chain, arguments);
             }
             return (!self.has_failure(arguments)).then_some(result);
         }
-        self.not_callable(callee.text(), callee.range(), ty, origin, local);
-        self.mark_failed(chain);
+        let cause = self.not_callable(callee.text(), callee.range(), ty, origin, local);
+        self.mark_failed(chain, cause);
         None
     }
 
@@ -1448,7 +1533,7 @@ impl<'a> Body<'a, '_> {
         ty: &ValueType,
         origin: Option<Token<'_>>,
         local: bool,
-    ) {
+    ) -> Failure {
         let mut diagnostic = Diagnostic::error(
             "M2021",
             format!(
@@ -1472,7 +1557,7 @@ impl<'a> Body<'a, '_> {
                     "Rename the local binding to call the prelude {name}."
                 ));
         }
-        self.checked.diagnostics.push(diagnostic);
+        self.report_error(diagnostic)
     }
 
     fn member_result(
@@ -1492,8 +1577,8 @@ impl<'a> Body<'a, '_> {
             return None;
         }
         if self.types.is_enum(receiver) {
-            self.member_error("Type", &self.types.display(receiver), member);
-            self.mark_failed(chain);
+            let cause = self.member_error("Type", &self.types.display(receiver), member);
+            self.mark_failed(chain, cause);
             return None;
         }
         if self.types.is_option(receiver) && library_has_member(self.types, receiver, name) {
@@ -1513,8 +1598,8 @@ impl<'a> Body<'a, '_> {
                 return None;
             }
             Rule::Refused if self.type_view(receiver).wrapper.is_some() => {
-                self.member_error("Type", &self.types.display(receiver), member);
-                self.mark_failed(chain);
+                let cause = self.member_error("Type", &self.types.display(receiver), member);
+                self.mark_failed(chain, cause);
                 return None;
             }
             _ => {}
@@ -1525,7 +1610,7 @@ impl<'a> Body<'a, '_> {
                     if field.method {
                         self.leave_to(chain, "M6");
                     } else {
-                        self.mark_failed(chain);
+                        self.mark_failed(chain, Failure::Declaration);
                     }
                     return None;
                 };
@@ -1533,8 +1618,9 @@ impl<'a> Body<'a, '_> {
                 if let Some(result) = callable_result(self.types, &ty) {
                     return (!self.has_failure(args)).then_some(result);
                 }
-                self.not_callable(member.text(), args.range(), &ty, Some(field.name), false);
-                self.mark_failed(chain);
+                let cause =
+                    self.not_callable(member.text(), args.range(), &ty, Some(field.name), false);
+                self.mark_failed(chain, cause);
                 return None;
             }
             MemberLookup::Later => {
@@ -1542,33 +1628,21 @@ impl<'a> Body<'a, '_> {
                 return None;
             }
             MemberLookup::Missing if self.records.has_type(receiver) => {
-                self.member_error("Type", &self.types.display(receiver), member);
-                self.mark_failed(chain);
+                let cause = self.member_error("Type", &self.types.display(receiver), member);
+                self.mark_failed(chain, cause);
                 return None;
             }
             MemberLookup::Missing => {}
         }
-        if numeric(receiver)
-            || matches!(
-                *receiver,
-                ValueType::CHAR | ValueType::BOOL | ValueType::UNIT
-            )
-            || callable_result(self.types, receiver).is_some()
-            || self.types.is_distinct(receiver)
-        {
-            self.member_error("Type", &self.types.display(receiver), member);
-            self.mark_failed(chain);
+        if self.rejects_builtin_member(receiver, name) {
+            let cause = self.member_error("Type", &self.types.display(receiver), member);
+            self.mark_failed(chain, cause);
             return None;
         }
         if library_family(self.types, receiver, library_members)
             .flatten()
             .is_some()
         {
-            if !library_has_member(self.types, receiver, name) {
-                self.member_error("Type", &self.types.display(receiver), member);
-                self.mark_failed(chain);
-                return None;
-            }
             if let Some(args) = args {
                 if self.has_failure(args) {
                     return None;
@@ -1595,6 +1669,20 @@ impl<'a> Body<'a, '_> {
         None
     }
 
+    fn rejects_builtin_member(&self, receiver: &ValueType, name: &str) -> bool {
+        numeric(receiver)
+            || matches!(
+                *receiver,
+                ValueType::CHAR | ValueType::BOOL | ValueType::UNIT
+            )
+            || callable_result(self.types, receiver).is_some()
+            || self.types.is_distinct(receiver)
+            || library_family(self.types, receiver, library_members)
+                .flatten()
+                .is_some()
+                && !library_has_member(self.types, receiver, name)
+    }
+
     fn list_append(
         &mut self,
         chain: Node<'a>,
@@ -1612,37 +1700,63 @@ impl<'a> Body<'a, '_> {
             let origin = nodes(chain)
                 .next()
                 .and_then(|base| self.origins.get(&base.id()).copied());
+            let evidence = self.inference.receiver_place(value.range());
             let expected = *expected;
-            self.type_message([self.message_type(value, actual)], move |body, [actual]| {
-                let mut error = Diagnostic::error(
-                    "M2008",
-                    format!(
-                        "Element has type {}, expected {}",
-                        body.types.display(&actual),
-                        body.types.display(&expected)
-                    ),
-                )
-                .at(Span::new(body.source, value.range()));
-                if let Some(origin) = origin {
-                    error = error
-                        .with_related("List declared here", Span::new(body.source, origin.range()));
-                }
-                body.checked.diagnostics.push(error);
-            });
-            self.mark_failed(chain);
+            let cause = self.failure_message(
+                chain.range(),
+                [self.message_type(value, actual)],
+                move |body, [actual]| {
+                    let mut error = Diagnostic::error(
+                        "M2008",
+                        format!(
+                            "Element has type {}, expected {}",
+                            body.types.display(&actual),
+                            body.types.display(&expected)
+                        ),
+                    )
+                    .at(Span::new(body.source, value.range()));
+                    if let Some(evidence) = evidence {
+                        error = error.with_related(
+                            "Element type inferred here",
+                            Span::new(body.source, evidence),
+                        );
+                    } else if let Some(origin) = origin {
+                        error = error.with_related(
+                            "List declared here",
+                            Span::new(body.source, origin.range()),
+                        );
+                    }
+                    body.checked.diagnostics.push(error);
+                },
+            );
+            self.mark_failed(chain, cause);
             return None;
         }
         Some(ValueType::UNIT)
     }
 
-    fn member_error(&mut self, kind: &str, receiver: &str, member: Token<'_>) {
-        self.checked.diagnostics.push(
+    /// A list takes exactly one type, so appending an item that was only read from an
+    /// open list, such as `z[0]`, settles that list (D-46).
+    fn settle_read_item(&mut self, value: Node<'a>, expected: &ValueType) {
+        // An option, a union, a refined type and `dyn` take other types too.
+        if matches!(self.types.rule_parts(expected), RuleParts::Plain)
+            && self.types.refinement_base(expected).is_none()
+            && let TypeState::Open(pending) = self.type_state(value)
+            && self.inference.known(pending).is_none()
+            && let Some(list) = self.inference.element_owner(pending)
+        {
+            self.constrain_element(list, value, Some(*expected), None);
+        }
+    }
+
+    fn member_error(&mut self, kind: &str, receiver: &str, member: Token<'_>) -> Failure {
+        self.report_error(
             Diagnostic::error(
                 "M2009",
                 format!("{kind} {receiver} has no member {}", member.text()),
             )
             .at(Span::new(self.source, member.range())),
-        );
+        )
     }
 
     pub(super) fn character_literal(&self, node: Node<'_>) -> Option<ValueType> {
@@ -1698,6 +1812,7 @@ fn library_members(family: &str) -> Option<&'static str> {
         "list" => "copy is_empty",
         "dict" => "copy is_empty insert remove keys values items clear",
         "set" => "copy is_empty add remove union intersection difference clear",
+        "generator" | "StatsError" => "",
         "array" | "tuple" | "bytes" => "copy is_empty",
         "slice" => "copy stride",
         "buffer" => "copy is_empty filled uninit",

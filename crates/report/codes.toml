@@ -205,7 +205,7 @@ meaning = "A type or module name is used where an expression must produce a valu
 example = "int is a type, not a value"
 
 [M2036]
-meaning = "A function or constant is used where a type name is required."
+meaning = "A function, constant, variable, or module is used where a type name is required."
 example = "f is a function, not a type"
 
 [M6001]

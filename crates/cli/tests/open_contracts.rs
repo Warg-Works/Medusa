@@ -1,10 +1,12 @@
 //! Every place that asks for a list settles an open one.
 //! @spec FR-3, NFR-2
 mod findings;
+mod occurrences;
 mod semantics;
 mod support;
 use findings::{at, related, report};
-use semantics::{accepts, rejects};
+use occurrences::types;
+use semantics::accepts;
 
 const HELPERS: &str = "record Bag:\n    items: list[int]\nfn take(p: list[int]):\n    pass\nfn named(*, p: list[int]):\n    pass\nfn many(*p: list[int]):\n    pass\n";
 
@@ -35,7 +37,7 @@ fn an_argument_is_evidence() {
     settles("", "", "many(x)");
     settles("h: fn(list[int]) -> unit", "", "h(x)");
     related(
-        "fn take(‹p›: list[int]):\n    pass\nfn f():\n    x = []\n    take(x)\n    x.append(«\"a\"»)\n",
+        "fn take(p: list[int]):\n    pass\nfn f():\n    x = []\n    take(‹x›)\n    x.append(«\"a\"»)\n",
         "M2008",
     );
 }
@@ -63,17 +65,16 @@ fn an_assignment_an_arm_and_an_item_are_evidence() {
 }
 
 #[test]
-fn an_open_element_is_checked_and_never_typed_by_its_use() {
+fn an_open_element_gets_its_type_from_a_place_that_takes_one() {
     let head = format!("{HELPERS}fn one(a: int):\n    pass\nfn f():\n    x = []\n");
-    at(
-        &format!("{head}    one(«x[0]»)\n    x.append(False)\n"),
-        &["M2025"],
+    related(
+        &format!("{head}    one(‹x[0]›)\n    x.append(«False»)\n"),
+        "M2008",
     );
     accepts(&format!("{head}    one(x[0])\n    x.append(1)\n"));
-    rejects(
+    types(
         "fn one(a: int):\n    pass\nfn f():\n    «x» = []\n    one(x[0])\n",
-        "M2007",
-        &["x"],
+        &["list[i64]"],
     );
 }
 
