@@ -1,6 +1,6 @@
 //! Explain attempts to take lent storage or change a loop element without permission.
 
-use super::{Lowering, Place, Use, argument_value, assignment, nodes};
+use super::{Lowering, Place, Use, argument_value, arms, assignment, nodes};
 use crate::{
     states::Site,
     types::{ValueType, builtin_name},
@@ -113,7 +113,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
 
     pub(super) fn deny_take(&mut self, place: &Place, ty: ValueType, unpack: bool) -> bool {
         let root = self.text(&place.variable);
-        let taken = self.text(&place.range);
+        let written = self.text(&place.range);
         if place.name.contains("[_]") {
             self.lending.indexed.push((place.clone(), ty));
             return true;
@@ -130,11 +130,14 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             let mut error = self.loop_error(
                 place,
                 iterable,
-                format!("Cannot move {taken} out of {collection}"),
+                format!(
+                    "Cannot move {} out of {collection}",
+                    self.place_spelling(place)
+                ),
                 format!("The loop lends each {root} to the loop body."),
             );
             if self.supports_copy(ty) && !unpack {
-                error = error.with_help(format!("Use {taken}.copy() for an independent copy."));
+                error = error.with_help(format!("Use {written}.copy() for an independent copy."));
             }
             if iterable.kind() == NodeKind::Name
                 && let Some(owner) = owner
@@ -158,7 +161,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                     Span::new(self.body.source, place.variable.clone()),
                 )
                 .with_cause("A constant must keep its value.");
-            self.copy_help(error, taken, ty, unpack)
+            self.copy_help(error, written, ty, unpack)
         } else if let Some(access) = self.body.access.parameters.get(&place.variable.start)
             && !matches!(access.word, Some("owned" | "copy" | "write"))
             && (part || access.word == Some("read") || (access.word.is_none() && access.public))
@@ -167,7 +170,10 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 self.error(
                     "M3107",
                     place,
-                    format!("Cannot move {taken} out of parameter {root}"),
+                    format!(
+                        "Cannot move {} out of parameter {root}",
+                        self.place_spelling(place)
+                    ),
                 )
                 .with_cause(format!(
                     "Taking a field does not give this function ownership of {root}."
@@ -185,7 +191,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 Span::new(self.body.source, place.variable.clone()),
             );
             let error = if part && self.supports_copy(ty) && !unpack {
-                error.with_help(format!("Use {taken}.copy() for an independent copy."))
+                error.with_help(format!("Use {written}.copy() for an independent copy."))
             } else {
                 error
             };
@@ -197,7 +203,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         } else {
             return false;
         };
-        self.effects.denied.insert(place.range.clone(), error);
+        self.effects.denied.insert(place.at().clone(), error);
         true
     }
 
@@ -263,12 +269,11 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 .with_help(help)
             }
             ElementAccess::Lent => {
-                let Some(owner) = self.iteration_owner(iterable) else {
+                let Some(owner) = self.unchangeable_iteration_owner(
+                    self.body.access.iterations[&place.variable.start],
+                ) else {
                     return;
                 };
-                if self.may_change(&owner) {
-                    return;
-                }
                 let collection = self.text(&owner.variable);
                 let report = self
                     .error(
@@ -300,7 +305,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                 }
             }
         };
-        self.effects.denied.insert(place.range.clone(), error);
+        self.effects.denied.insert(place.at().clone(), error);
     }
 
     pub(super) fn element_access(
@@ -308,14 +313,9 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         binding: u32,
         iterable: Node<'a>,
     ) -> Option<(Node<'a>, ElementAccess)> {
-        let iterable = unparenthesized(iterable);
+        let iterable = self.lending_sources(iterable).into_iter().next()?;
         let types = self.body.types;
         let ty = self.body.type_state(iterable).answer().ok()?;
-        let owner = self.place(iterable);
-        let view = types.has_head(&ty, "slice") || types.has_head(&ty, "ref");
-        if !view && (owner.is_none() || types.has_head(&ty, "generator")) {
-            return None;
-        }
         let element = self
             .body
             .states
@@ -335,9 +335,53 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         Some((iterable, access))
     }
 
-    fn iteration_owner(&mut self, mut iterable: Node<'a>) -> Option<Place> {
-        loop {
-            let owner = self.place(iterable)?;
+    fn lending_sources(&self, iterable: Node<'a>) -> Vec<Node<'a>> {
+        arms::alternatives(iterable)
+            .unwrap_or_else(|| vec![unparenthesized(iterable)])
+            .into_iter()
+            .filter(|&source| {
+                let types = self.body.types;
+                let Ok(ty) = self.body.type_state(source).answer() else {
+                    return false;
+                };
+                if types.has_head(&ty, "slice") || types.has_head(&ty, "ref") {
+                    return true;
+                }
+                !types.has_head(&ty, "generator")
+                    && arms::moved(source).is_none()
+                    && (self.place(source).is_some() || self.indexed_iterable(source))
+            })
+            .collect()
+    }
+
+    fn indexed_iterable(&self, source: Node<'a>) -> bool {
+        if source.kind() != NodeKind::Chain {
+            return false;
+        }
+        let mut indexed = false;
+        for part in nodes(source).skip(1) {
+            match part.kind() {
+                NodeKind::Arguments => indexed = false,
+                NodeKind::Brackets
+                    if self
+                        .index_receiver(part)
+                        .is_some_and(|ty| !self.body.types.is_interned_tuple(&ty)) =>
+                {
+                    indexed = true;
+                }
+                _ => {}
+            }
+        }
+        indexed
+    }
+
+    fn unchangeable_iteration_owner(&mut self, iterable: Node<'a>) -> Option<Place> {
+        let mut work = self.lending_sources(iterable);
+        work.reverse();
+        while let Some(source) = work.pop() {
+            let Some(owner) = self.place(source) else {
+                continue;
+            };
             match self
                 .body
                 .access
@@ -350,11 +394,13 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
                         .element_access(owner.variable.start, outer)
                         .is_some_and(|(_, access)| matches!(access, ElementAccess::Lent)) =>
                 {
-                    iterable = outer;
+                    work.extend(self.lending_sources(outer).into_iter().rev());
                 }
-                _ => return Some(owner),
+                _ if !self.may_change(&owner) => return Some(owner),
+                _ => {}
             }
         }
+        None
     }
 
     pub(super) fn iteration_remainder(
@@ -364,6 +410,9 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         iterable: Node<'a>,
     ) {
         let iterable = unparenthesized(iterable);
+        if !self.lending_sources(iterable).is_empty() {
+            return;
+        }
         let Ok(ty) = self.body.type_state(iterable).answer() else {
             return;
         };
@@ -484,7 +533,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             };
             error = error.with_help(change("owned", &purpose));
         }
-        self.effects.denied.insert(place.range.clone(), error);
+        self.effects.denied.insert(place.at().clone(), error);
     }
 
     fn may_change(&self, place: &Place) -> bool {
@@ -591,12 +640,9 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             }
             let root = self.text(&place.variable);
             let taken = self.text(&place.range);
+            let name = self.place_spelling(&place);
             let mut error = self
-                .error(
-                    "M3107",
-                    &place,
-                    format!("Cannot move {taken} out of {root}"),
-                )
+                .error("M3107", &place, format!("Cannot move {name} out of {root}"))
                 .with_related(
                     "collection",
                     Span::new(self.body.source, place.variable.clone()),
@@ -636,7 +682,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
             } else {
                 error.with_help("Read the value here instead of storing it.")
             };
-            self.effects.denied.insert(place.range, error);
+            self.effects.denied.insert(place.at().clone(), error);
         }
     }
 
@@ -664,7 +710,7 @@ impl<'a, 'b> Lowering<'_, 'a, 'b> {
         }
     }
 
-    fn text(&self, range: &Range<u32>) -> &'b str {
+    pub(super) fn text(&self, range: &Range<u32>) -> &'b str {
         &self.body.source.text()[range.start as usize..range.end as usize]
     }
 

@@ -1,6 +1,6 @@
 //! Tie a missing `move` to its matched parameter or field and offer a source edit.
 
-use super::{Lowering, Use};
+use super::{Dependency, Lowering, Note, Use, arms};
 use crate::names::flow::{Exit, Graph, GraphEntry};
 use report::{Diagnostic, Edit, Source, Span};
 use std::{
@@ -20,6 +20,7 @@ pub(in crate::names) struct Handover {
 }
 
 /// The declaration behind a call input, or the callable when only its type is known.
+#[derive(Clone)]
 pub(super) enum Destination {
     Inferred(Range<u32>),
     Owned(Range<u32>),
@@ -28,6 +29,71 @@ pub(super) enum Destination {
 }
 
 impl<'a> Lowering<'_, 'a, '_> {
+    pub(super) fn call_argument(
+        &mut self,
+        call: Node<'a>,
+        base: Node<'a>,
+        args: Node<'a>,
+        argument: Node<'a>,
+        role: Use,
+        field: Option<Token<'a>>,
+    ) {
+        let destination = if self.body.access.methods.contains_key(&args.id()) {
+            None
+        } else {
+            self.handover_target(base, argument, role, field)
+        };
+        let callee = if matches!(role, Use::Inferred) {
+            self.body.access.callees.get(&args.id()).copied()
+        } else {
+            None
+        };
+        for value in arms::alternatives(argument).unwrap_or_else(|| vec![argument]) {
+            if let Some(given) = arms::moved(value) {
+                for owner in arms::alternatives(given).unwrap_or_else(|| vec![given]) {
+                    if let Some(place) = self.place(owner) {
+                        self.effects
+                            .notes
+                            .insert(place.range, Note::Call(base.range()));
+                    }
+                }
+            } else if (destination.is_some() || callee.is_some())
+                && let Some(place) = self.place(value)
+                && self
+                    .body
+                    .type_state(value)
+                    .answer()
+                    .is_ok_and(|ty| !self.copyable(ty))
+            {
+                if let Some(callee) = callee {
+                    self.effects
+                        .dependencies
+                        .entry(args.id())
+                        .or_default()
+                        .push(Dependency {
+                            callee,
+                            argument: value.range(),
+                        });
+                }
+                if let Some(destination) = destination.clone() {
+                    self.effects
+                        .handovers
+                        .entry(args.id())
+                        .or_default()
+                        .push(Handover {
+                            argument: value.range(),
+                            function: call.range().start..args.range().start,
+                            end: args.range().end,
+                            place: place.range,
+                            destination,
+                        });
+                    // An argument without the required word does not consume its place.
+                    self.refused_arguments.insert(value.id());
+                }
+            }
+        }
+    }
+
     pub(super) fn handover_target(
         &self,
         base: Node<'a>,
